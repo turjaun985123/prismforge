@@ -203,7 +203,7 @@ impl PreparedScene for SilkGoldScene {
 }
 
 // --- Cosmic -----------------------------------------------------------------
-sdf_generator!(PlanetRings, PlanetScene, info("planet-rings","Planet Rings","cosmic","Ringed planet with banded atmosphere over starfield.","cosmic-dust","Ringed Planet Space Astronomy Background",&["planet","rings","space","astronomy","saturn","cosmic"]));
+sdf_generator!(PlanetRings, PlanetScene, info("planet-rings","Planet Rings","cosmic","Ringed planet with banded atmosphere over starfield.","cosmic-dust","Ringed Planet Space Astronomy Background",&["planet","rings","space","astronomy","saturn","cosmic"]),
 impl SdfSceneDef for PlanetScene {
     fn map(&self, p: Vec3) -> Hit {
         let planet = (sd_sphere(p - Vec3::new(0.0, 1.35, -1.0), 1.25), Material::new(0.55, 0.7, 0.0));
