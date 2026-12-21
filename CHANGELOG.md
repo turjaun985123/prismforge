@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — Phase 3
+
+- Batch generation with durable manifest, failure isolation and
+  checksum-verified resume
+- Similarity detection (aHash/dHash/histogram) with review directory
+- validate / metadata / contact-sheet / compare / random commands
+- Offline HTML gallery generation
+
 ## 0.2.0 — Phase 2
 
 - Seven new generators (10 total) across luxury, cosmic, technology,

@@ -73,6 +73,20 @@ jobs:
           file output/stock/*.jpg
           cat output/stock/*.metadata.csv
 
+      - name: Batch, resume, validate, compare, metadata, contact sheet
+        run: |
+          ./target/release/prismforge batch --all \
+            --resolution 640x360 --quality standard --seed 82931 \
+            --output output/batch --overwrite
+          ./target/release/prismforge resume --manifest output/batch/batch.json
+          ./target/release/prismforge validate --input output/batch
+          ./target/release/prismforge compare --input output/batch --threshold 0.90
+          ./target/release/prismforge metadata --input output/batch --format csv
+          ./target/release/prismforge contact-sheet --input output/batch --columns 5 --html
+          ./target/release/prismforge random --count 4 --profile cinematic \
+            --seed 111222 --resolution 640x360 --output output/random --overwrite
+          ls -lh output/batch output/random
+
       - name: Upload rendered previews
         uses: actions/upload-artifact@v4
         with:

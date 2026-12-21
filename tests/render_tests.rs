@@ -94,3 +94,69 @@ fn aspect_ratios_render_without_panicking() {
         }
     }
 }
+
+#[test]
+fn batch_runs_and_resume_skips_verified_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = RenderSettings {
+        width: 160,
+        height: 90,
+        seed: 42,
+        samples: 1,
+        quiet: true,
+        ..RenderSettings::default()
+    };
+    let options = prismforge::batch::BatchOptions {
+        output_directory: dir.path().to_path_buf(),
+        format: ImageFormat::Jpeg,
+        jpeg_quality: 90,
+        variation_level: "balanced".to_string(),
+        reject_similar: false,
+        similarity_threshold: 0.94,
+        overwrite: false,
+    };
+    let designs = vec!["obsidian-gold".to_string(), "desert-dunes".to_string()];
+    let items = prismforge::batch::plan(&designs, 2, 42, ImageFormat::Jpeg);
+    assert_eq!(items.len(), 4);
+    let mut manifest = prismforge::batch::new_manifest(settings, items, &options);
+    let report = prismforge::batch::run_batch(&mut manifest, &options).unwrap();
+    assert_eq!(report.succeeded, 4);
+    assert_eq!(report.failed, 0);
+    assert!(dir.path().join("batch.json").exists());
+    assert!(dir.path().join("metadata.csv").exists());
+
+    // Resume from the durable manifest: everything verified, all skipped.
+    let mut loaded =
+        prismforge::batch::load_manifest(&dir.path().join("batch.json")).unwrap();
+    let report = prismforge::batch::run_batch(&mut loaded, &options).unwrap();
+    assert_eq!(report.skipped, 4);
+    assert_eq!(report.succeeded, 0);
+}
+
+#[test]
+fn batch_failure_does_not_stop_the_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = RenderSettings {
+        width: 120,
+        height: 68,
+        seed: 7,
+        samples: 1,
+        quiet: true,
+        ..RenderSettings::default()
+    };
+    let options = prismforge::batch::BatchOptions {
+        output_directory: dir.path().to_path_buf(),
+        format: ImageFormat::Png,
+        jpeg_quality: 90,
+        variation_level: "balanced".to_string(),
+        reject_similar: true,
+        similarity_threshold: 0.99,
+        overwrite: false,
+    };
+    let designs = vec!["no-such-design".to_string(), "julia-sapphire".to_string()];
+    let items = prismforge::batch::plan(&designs, 1, 7, ImageFormat::Png);
+    let mut manifest = prismforge::batch::new_manifest(settings, items, &options);
+    let report = prismforge::batch::run_batch(&mut manifest, &options).unwrap();
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.succeeded, 1);
+}

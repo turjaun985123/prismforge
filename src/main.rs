@@ -64,8 +64,100 @@ enum Command {
         #[arg(long, default_value_t = 82_931)]
         seed: u64,
     },
+    /// Batch-render many designs/variations with resume support
+    Batch(Box<BatchArgs>),
+    /// Deterministically pick and render N designs
+    Random {
+        #[arg(long, default_value_t = 10)]
+        count: usize,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long, default_value_t = 111_222)]
+        seed: u64,
+        #[arg(long, default_value = "1280x720")]
+        resolution: String,
+        #[arg(long, default_value = "output/random")]
+        output: PathBuf,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Resume an interrupted batch from its manifest
+    Resume {
+        #[arg(long)]
+        manifest: PathBuf,
+    },
+    /// Validate rendered images in a directory
+    Validate {
+        #[arg(long)]
+        input: PathBuf,
+    },
+    /// Aggregate per-image manifests into one metadata CSV
+    Metadata {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value = "csv")]
+        format: String,
+    },
+    /// Build a contact sheet (and optional HTML gallery) from a directory
+    ContactSheet {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value_t = 5)]
+        columns: u32,
+        #[arg(long)]
+        html: bool,
+    },
+    /// Report pairwise similarity of images in a directory
+    Compare {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, default_value_t = 0.90)]
+        threshold: f32,
+    },
     /// Check the installation and report capabilities
     Doctor,
+}
+
+#[derive(Args)]
+struct BatchArgs {
+    /// Render every implemented design
+    #[arg(long)]
+    all: bool,
+    /// Only this category
+    #[arg(long)]
+    category: Option<String>,
+    /// Comma-separated design ids
+    #[arg(long)]
+    designs: Option<String>,
+    #[arg(long, default_value_t = 1)]
+    variations: u32,
+    /// subtle|balanced|creative|experimental (seed distance)
+    #[arg(long, default_value = "balanced")]
+    variation: String,
+    #[arg(long, default_value = "4800x2700")]
+    resolution: String,
+    #[arg(long, default_value = "high")]
+    quality: String,
+    #[arg(long, default_value_t = 82_931)]
+    seed: u64,
+    #[arg(long)]
+    palette: Option<String>,
+    #[arg(long)]
+    profile: Option<String>,
+    #[arg(long)]
+    copy_space: Option<String>,
+    #[arg(long, default_value = "jpg")]
+    format: String,
+    #[arg(long, default_value_t = 97)]
+    jpeg_quality: u8,
+    #[arg(long, default_value = "output/batch")]
+    output: PathBuf,
+    #[arg(long)]
+    reject_similar: bool,
+    #[arg(long, default_value_t = 0.94)]
+    similarity_threshold: f32,
+    #[arg(long)]
+    overwrite: bool,
 }
 
 #[derive(Args)]
@@ -168,6 +260,24 @@ fn main() -> Result<()> {
             resolution,
             seed,
         } => benchmark(&design, &resolution, seed),
+        Command::Batch(args) => batch_command(*args),
+        Command::Random {
+            count,
+            profile,
+            seed,
+            resolution,
+            output,
+            overwrite,
+        } => random_command(count, profile, seed, &resolution, output, overwrite),
+        Command::Resume { manifest } => resume_command(&manifest),
+        Command::Validate { input } => validate_command(&input),
+        Command::Metadata { input, format } => metadata_command(&input, &format),
+        Command::ContactSheet {
+            input,
+            columns,
+            html,
+        } => contact_sheet_command(&input, columns, html),
+        Command::Compare { input, threshold } => compare_command(&input, threshold),
         Command::Doctor => doctor(),
     }
 }
@@ -581,6 +691,443 @@ fn benchmark(design: &str, resolution: &str, seed: u64) -> Result<()> {
         elapsed.as_secs_f64(),
         megapixels / elapsed.as_secs_f64().max(f64::EPSILON),
         quality::validate(&fb).mean_luminance
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: commercial workflow commands
+// ---------------------------------------------------------------------------
+
+fn batch_settings(
+    resolution: &str,
+    quality: &str,
+    seed: u64,
+    palette: Option<String>,
+    profile: Option<String>,
+    copy_space: Option<String>,
+) -> Result<RenderSettings> {
+    let (width, height) = parse_resolution(resolution)?;
+    let quality = Quality::from_str(quality)?;
+    let mut settings = RenderSettings {
+        width,
+        height,
+        seed,
+        quality,
+        samples: quality.samples(),
+        quiet: true,
+        ..RenderSettings::default()
+    };
+    if let Some(spec) = &profile {
+        let profile = Profile::from_str(spec)?;
+        let params = profile.params();
+        settings.profile = Some(profile);
+        settings.saturation = params.saturation;
+        settings.contrast = params.contrast;
+        settings.exposure = params.exposure;
+        settings.bloom_strength = params.bloom_strength;
+        settings.vignette = params.vignette;
+        if let Some(cs) = params.copy_space {
+            settings.copy_space = cs;
+        }
+    }
+    if let Some(palette) = palette {
+        settings.palette = palette;
+    }
+    if let Some(cs) = copy_space {
+        settings.copy_space = CopySpace::from_str(&cs)?;
+    }
+    settings.validate()?;
+    Ok(settings)
+}
+
+fn run_and_report(
+    mut manifest: prismforge::batch::BatchManifest,
+    options: prismforge::batch::BatchOptions,
+) -> Result<()> {
+    println!(
+        "PrismForge batch: {} item(s), {}x{}, output {}",
+        manifest.items.len(),
+        manifest.settings.width,
+        manifest.settings.height,
+        options.output_directory.display()
+    );
+    let started = Instant::now();
+    let report = prismforge::batch::run_batch(&mut manifest, &options)?;
+    println!("--------------------------------------------------------");
+    println!("Succeeded: {}", report.succeeded);
+    println!("Skipped (verified): {}", report.skipped);
+    println!("Flagged similar: {}", report.flagged);
+    println!("Failed: {}", report.failed);
+    println!("Total time: {:.1} s", started.elapsed().as_secs_f64());
+    println!("Manifest: {}", report.manifest_path.display());
+    println!(
+        "Metadata: {}",
+        options.output_directory.join("metadata.csv").display()
+    );
+    Ok(())
+}
+
+fn batch_command(args: BatchArgs) -> Result<()> {
+    let explicit: Vec<String> = args
+        .designs
+        .as_deref()
+        .map(|list| {
+            list.split(',')
+                .map(|d| d.trim().to_string())
+                .filter(|d| !d.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !args.all && args.category.is_none() && explicit.is_empty() {
+        bail!("choose --all, --category <name> or --designs id1,id2");
+    }
+    let designs = prismforge::batch::designs_for(args.category.as_deref(), &explicit);
+    if designs.is_empty() {
+        bail!("no designs match the selection");
+    }
+    let format = ImageFormat::parse(&args.format)?;
+    let settings = batch_settings(
+        &args.resolution,
+        &args.quality,
+        args.seed,
+        args.palette,
+        args.profile,
+        args.copy_space,
+    )?;
+    let options = prismforge::batch::BatchOptions {
+        output_directory: args.output,
+        format,
+        jpeg_quality: args.jpeg_quality,
+        variation_level: args.variation,
+        reject_similar: args.reject_similar,
+        similarity_threshold: args.similarity_threshold,
+        overwrite: args.overwrite,
+    };
+    let items = prismforge::batch::plan(&designs, args.variations, args.seed, format);
+    let manifest = prismforge::batch::new_manifest(settings, items, &options);
+    run_and_report(manifest, options)
+}
+
+fn random_command(
+    count: usize,
+    profile: Option<String>,
+    seed: u64,
+    resolution: &str,
+    output: PathBuf,
+    overwrite: bool,
+) -> Result<()> {
+    let infos = generator_infos();
+    if infos.is_empty() || count == 0 {
+        bail!("count must be at least 1");
+    }
+    let mut designs = Vec::new();
+    for i in 0..count {
+        let pick = prismforge::noise::derive_seed(seed, &format!("random:{i}"))
+            % infos.len() as u64;
+        designs.push(infos[pick as usize].id.to_string());
+    }
+    let settings = batch_settings(resolution, "standard", seed, None, profile, None)?;
+    let options = prismforge::batch::BatchOptions {
+        output_directory: output,
+        format: ImageFormat::Jpeg,
+        jpeg_quality: 95,
+        variation_level: "creative".to_string(),
+        reject_similar: false,
+        similarity_threshold: 0.94,
+        overwrite,
+    };
+    // Distinct seed per pick so repeats become variations, not duplicates.
+    let mut items = Vec::new();
+    for (i, design) in designs.iter().enumerate() {
+        let item_seed = prismforge::noise::derive_seed(seed, &format!("random-seed:{i}"));
+        items.push(prismforge::batch::BatchItem {
+            design: design.clone(),
+            seed: item_seed,
+            variation: i as u32,
+            output_file: format!("{design}_{item_seed}.jpg"),
+            status: "pending".to_string(),
+            score: None,
+            blake3: None,
+            fingerprint: None,
+            error: None,
+        });
+    }
+    let manifest = prismforge::batch::new_manifest(settings, items, &options);
+    run_and_report(manifest, options)
+}
+
+fn resume_command(manifest_path: &Path) -> Result<()> {
+    let manifest = prismforge::batch::load_manifest(manifest_path)?;
+    let directory = manifest_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let options = prismforge::batch::BatchOptions {
+        output_directory: directory,
+        format: ImageFormat::parse(&manifest.format)?,
+        jpeg_quality: manifest.jpeg_quality,
+        variation_level: manifest.variation_level.clone(),
+        reject_similar: manifest.reject_similar,
+        similarity_threshold: manifest.similarity_threshold,
+        overwrite: false,
+    };
+    run_and_report(manifest, options)
+}
+
+fn image_files(input: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    if input.is_file() {
+        files.push(input.to_path_buf());
+        return Ok(files);
+    }
+    for entry in std::fs::read_dir(input)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", input.display()))?
+    {
+        let path = entry?.path();
+        if path.is_file() {
+            if let Some(ext) = path.extension() {
+                let ext = ext.to_string_lossy().to_ascii_lowercase();
+                if ext == "jpg" || ext == "jpeg" || ext == "png" {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn decode_framebuffer(path: &Path) -> Result<prismforge::Framebuffer> {
+    let img = image::open(path)
+        .map_err(|e| anyhow::anyhow!("decoding {}: {e}", path.display()))?
+        .to_rgb8();
+    let mut fb = prismforge::Framebuffer::new(img.width(), img.height());
+    for (i, pixel) in img.pixels().enumerate() {
+        fb.pixels[i] = prismforge::color::LinearRgb::new(
+            prismforge::color::srgb_to_linear(f32::from(pixel[0]) / 255.0),
+            prismforge::color::srgb_to_linear(f32::from(pixel[1]) / 255.0),
+            prismforge::color::srgb_to_linear(f32::from(pixel[2]) / 255.0),
+        );
+    }
+    Ok(fb)
+}
+
+fn validate_command(input: &Path) -> Result<()> {
+    let files = image_files(input)?;
+    if files.is_empty() {
+        bail!("no jpg/png images in {}", input.display());
+    }
+    let mut problems = 0;
+    for path in &files {
+        match decode_framebuffer(path) {
+            Ok(fb) => {
+                let report = quality::validate(&fb);
+                println!(
+                    "{}: {}x{}, score {}/100, mean luminance {:.3}{}",
+                    path.display(),
+                    fb.width,
+                    fb.height,
+                    report.score,
+                    report.mean_luminance,
+                    if report.warnings.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", warnings: {}", report.warnings.join("; "))
+                    }
+                );
+                if report.score < 60 {
+                    problems += 1;
+                }
+            }
+            Err(error) => {
+                println!("{}: INVALID ({error:#})", path.display());
+                problems += 1;
+            }
+        }
+    }
+    println!("Validated {} image(s), {problems} problem(s)", files.len());
+    Ok(())
+}
+
+fn metadata_command(input: &Path, format: &str) -> Result<()> {
+    if format != "csv" {
+        bail!("only --format csv is supported");
+    }
+    let mut rows = vec![
+        "Filename,Title,Description,Keywords,Categories,Editorial,\
+         Mature content,Illustration"
+            .to_string(),
+    ];
+    let mut found = 0;
+    for entry in std::fs::read_dir(input)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", input.display()))?
+    {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !name.ends_with(".manifest.json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)?;
+        let value: serde_json::Value = serde_json::from_str(&text)?;
+        let get = |key: &str| {
+            value
+                .get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let keywords = value
+            .get("keywords")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|k| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default();
+        let row = [
+            get("output_file"),
+            get("title"),
+            get("description").replace('\n', " "),
+            keywords,
+            "Abstract, Backgrounds/Textures".to_string(),
+            "No".to_string(),
+            "No".to_string(),
+            "Yes".to_string(),
+        ];
+        rows.push(
+            row.iter()
+                .map(|field| {
+                    if field.contains([',', '"', '\n']) {
+                        format!("\"{}\"", field.replace('"', "\"\""))
+                    } else {
+                        field.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        found += 1;
+    }
+    if found == 0 {
+        bail!("no *.manifest.json files in {}", input.display());
+    }
+    let output = input.join("metadata.csv");
+    std::fs::write(&output, rows.join("\n") + "\n")?;
+    println!("Wrote {found} row(s) to {}", output.display());
+    Ok(())
+}
+
+fn contact_sheet_command(input: &Path, columns: u32, html: bool) -> Result<()> {
+    let files = image_files(input)?;
+    if files.is_empty() {
+        bail!("no jpg/png images in {}", input.display());
+    }
+    let cols = columns.max(1).min(files.len() as u32);
+    let rows = (files.len() as u32).div_ceil(cols);
+    let thumb_w = 420u32;
+    let thumb_h = 236u32;
+    let gap = 14u32;
+    let sheet_w = cols * thumb_w + (cols + 1) * gap;
+    let sheet_h = rows * thumb_h + (rows + 1) * gap;
+    let mut sheet = image::RgbImage::from_pixel(sheet_w, sheet_h, image::Rgb([18, 18, 22]));
+    for (i, path) in files.iter().enumerate() {
+        let img = image::open(path)
+            .map_err(|e| anyhow::anyhow!("decoding {}: {e}", path.display()))?
+            .to_rgb8();
+        let resized = image::imageops::resize(
+            &img,
+            thumb_w,
+            thumb_h,
+            image::imageops::FilterType::Triangle,
+        );
+        let x = gap + (i as u32 % cols) * (thumb_w + gap);
+        let y = gap + (i as u32 / cols) * (thumb_h + gap);
+        image::imageops::replace(&mut sheet, &resized, i64::from(x), i64::from(y));
+    }
+    let sheet_path = input.join("contact-sheet.jpg");
+    let mut buf = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90);
+    image::ImageEncoder::write_image(
+        encoder,
+        sheet.as_raw(),
+        sheet_w,
+        sheet_h,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    std::fs::write(&sheet_path, buf)?;
+    println!(
+        "Contact sheet: {} ({} images, {cols} columns)",
+        sheet_path.display(),
+        files.len()
+    );
+    if html {
+        let mut page = String::from(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+             <title>PrismForge gallery</title><style>\
+             body{background:#101014;color:#eee;font-family:sans-serif}\
+             .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}\
+             figure{margin:0}img{width:100%;border-radius:8px}\
+             figcaption{font-size:13px;opacity:.8;padding:6px 2px}\
+             input{width:100%;padding:10px;margin:16px 0;border-radius:8px;border:1px solid #333;\
+             background:#1a1a20;color:#eee}</style></head><body>\
+             <h1>PrismForge gallery</h1>\
+             <input id=\"q\" placeholder=\"Search filename...\" oninput=\"\
+             document.querySelectorAll('figure').forEach(f=>f.style.display=\
+             f.textContent.toLowerCase().includes(this.value.toLowerCase())?'':'none')\">\
+             <div class=\"grid\">",
+        );
+        for path in &files {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            page.push_str(&format!(
+                "<figure><a href=\"{name}\"><img src=\"{name}\" loading=\"lazy\"></a>\
+                 <figcaption>{name}</figcaption></figure>"
+            ));
+        }
+        page.push_str("</div></body></html>");
+        let gallery = input.join("gallery.html");
+        std::fs::write(&gallery, page)?;
+        println!("HTML gallery: {}", gallery.display());
+    }
+    Ok(())
+}
+
+fn compare_command(input: &Path, threshold: f32) -> Result<()> {
+    let files = image_files(input)?;
+    if files.len() < 2 {
+        bail!("need at least two images to compare");
+    }
+    let mut prints = Vec::new();
+    for path in &files {
+        let fb = decode_framebuffer(path)?;
+        prints.push((path.clone(), prismforge::similarity::fingerprint(&fb)));
+    }
+    let mut flagged = 0;
+    for i in 0..prints.len() {
+        for j in (i + 1)..prints.len() {
+            let score = prismforge::similarity::similarity(&prints[i].1, &prints[j].1);
+            if score >= threshold {
+                flagged += 1;
+                println!(
+                    "similar {score:.3}: {} <-> {}",
+                    prints[i].0.display(),
+                    prints[j].0.display()
+                );
+            }
+        }
+    }
+    println!(
+        "Compared {} image(s); {flagged} pair(s) at or above {threshold:.2}",
+        files.len()
     );
     Ok(())
 }

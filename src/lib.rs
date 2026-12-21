@@ -4,6 +4,7 @@
 //! domain warping, signed-distance style fields, layered composition and
 //! linear-RGB lighting. No image models, no external assets, no network.
 
+pub mod batch;
 pub mod color;
 pub mod config;
 pub mod engine;
@@ -12,6 +13,7 @@ pub mod generators;
 pub mod generators2;
 pub mod noise;
 pub mod quality;
+pub mod similarity;
 
 pub use engine::{
     CopySpace, Framebuffer, Generator, GeneratorInfo, PreparedScene, Profile, Quality,

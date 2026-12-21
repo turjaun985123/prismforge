@@ -11,7 +11,7 @@ the same image, on any thread count and any tile size.
 
 ## Status
 
-Phase 1 (foundation) and Phase 2 (core visual quality) are implemented:
+Phases 1-3 (foundation, visual quality, commercial workflow) are implemented:
 
 - CPU tile renderer with Rayon parallelism and deterministic seed hierarchy
 - Linear-RGB framebuffer, multisampling, multi-scale bloom, tone mapping
@@ -113,6 +113,29 @@ config or CLI values always override it.
 ./target/release/prismforge render --design violet-nebula \
     --profile cinematic --resolution stock --output output/
 ```
+
+## Batch workflow
+
+```sh
+# Every design, 5 variations each, stock size
+./target/release/prismforge batch --all --variations 5 \
+    --resolution stock --quality high --seed 82931 --output output/batch
+
+# Resume after an interruption (verified items are skipped)
+./target/release/prismforge resume --manifest output/batch/batch.json
+
+# Quality, similarity, metadata and gallery
+./target/release/prismforge validate --input output/batch
+./target/release/prismforge compare --input output/batch
+./target/release/prismforge metadata --input output/batch --format csv
+./target/release/prismforge contact-sheet --input output/batch --columns 5 --html
+
+# Deterministic random selection
+./target/release/prismforge random --count 20 --profile luxury --seed 111222
+```
+
+`--reject-similar` moves near-duplicate renders to `review/` instead of
+deleting them. One failed item never stops a batch.
 
 ## Quality levels
 

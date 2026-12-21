@@ -9,10 +9,10 @@ use crate::noise::{clamp01, derive_seed, hash01, smoothstep};
 use anyhow::{Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
     Preview,
@@ -45,7 +45,7 @@ impl FromStr for Quality {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToneMapping {
     Neutral,
@@ -67,7 +67,7 @@ impl FromStr for ToneMapping {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CopySpace {
     None,
@@ -96,7 +96,7 @@ impl FromStr for CopySpace {
 /// Rule-based creative profile: the art director's parameter ranges.
 /// A profile fills settings the user did not set explicitly; explicit
 /// config/CLI values always win.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Profile {
     Luxury,
@@ -306,7 +306,7 @@ impl FromStr for Profile {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RenderSettings {
     pub width: u32,
     pub height: u32,
