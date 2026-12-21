@@ -4,7 +4,7 @@ Verification policy: GitHub Actions CI only. Nothing is claimed working
 until CI is green on the exact commit and the rendered artifact has been
 inspected.
 
-## Phase 1 — functional rendering foundation (implemented, CI pending)
+## Phase 1 — functional rendering foundation (CI green 2026-12-21)
 
 - Cargo project, Rust 2024 edition, stable toolchain
 - CLI: `list`, `palettes`, `info`, `render`, `preview`, `benchmark`, `doctor`

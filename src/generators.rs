@@ -31,8 +31,8 @@ fn star_field(u: f32, v: f32, aspect: f32, scale: f32, seed: u64, density: f32) 
             let py = cy as f32 + 0.15 + 0.7 * hash01(cx, cy, seed ^ 0x5C3B);
             let d = ((gx - px) * (gx - px) + (gy - py) * (gy - py)).sqrt();
             let bright = 0.35 + 0.65 * hash01(cx, cy, seed ^ 0x77D1);
-            glow += bright * (-d * d * 90.0).exp();
-            glow += bright * 0.25 * (-d * d * 9.0).exp();
+            glow += bright * (-d * d * 170.0).exp();
+            glow += bright * 0.18 * (-d * d * 22.0).exp();
         }
     }
     glow
@@ -102,16 +102,17 @@ impl PreparedScene for ObsidianScene {
         // Stone body: layered cloudy mineral structure.
         let body = fbm(wx * 1.5, wy * 1.5, self.seed ^ 0xB0D1, 6);
         let clouds = fbm(wx * 3.4 + 9.0, wy * 3.4, self.seed ^ 0xC10D, 5);
-        let mut color = ctx.gradient(0.05 + body * 0.36 + clouds * 0.16);
+        let mut color = ctx.gradient(0.03 + body * 0.24 + clouds * 0.10);
 
         // Branching gold veins: two ridged scales, thin and luminous.
         let vein_field = ridged(wx * 1.9, wy * 1.9, self.seed ^ 0x9E17, 6);
-        let vein = smoothstep(0.72, 0.98, vein_field).powf(1.25);
+        let vein = smoothstep(0.76, 0.98, vein_field).powf(1.35);
+        let halo = smoothstep(0.58, 0.92, vein_field).powf(2.0) * 0.30;
         let fine_field = ridged(wx * 5.2 + 4.0, wy * 5.2, self.seed ^ 0xF17E, 5);
         let fine = smoothstep(0.80, 0.99, fine_field).powf(1.8) * 0.65;
-        let gold_amount = clamp01((vein + fine) * (0.30 + 0.70 * complexity));
+        let gold_amount = clamp01((vein + fine + halo) * (0.30 + 0.70 * complexity));
         let gold_tone = 0.55 + 0.45 * fbm(wx * 6.0, wy * 6.0, self.seed ^ 0x601D, 4);
-        let gold = ctx.gradient(0.55 + gold_tone * 0.45) * 1.25;
+        let gold = ctx.gradient(0.58 + gold_tone * 0.42) * 1.9;
         color = color.lerp(gold, gold_amount);
 
         // Polished specular from the height field gradient.
@@ -212,9 +213,9 @@ impl PreparedScene for AuroraScene {
 
         // Stars fade toward the horizon.
         let star_fade = (1.0 - smoothstep(0.45, 0.78, v)) * complexity;
-        let stars = star_field(u, v, aspect, 42.0, self.seed ^ 0x57A2, 0.30)
-            + 0.6 * star_field(u, v, aspect, 95.0, self.seed ^ 0x57B3, 0.22);
-        color = color + LinearRgb::new(0.85, 0.92, 1.0) * (stars * 0.55 * star_fade);
+        let stars = star_field(u, v, aspect, 42.0, self.seed ^ 0x57A2, 0.12)
+            + 0.6 * star_field(u, v, aspect, 95.0, self.seed ^ 0x57B3, 0.08);
+        color = color + LinearRgb::new(0.85, 0.92, 1.0) * (stars * 0.38 * star_fade);
 
         // Aurora curtains: three flowing ribbons with vertical ray structure.
         let mut aurora = LinearRgb::BLACK;
@@ -225,10 +226,10 @@ impl PreparedScene for AuroraScene {
             let dist = v - center;
             let width = 0.055 + fi * 0.030;
             let curtain = (-dist * dist / (2.0 * width * width)).exp();
-            let rays = 0.55
-                + 0.45
+            let rays = 0.72
+                + 0.28
                     * value_noise(
-                        u * aspect * 130.0 + sway * 22.0,
+                        u * aspect * 68.0 + sway * 22.0,
                         v * 3.0 + fi * 9.0,
                         self.seed ^ 0x9A15,
                     );
@@ -241,7 +242,7 @@ impl PreparedScene for AuroraScene {
 
         // Mountain silhouette.
         let ridge = 0.74
-            + (fbm(u * 3.4, 2.7, self.seed ^ 0x41D6, 5) - 0.5) * 0.16
+            + (fbm(u * 3.4, 2.7, self.seed ^ 0x41D6, 5) - 0.5) * 0.24
             + (fbm(u * 11.0, 8.1, self.seed ^ 0x41D7, 4) - 0.5) * 0.045;
         let mountain = smoothstep(ridge - 0.004, ridge + 0.004, v);
         let snow = smoothstep(0.035, 0.0, v - ridge) * smoothstep(0.62, 0.80, ridge);
@@ -324,16 +325,16 @@ impl PreparedScene for SunsetScene {
         let complexity = ctx.complexity(u, v);
 
         // Sky gradient: violet zenith through coral to a pale horizon.
-        let mut color = ctx.gradient(clamp01(1.0 - v * 1.25));
+        let mut color = ctx.gradient(clamp01(0.10 + v * 0.95));
 
         // Sun disc and glow, placed on a rule-of-thirds point.
         let sun_x = 0.66;
         let sun_y = 0.40;
         let d = ((u - sun_x) * aspect).hypot(v - sun_y);
-        let glow = (-d * d * 7.0).exp() * 0.55 + (-d * d * 42.0).exp() * 0.8;
+        let glow = (-d * d * 7.0).exp() * 0.32 + (-d * d * 42.0).exp() * 0.45;
         color = color + ctx.gradient(0.97) * glow;
         let disc = smoothstep(0.052, 0.046, d);
-        color = color.lerp(ctx.gradient(1.0) * 1.35, disc);
+        color = color.lerp(ctx.gradient(1.0) * 1.12, disc);
 
         // Banded clouds lit from below.
         let (cx, cy) = domain_warp(u * aspect * 2.2, v * 6.5, self.seed ^ 0xC10D, 0.55);
@@ -350,7 +351,7 @@ impl PreparedScene for SunsetScene {
         for i in 0..5 {
             let fi = i as f32;
             let base = 0.46 + fi * 0.105;
-            let amp = 0.085 - fi * 0.008;
+            let amp = 0.135 - fi * 0.014;
             let freq = 1.7 + fi * 0.85;
             let ridge = base
                 + (fbm(u * freq, fi * 13.7, self.seed ^ (0x41D6 + i as u64), 5) - 0.5) * 2.0 * amp
@@ -365,10 +366,10 @@ impl PreparedScene for SunsetScene {
             // Far layers borrow the sky color; near layers go deep teal-violet.
             let layer = ctx.gradient(0.42 - depth_t * 0.18).lerp(
                 LinearRgb::from_hex("#140E2A").unwrap_or(LinearRgb::BLACK),
-                depth_t * depth_t * 0.85,
+                0.30 + depth_t * 0.58,
             );
             // Warm rim light along the ridge crest.
-            let crest = smoothstep(0.016, 0.0, (v - ridge).abs()) * (1.0 - depth_t * 0.6) * 0.5;
+            let crest = smoothstep(0.007, 0.0, (v - ridge).abs()) * (1.0 - depth_t * 0.6) * 0.26;
             let shaded = layer + ctx.gradient(0.9) * crest * cover;
             color = color.lerp(shaded, cover);
         }
@@ -376,13 +377,14 @@ impl PreparedScene for SunsetScene {
         // Pine silhouettes along the foreground.
         let ground = 0.94 + (fbm(u * 2.4, 4.4, self.seed ^ 0x600D, 4) - 0.5) * 0.05;
         if v > ground - 0.16 {
-            let cells = 110.0;
+            let cells = 44.0;
             let cell = (u * aspect * cells).floor();
             let local = (u * aspect * cells).fract() - 0.5;
-            let tree_h = 0.05 + 0.11 * hash01(cell as i64, 3, self.seed ^ 0x71EE);
+            let tree_h = 0.07 + 0.13 * hash01(cell as i64, 3, self.seed ^ 0x71EE);
             let base_y = ground + 0.03 * hash01(cell as i64, 5, self.seed ^ 0x71EF);
             let t = (base_y - v) / tree_h;
-            if (0.0..=1.0).contains(&t) {
+            let present = hash01(cell as i64, 7, self.seed ^ 0x71F0) > 0.30;
+            if present && (0.0..=1.0).contains(&t) {
                 let half_width = 0.34 * (1.0 - t * 0.82) * (0.75 + 0.25 * (t * 22.0).sin().abs());
                 if local.abs() < half_width {
                     let pine = LinearRgb::from_hex("#0A0718").unwrap_or(LinearRgb::BLACK);
