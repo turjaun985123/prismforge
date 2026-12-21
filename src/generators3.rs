@@ -70,10 +70,10 @@ impl Grid {
         let y1 = (y0 + 1).min(self.height - 1);
         let fx = x - x0 as f32;
         let fy = y - y0 as f32;
-        let top = self.data[y0 * self.width + x0] * (1.0 - fx)
-            + self.data[y0 * self.width + x1] * fx;
-        let bottom = self.data[y1 * self.width + x0] * (1.0 - fx)
-            + self.data[y1 * self.width + x1] * fx;
+        let top =
+            self.data[y0 * self.width + x0] * (1.0 - fx) + self.data[y0 * self.width + x1] * fx;
+        let bottom =
+            self.data[y1 * self.width + x0] * (1.0 - fx) + self.data[y1 * self.width + x1] * fx;
         top * (1.0 - fy) + bottom * fy
     }
 }
@@ -97,7 +97,14 @@ simple_generator!(
         description: "Crumpled champagne gold leaf with faceted reflections and dark seams, a luxury material background.",
         default_palette: "champagne-beige",
         title: "Crumpled Champagne Gold Foil Texture Background",
-        keywords: &["gold foil", "champagne-beige", "luxury texture", "metallic", "crumpled", "premium background"],
+        keywords: &[
+            "gold foil",
+            "champagne-beige",
+            "luxury texture",
+            "metallic",
+            "crumpled",
+            "premium background"
+        ],
     }
 );
 
@@ -133,7 +140,14 @@ simple_generator!(
         description: "Cut emerald gemstone facets with deep green planes and bright edge reflections.",
         default_palette: "emerald-luxury",
         title: "Emerald Gemstone Facets Luxury Background",
-        keywords: &["emerald", "gemstone", "facets", "luxury", "green crystal", "jewelry background"],
+        keywords: &[
+            "emerald",
+            "gemstone",
+            "facets",
+            "luxury",
+            "green crystal",
+            "jewelry background"
+        ],
     }
 );
 
@@ -169,7 +183,14 @@ simple_generator!(
         description: "Mother-of-pearl thin-film iridescence with soft flowing color bands.",
         default_palette: "holographic-pearl",
         title: "Pearl Iridescent Mother of Pearl Background",
-        keywords: &["pearl", "iridescent", "mother of pearl", "opal", "pastel", "elegant background"],
+        keywords: &[
+            "pearl",
+            "iridescent",
+            "mother of pearl",
+            "opal",
+            "pastel",
+            "elegant background"
+        ],
     }
 );
 
@@ -207,7 +228,14 @@ impl Generator for GalaxySpiral {
             description: "Spiral galaxy of accumulated star particles with dust lanes and a bright core.",
             default_palette: "cosmic-violet",
             title: "Spiral Galaxy Star Particles Space Background",
-            keywords: &["galaxy", "spiral", "stars", "space", "cosmic", "astronomy background"],
+            keywords: &[
+                "galaxy",
+                "spiral",
+                "stars",
+                "space",
+                "cosmic",
+                "astronomy background",
+            ],
         }
     }
     fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene> {
@@ -271,7 +299,14 @@ impl Generator for StarCluster {
             description: "Dense globular star cluster of accumulated particles fading into deep space.",
             default_palette: "midnight-navy",
             title: "Globular Star Cluster Deep Space Background",
-            keywords: &["star cluster", "globular", "space", "stars", "deep space", "cosmic background"],
+            keywords: &[
+                "star cluster",
+                "globular",
+                "space",
+                "stars",
+                "deep space",
+                "cosmic background",
+            ],
         }
     }
     fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene> {
@@ -319,7 +354,14 @@ simple_generator!(
         description: "Printed circuit board traces with glowing vias and pads on a dark substrate.",
         default_palette: "electric-cyan",
         title: "Circuit Board Traces Technology Background",
-        keywords: &["circuit board", "pcb", "technology", "electronics", "traces", "engineering background"],
+        keywords: &[
+            "circuit board",
+            "pcb",
+            "technology",
+            "electronics",
+            "traces",
+            "engineering background"
+        ],
     }
 );
 
@@ -339,10 +381,10 @@ impl PreparedScene for CircuitScene {
             let fy = gy.fract();
             let route = hash01(cx, cy, self.seed ^ (0xC12C + layer as u64));
             let width = 0.055;
-            let horizontal = smoothstep(width, width * 0.5, (fy - 0.5).abs())
-                * smoothstep(0.30, 0.45, route);
-            let vertical = smoothstep(width, width * 0.5, (fx - 0.5).abs())
-                * smoothstep(0.62, 0.78, route);
+            let horizontal =
+                smoothstep(width, width * 0.5, (fy - 0.5).abs()) * smoothstep(0.30, 0.45, route);
+            let vertical =
+                smoothstep(width, width * 0.5, (fx - 0.5).abs()) * smoothstep(0.62, 0.78, route);
             let trace = horizontal.max(vertical);
             let pad_d = ((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt();
             let pad = smoothstep(0.13, 0.10, pad_d) * smoothstep(0.80, 0.90, route);
@@ -367,7 +409,14 @@ simple_generator!(
         description: "Glowing hexagonal energy grid with pulsing cells over a dark technological ground.",
         default_palette: "electric-cyan",
         title: "Hexagonal Grid Technology Energy Background",
-        keywords: &["hexagon", "hex grid", "technology", "energy", "futuristic", "digital background"],
+        keywords: &[
+            "hexagon",
+            "hex grid",
+            "technology",
+            "energy",
+            "futuristic",
+            "digital background"
+        ],
     }
 );
 
@@ -425,7 +474,14 @@ simple_generator!(
         description: "Retro wireframe mountain terrain with glowing contour lines and depth fog.",
         default_palette: "cyberpunk-neon",
         title: "Wireframe Terrain Retro Digital Landscape",
-        keywords: &["wireframe", "terrain", "retro", "digital landscape", "cyberpunk-neon", "grid mountains"],
+        keywords: &[
+            "wireframe",
+            "terrain",
+            "retro",
+            "digital landscape",
+            "cyberpunk-neon",
+            "grid mountains"
+        ],
     }
 );
 
@@ -468,7 +524,14 @@ simple_generator!(
         description: "Layered ocean swell with foam crests and sun glitter on deep water.",
         default_palette: "midnight-ocean",
         title: "Ocean Waves Deep Blue Sea Background",
-        keywords: &["ocean", "waves", "sea", "water", "foam", "marine background"],
+        keywords: &[
+            "ocean",
+            "waves",
+            "sea",
+            "water",
+            "foam",
+            "marine background"
+        ],
     }
 );
 
@@ -481,13 +544,15 @@ impl PreparedScene for OceanScene {
             let base = 0.16 + fi * 0.14;
             let amp = 0.020 + fi * 0.008;
             let crest = base
-                + (fbm(u * (2.0 + fi * 0.7), fi * 7.3, self.seed ^ (0x0CEA + i as u64), 4)
-                    - 0.5)
+                + (fbm(
+                    u * (2.0 + fi * 0.7),
+                    fi * 7.3,
+                    self.seed ^ (0x0CEA + i as u64),
+                    4,
+                ) - 0.5)
                     * 2.0
                     * amp
-                + ((u * aspect * (3.0 + fi) + fi * 2.0) * std::f32::consts::TAU).sin()
-                    * amp
-                    * 0.35;
+                + ((u * aspect * (3.0 + fi) + fi * 2.0) * std::f32::consts::TAU).sin() * amp * 0.35;
             let cover = smoothstep(crest - 0.002, crest + 0.002, v);
             if cover <= 0.0 {
                 continue;
@@ -520,7 +585,14 @@ simple_generator!(
         description: "Layered conifer forest ridges dissolving into morning mist.",
         default_palette: "forest-mist",
         title: "Misty Forest Layers Morning Fog Background",
-        keywords: &["forest", "mist", "fog", "pine trees", "mountains", "nature background"],
+        keywords: &[
+            "forest",
+            "mist",
+            "fog",
+            "pine trees",
+            "mountains",
+            "nature background"
+        ],
     }
 );
 
@@ -534,15 +606,18 @@ impl PreparedScene for ForestScene {
             let fi = i as f32;
             let base = 0.34 + fi * 0.13;
             let ridge = base
-                + (fbm(u * (1.4 + fi * 0.6), fi * 11.1, self.seed ^ (0xF02E + i as u64), 4)
-                    - 0.5)
+                + (fbm(
+                    u * (1.4 + fi * 0.6),
+                    fi * 11.1,
+                    self.seed ^ (0xF02E + i as u64),
+                    4,
+                ) - 0.5)
                     * 0.16;
             // Conifer teeth along the ridge.
             let cells = 46.0 + fi * 14.0;
             let cell = (u * aspect * cells).floor() as i64;
             let frac = (u * aspect * cells).fract();
-            let tree_h = (0.02 + fi * 0.012)
-                * (0.4 + hash01(cell, i as i64, self.seed ^ 0x72EE));
+            let tree_h = (0.02 + fi * 0.012) * (0.4 + hash01(cell, i as i64, self.seed ^ 0x72EE));
             let half = 0.42 * (1.0 - clamp01((ridge - v) / tree_h.max(0.001)));
             let tree = smoothstep(half, half * 0.6, (frac - 0.5).abs())
                 * smoothstep(ridge - tree_h, ridge - tree_h + 0.004, v)
@@ -575,7 +650,14 @@ simple_generator!(
         description: "Sedimentary canyon rock strata with warped bands and granular texture.",
         default_palette: "terracotta-earth",
         title: "Canyon Rock Strata Layers Texture Background",
-        keywords: &["canyon", "strata", "rock layers", "sedimentary", "desert", "geology background"],
+        keywords: &[
+            "canyon",
+            "strata",
+            "rock layers",
+            "sedimentary",
+            "desert",
+            "geology background"
+        ],
     }
 );
 
@@ -615,7 +697,14 @@ impl Generator for InkReaction {
             description: "Gray-Scott reaction-diffusion ink patterns grown by simulation.",
             default_palette: "japanese-indigo",
             title: "Reaction Diffusion Ink Pattern Abstract Background",
-            keywords: &["reaction diffusion", "ink", "organic pattern", "abstract", "simulation", "texture"],
+            keywords: &[
+                "reaction diffusion",
+                "ink",
+                "organic pattern",
+                "abstract",
+                "simulation",
+                "texture",
+            ],
         }
     }
     fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene> {
@@ -646,15 +735,13 @@ impl Generator for InkReaction {
                     let xl = if x == 0 { w - 1 } else { x - 1 };
                     let xr = if x + 1 == w { 0 } else { x + 1 };
                     let i = y * w + x;
-                    let lap_a = a[y * w + xl] + a[y * w + xr] + a[yu * w + x]
-                        + a[yd * w + x]
-                        - 4.0 * a[i];
-                    let lap_b = b[y * w + xl] + b[y * w + xr] + b[yu * w + x]
-                        + b[yd * w + x]
-                        - 4.0 * b[i];
+                    let lap_a =
+                        a[y * w + xl] + a[y * w + xr] + a[yu * w + x] + a[yd * w + x] - 4.0 * a[i];
+                    let lap_b =
+                        b[y * w + xl] + b[y * w + xr] + b[yu * w + x] + b[yd * w + x] - 4.0 * b[i];
                     let reaction = a[i] * b[i] * b[i];
-                    na[i] = (a[i] + da * lap_a * 0.22 - reaction + feed * (1.0 - a[i]))
-                        .clamp(0.0, 1.0);
+                    na[i] =
+                        (a[i] + da * lap_a * 0.22 - reaction + feed * (1.0 - a[i])).clamp(0.0, 1.0);
                     nb[i] = (b[i] + db * lap_b * 0.22 + reaction - (kill + feed) * b[i])
                         .clamp(0.0, 1.0);
                 }
@@ -700,7 +787,14 @@ impl Generator for SmokeRibbons {
             description: "Curl-noise smoke ribbons accumulated from thousands of advected particles.",
             default_palette: "royal-amethyst",
             title: "Smoke Ribbons Curl Flow Abstract Background",
-            keywords: &["smoke", "ribbons", "curl noise", "flow", "abstract", "elegant background"],
+            keywords: &[
+                "smoke",
+                "ribbons",
+                "curl noise",
+                "flow",
+                "abstract",
+                "elegant background",
+            ],
         }
     }
     fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene> {
@@ -753,7 +847,14 @@ simple_generator!(
         description: "Double domain-warped fluid ink marble with fine filament detail.",
         default_palette: "peacock-blue",
         title: "Fluid Ink Marble Abstract Art Background",
-        keywords: &["ink marble", "fluid art", "abstract", "marbling", "swirl", "artistic background"],
+        keywords: &[
+            "ink marble",
+            "fluid art",
+            "abstract",
+            "marbling",
+            "swirl",
+            "artistic background"
+        ],
     }
 );
 
@@ -764,8 +865,18 @@ impl PreparedScene for FluidScene {
         let py = v * 2.6;
         let qx = fbm(px, py, self.seed, 5);
         let qy = fbm(px + 5.2, py + 1.3, self.seed, 5);
-        let rx = fbm(px + 3.4 * qx + 1.7, py + 3.4 * qy + 9.2, self.seed ^ 0x2A9B, 5);
-        let ry = fbm(px + 3.4 * qx + 8.3, py + 3.4 * qy + 2.8, self.seed ^ 0x2A9B, 5);
+        let rx = fbm(
+            px + 3.4 * qx + 1.7,
+            py + 3.4 * qy + 9.2,
+            self.seed ^ 0x2A9B,
+            5,
+        );
+        let ry = fbm(
+            px + 3.4 * qx + 8.3,
+            py + 3.4 * qy + 2.8,
+            self.seed ^ 0x2A9B,
+            5,
+        );
         let f = fbm(px + 3.2 * rx, py + 3.2 * ry, self.seed ^ 0xF17A, 5);
         let t = clamp01(f * 0.85 + rx * 0.35);
         let mut color = ctx.gradient(t);
@@ -788,7 +899,14 @@ simple_generator!(
         description: "Bauhaus-inspired geometric composition of circles, bars and semicircles in flat color.",
         default_palette: "royal-crimson",
         title: "Bauhaus Geometric Shapes Composition Poster",
-        keywords: &["royal-crimson", "geometric", "poster", "minimal", "shapes", "modernist design"],
+        keywords: &[
+            "royal-crimson",
+            "geometric",
+            "poster",
+            "minimal",
+            "shapes",
+            "modernist design"
+        ],
     }
 );
 
@@ -810,11 +928,10 @@ impl PreparedScene for BauhausScene {
         let ring = smoothstep(0.020, 0.012, (d3 - 0.17).abs());
         color = color.lerp(ctx.gradient(0.08), ring);
         // Bars.
-        let bar1 = smoothstep(0.045, 0.040, (py - 0.34).abs())
-            * smoothstep(0.62, 0.60, (px + 0.05).abs());
+        let bar1 =
+            smoothstep(0.045, 0.040, (py - 0.34).abs()) * smoothstep(0.62, 0.60, (px + 0.05).abs());
         color = color.lerp(ctx.gradient(0.78), bar1);
-        let bar2 = smoothstep(0.035, 0.030, (px - 0.68).abs())
-            * smoothstep(0.42, 0.40, py.abs());
+        let bar2 = smoothstep(0.035, 0.030, (px - 0.68).abs()) * smoothstep(0.42, 0.40, py.abs());
         color = color.lerp(ctx.gradient(0.08), bar2);
         // Small disc accent, seed-shifted.
         let ax = -0.05 + (hash01(3, 7, self.seed) - 0.5) * 0.3;
@@ -838,7 +955,14 @@ simple_generator!(
         description: "Eight-fold geometric star lattice pattern with gold linework on deep ground.",
         default_palette: "obsidian-gold",
         title: "Geometric Star Pattern Ornamental Background",
-        keywords: &["star pattern", "geometric", "ornamental", "lattice", "gold pattern", "decorative"],
+        keywords: &[
+            "star pattern",
+            "geometric",
+            "ornamental",
+            "lattice",
+            "gold pattern",
+            "decorative"
+        ],
     }
 );
 
@@ -863,7 +987,10 @@ impl PreparedScene for StarPatternScene {
             self.seed,
         );
         let mut color = ctx.gradient(0.04 + cell * 0.05);
-        color = color.lerp(ctx.gradient(0.30), smoothstep(star_r, star_r - 0.05, r) * 0.5);
+        color = color.lerp(
+            ctx.gradient(0.30),
+            smoothstep(star_r, star_r - 0.05, r) * 0.5,
+        );
         color = color + ctx.gradient(0.88) * lines * 0.85;
         color
     }
@@ -882,7 +1009,14 @@ simple_generator!(
         description: "Stained glass voronoi panes with dark lead lines and luminous color variation.",
         default_palette: "orchid-bloom",
         title: "Stained Glass Colorful Window Pattern Background",
-        keywords: &["stained glass", "voronoi", "colorful", "window", "mosaic", "decorative background"],
+        keywords: &[
+            "stained glass",
+            "voronoi",
+            "colorful",
+            "window",
+            "mosaic",
+            "decorative background"
+        ],
     }
 );
 
@@ -916,7 +1050,14 @@ simple_generator!(
         description: "Mandelbrot set escape-time fractal with gold filaments on deep sapphire.",
         default_palette: "sapphire-gold",
         title: "Mandelbrot Fractal Gold Mathematical Art",
-        keywords: &["mandelbrot", "fractal", "mathematical art", "gold", "abstract", "science background"],
+        keywords: &[
+            "mandelbrot",
+            "fractal",
+            "mathematical art",
+            "gold",
+            "abstract",
+            "science background"
+        ],
     }
 );
 
@@ -963,7 +1104,14 @@ simple_generator!(
         description: "Kaleidoscope mandala of folded mirrored noise with jewel tones.",
         default_palette: "tropical-paradise",
         title: "Kaleidoscope Mandala Jewel Pattern Background",
-        keywords: &["kaleidoscope", "mandala", "symmetry", "jewel", "pattern", "psychedelic background"],
+        keywords: &[
+            "kaleidoscope",
+            "mandala",
+            "symmetry",
+            "jewel",
+            "pattern",
+            "psychedelic background"
+        ],
     }
 );
 
@@ -1008,7 +1156,14 @@ impl Generator for FlowField {
             description: "Thousands of particles advected through a curl flow field, leaving luminous streamlines.",
             default_palette: "aurora-borealis",
             title: "Flow Field Particle Streamlines Abstract Background",
-            keywords: &["flow field", "particles", "streamlines", "generative art", "abstract", "motion"],
+            keywords: &[
+                "flow field",
+                "particles",
+                "streamlines",
+                "generative art",
+                "abstract",
+                "motion",
+            ],
         }
     }
     fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene> {
