@@ -269,7 +269,10 @@ impl Generator for GalaxySpiral {
 impl PreparedScene for GalaxyScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let mut color = ctx.gradient(0.01) * 0.7;
-        color = color + star_field(ctx, u, v, self.seed ^ 0x57A2, 90.0, 0.985) * 0.8;
+        color = color
+            + ctx.gradient(0.95)
+                * star_field(u, v, ctx.aspect(), 90.0, self.seed ^ 0x57A2, 0.985)
+                * 0.8;
         let d = self.density.sample(u, v);
         let c = self.core.sample(u, v);
         let dust = fbm(u * ctx.aspect() * 6.0, v * 6.0, self.seed ^ 0xD057, 4);
@@ -333,7 +336,10 @@ impl Generator for StarCluster {
 impl PreparedScene for ClusterScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let mut color = ctx.gradient(0.01) * 0.65;
-        color = color + star_field(ctx, u, v, self.seed ^ 0xC105, 70.0, 0.99) * 0.7;
+        color = color
+            + ctx.gradient(0.95)
+                * star_field(u, v, ctx.aspect(), 70.0, self.seed ^ 0xC105, 0.99)
+                * 0.7;
         let d = self.density.sample(u, v);
         color = color + ctx.gradient(0.55) * d * 1.5;
         color = color + ctx.gradient(0.95) * d.powf(1.8) * 1.2;
@@ -489,7 +495,10 @@ impl PreparedScene for WireScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
         let mut color = ctx.gradient(clamp01(0.06 + v * 0.35));
-        color = color + star_field(ctx, u, v, self.seed ^ 0x912E, 80.0, 0.99) * (1.0 - v);
+        color = color
+            + ctx.gradient(0.95)
+                * star_field(u, v, aspect, 80.0, self.seed ^ 0x912E, 0.99)
+                * (1.0 - v);
         let horizon = 0.42;
         if v > horizon {
             let depth = (v - horizon) / (1.0 - horizon);
