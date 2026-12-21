@@ -1050,7 +1050,11 @@ impl SdfSceneDef for RingsScene {
             Material::new(0.70, 0.16, 0.95),
         );
         let b = (
-            sd_torus(rotate_y(rotate_x(p - Vec3::new(0.62, 1.35, 0.0), 1.35), 0.7), 0.82, 0.20),
+            sd_torus(
+                rotate_y(rotate_x(p - Vec3::new(0.62, 1.35, 0.0), 1.35), 0.7),
+                0.82,
+                0.20,
+            ),
             Material::new(0.45, 0.16, 0.95),
         );
         let c = (
