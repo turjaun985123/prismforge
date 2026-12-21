@@ -4,9 +4,9 @@ use crate::color::LinearRgb;
 use crate::engine::{Generator, GeneratorInfo, PreparedScene, RenderContext};
 use crate::noise::{clamp01, fbm, hash01};
 use crate::sdf::{
-    Hit, Material, SdfSceneDef, Vec3, intersect, render, rotate_x, rotate_y, rotate_z,
-    sd_box, sd_capsule, sd_cone, sd_cylinder, sd_octahedron, sd_round_box, sd_sphere,
-    sd_torus, smooth_union, subtract, union,
+    Hit, Material, SdfSceneDef, Vec3, intersect, render, rotate_x, rotate_y, rotate_z, sd_box,
+    sd_capsule, sd_cone, sd_cylinder, sd_octahedron, sd_round_box, sd_sphere, sd_torus,
+    smooth_union, subtract, union,
 };
 
 macro_rules! sdf_generator {
@@ -50,7 +50,14 @@ sdf_generator!(
         description: "Minimal studio podium with a display sphere, soft shadows and seamless backdrop for product presentation.",
         default_palette: "pearl-white",
         title: "Minimal Studio Podium Product Display Background",
-        keywords: &["podium", "product display", "studio", "minimal", "backdrop", "presentation"],
+        keywords: &[
+            "podium",
+            "product display",
+            "studio",
+            "minimal",
+            "backdrop",
+            "presentation"
+        ],
     }
 );
 
@@ -70,11 +77,7 @@ impl SdfSceneDef for PodiumScene {
             Material::new(0.45, 0.18, 0.85),
         );
         let accent = (
-            sd_torus(
-                rotate_x(p - Vec3::new(1.35, 0.55, -0.4), 1.2),
-                0.42,
-                0.09,
-            ),
+            sd_torus(rotate_x(p - Vec3::new(1.35, 0.55, -0.4), 1.2), 0.42, 0.09),
             Material::new(0.30, 0.25, 0.9),
         );
         union(union(backdrop, podium), union(step, union(orb, accent)))
@@ -100,7 +103,14 @@ sdf_generator!(
         description: "Repeating stone arches receding into warm light, classical architectural background.",
         default_palette: "warm-sandstone",
         title: "Stone Arch Colonnade Architecture Background",
-        keywords: &["arches", "colonnade", "architecture", "stone", "classical", "corridor"],
+        keywords: &[
+            "arches",
+            "colonnade",
+            "architecture",
+            "stone",
+            "classical",
+            "corridor"
+        ],
     }
 );
 
@@ -114,12 +124,7 @@ impl SdfSceneDef for ColonnadeScene {
                 Material::new(0.62 - i as f32 * 0.03, 0.8, 0.0),
             );
             let opening = (
-                sd_capsule(
-                    p,
-                    Vec3::new(0.0, 0.0, z),
-                    Vec3::new(0.0, 1.75, z),
-                    1.05,
-                ),
+                sd_capsule(p, Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 1.75, z), 1.05),
                 Material::new(0.5, 0.8, 0.0),
             );
             scene = union(scene, subtract(frame, opening));
@@ -147,7 +152,14 @@ sdf_generator!(
         description: "Minimal abstract tower blocks with soft shadows on a studio ground.",
         default_palette: "industrial-steel",
         title: "Abstract Architecture Towers Minimal Background",
-        keywords: &["architecture", "towers", "minimal", "blocks", "geometric", "city abstract"],
+        keywords: &[
+            "architecture",
+            "towers",
+            "minimal",
+            "blocks",
+            "geometric",
+            "city abstract"
+        ],
     }
 );
 
@@ -160,11 +172,7 @@ impl SdfSceneDef for TowersScene {
             let h = 0.6 + hash01(i, 7, self.seed) * 2.6;
             let w = 0.32 + hash01(i, 11, self.seed) * 0.4;
             let tower = (
-                sd_round_box(
-                    p - Vec3::new(x, h * 0.5, z),
-                    Vec3::new(w, h * 0.5, w),
-                    0.03,
-                ),
+                sd_round_box(p - Vec3::new(x, h * 0.5, z), Vec3::new(w, h * 0.5, w), 0.03),
                 Material::new(0.25 + hash01(i, 13, self.seed) * 0.45, 0.6, 0.1),
             );
             scene = union(scene, tower);
@@ -189,7 +197,14 @@ sdf_generator!(
         description: "Endless glowing rectangular frames receding into darkness.",
         default_palette: "electric-cyan",
         title: "Infinite Corridor Glowing Frames Futuristic Background",
-        keywords: &["corridor", "infinite", "frames", "futuristic", "tunnel", "neon"],
+        keywords: &[
+            "corridor",
+            "infinite",
+            "frames",
+            "futuristic",
+            "tunnel",
+            "neon"
+        ],
     }
 );
 
@@ -201,10 +216,7 @@ impl SdfSceneDef for CorridorScene {
         let outer = sd_box(q, Vec3::new(1.65, 1.15, 0.10));
         let inner = sd_box(q, Vec3::new(1.42, 0.92, 0.30));
         let frame = (outer.max(-inner), Material::glowing(0.85, 0.55));
-        let floor = (
-            p.y + 1.15,
-            Material::new(0.10, 0.35, 0.4),
-        );
+        let floor = (p.y + 1.15, Material::new(0.10, 0.35, 0.4));
         union(frame, floor)
     }
     fn camera(&self) -> (Vec3, Vec3, f32) {
@@ -231,7 +243,14 @@ sdf_generator!(
         description: "Polished chrome spheres resting on a reflective studio floor.",
         default_palette: "graphite-silver",
         title: "Chrome Spheres Luxury Studio Background",
-        keywords: &["chrome", "spheres", "metallic", "luxury", "reflective", "studio"],
+        keywords: &[
+            "chrome",
+            "spheres",
+            "metallic",
+            "luxury",
+            "reflective",
+            "studio"
+        ],
     }
 );
 
@@ -270,7 +289,14 @@ sdf_generator!(
         description: "Polished gold torus sculpture floating above a dark reflective plinth.",
         default_palette: "obsidian-gold",
         title: "Gold Torus Sculpture Luxury Background",
-        keywords: &["gold", "torus", "sculpture", "luxury", "metallic ring", "premium"],
+        keywords: &[
+            "gold",
+            "torus",
+            "sculpture",
+            "luxury",
+            "metallic ring",
+            "premium"
+        ],
     }
 );
 
@@ -312,7 +338,9 @@ sdf_generator!(
         description: "Cluster of faceted crystal shards rising from dark rock.",
         default_palette: "royal-amethyst",
         title: "Crystal Cluster Gemstone Luxury Background",
-        keywords: &["crystal", "gemstone", "cluster", "amethyst", "luxury", "mineral"],
+        keywords: &[
+            "crystal", "gemstone", "cluster", "amethyst", "luxury", "mineral"
+        ],
     }
 );
 
@@ -326,20 +354,10 @@ impl SdfSceneDef for CrystalScene {
             let cz = angle.sin() * dist * 0.8;
             let h = 0.7 + hash01(i, 23, self.seed) * 1.7;
             let tilt = (hash01(i, 29, self.seed) - 0.5) * 0.65;
-            let q = rotate_z(
-                rotate_x(p - Vec3::new(cx, h * 0.42, cz), tilt),
-                tilt * 0.7,
-            );
+            let q = rotate_z(rotate_x(p - Vec3::new(cx, h * 0.42, cz), tilt), tilt * 0.7);
             let shard = (
-                sd_octahedron(
-                    Vec3::new(q.x * 2.6, q.y / (h * 0.62), q.z * 2.6),
-                    0.62,
-                ) * 0.42,
-                Material::new(
-                    0.35 + hash01(i, 31, self.seed) * 0.5,
-                    0.15,
-                    0.25,
-                ),
+                sd_octahedron(Vec3::new(q.x * 2.6, q.y / (h * 0.62), q.z * 2.6), 0.62) * 0.42,
+                Material::new(0.35 + hash01(i, 31, self.seed) * 0.5, 0.15, 0.25),
             );
             scene = union(scene, shard);
         }
@@ -363,7 +381,14 @@ sdf_generator!(
         description: "Elegant perfume-bottle silhouette on a tiered podium with soft studio light.",
         default_palette: "rose-gold",
         title: "Perfume Bottle Podium Luxury Product Background",
-        keywords: &["perfume", "podium", "luxury product", "cosmetics", "elegant", "advertising"],
+        keywords: &[
+            "perfume",
+            "podium",
+            "luxury product",
+            "cosmetics",
+            "elegant",
+            "advertising"
+        ],
     }
 );
 
@@ -371,11 +396,19 @@ impl SdfSceneDef for PerfumeScene {
     fn map(&self, p: Vec3) -> Hit {
         let floor = ground(p, 0.88);
         let tier = (
-            sd_round_box(p - Vec3::new(0.0, 0.18, 0.0), Vec3::new(1.25, 0.18, 0.95), 0.05),
+            sd_round_box(
+                p - Vec3::new(0.0, 0.18, 0.0),
+                Vec3::new(1.25, 0.18, 0.95),
+                0.05,
+            ),
             Material::new(0.80, 0.5, 0.05),
         );
         let bottle = (
-            sd_round_box(p - Vec3::new(0.0, 1.05, 0.0), Vec3::new(0.52, 0.68, 0.30), 0.10),
+            sd_round_box(
+                p - Vec3::new(0.0, 1.05, 0.0),
+                Vec3::new(0.52, 0.68, 0.30),
+                0.10,
+            ),
             Material::new(0.42, 0.12, 0.35),
         );
         let neck = (
@@ -383,14 +416,21 @@ impl SdfSceneDef for PerfumeScene {
             Material::new(0.72, 0.15, 0.95),
         );
         let cap = (
-            sd_round_box(p - Vec3::new(0.0, 2.18, 0.0), Vec3::new(0.30, 0.24, 0.30), 0.05),
+            sd_round_box(
+                p - Vec3::new(0.0, 2.18, 0.0),
+                Vec3::new(0.30, 0.24, 0.30),
+                0.05,
+            ),
             Material::new(0.78, 0.12, 1.0),
         );
         let orb = (
             sd_sphere(p - Vec3::new(1.35, 0.42, 0.55), 0.42),
             Material::new(0.55, 0.15, 0.9),
         );
-        union(floor, union(tier, union(bottle, union(neck, union(cap, orb)))))
+        union(
+            floor,
+            union(tier, union(bottle, union(neck, union(cap, orb)))),
+        )
     }
     fn camera(&self) -> (Vec3, Vec3, f32) {
         (Vec3::new(0.0, 1.9, 5.8), Vec3::new(0.0, 1.15, 0.0), 40.0)
@@ -413,7 +453,14 @@ sdf_generator!(
         description: "Smooth-blended metaball sculpture with glossy ceramic finish.",
         default_palette: "frozen-lake",
         title: "Metaball Sculpture Glossy Abstract 3D Background",
-        keywords: &["metaball", "sculpture", "3d abstract", "glossy", "organic form", "render"],
+        keywords: &[
+            "metaball",
+            "sculpture",
+            "3d abstract",
+            "glossy",
+            "organic form",
+            "render"
+        ],
     }
 );
 
@@ -456,7 +503,14 @@ sdf_generator!(
         description: "Gyroid triply-periodic minimal surface lattice in a rounded volume.",
         default_palette: "copper-bronze",
         title: "Gyroid Lattice Minimal Surface 3D Background",
-        keywords: &["gyroid", "lattice", "minimal surface", "3d print", "mathematical", "structure"],
+        keywords: &[
+            "gyroid",
+            "lattice",
+            "minimal surface",
+            "3d print",
+            "mathematical",
+            "structure"
+        ],
     }
 );
 
@@ -471,10 +525,7 @@ impl SdfSceneDef for GyroidScene {
             / s
             - 0.055;
         let bounds = sd_round_box(q, Vec3::new(1.15, 1.15, 1.15), 0.25);
-        let lattice = (
-            gyroid.max(bounds),
-            Material::new(0.62, 0.30, 0.75),
-        );
+        let lattice = (gyroid.max(bounds), Material::new(0.62, 0.30, 0.75));
         union((p.y, Material::new(0.10, 0.8, 0.0)), lattice)
     }
     fn camera(&self) -> (Vec3, Vec3, f32) {
@@ -495,7 +546,14 @@ sdf_generator!(
         description: "Menger sponge fractal cube with recursive square tunnels.",
         default_palette: "amber-glass",
         title: "Menger Sponge Fractal Cube Mathematical Art",
-        keywords: &["menger sponge", "fractal", "cube", "mathematical", "geometry", "3d"],
+        keywords: &[
+            "menger sponge",
+            "fractal",
+            "cube",
+            "mathematical",
+            "geometry",
+            "3d"
+        ],
     }
 );
 
@@ -547,7 +605,14 @@ sdf_generator!(
         description: "Undulating mathematical wave surface with satin sheen.",
         default_palette: "mediterranean-coast",
         title: "Wave Surface Mathematical 3D Abstract Background",
-        keywords: &["wave surface", "mathematical", "3d abstract", "undulating", "satin", "form"],
+        keywords: &[
+            "wave surface",
+            "mathematical",
+            "3d abstract",
+            "undulating",
+            "satin",
+            "form"
+        ],
     }
 );
 
@@ -579,7 +644,14 @@ sdf_generator!(
         description: "Flowing ribbon sculpture twisting through studio space.",
         default_palette: "orchid-bloom",
         title: "Ribbon Sculpture Flowing Abstract 3D Background",
-        keywords: &["ribbon", "sculpture", "flowing", "abstract 3d", "elegant", "form"],
+        keywords: &[
+            "ribbon",
+            "sculpture",
+            "flowing",
+            "abstract 3d",
+            "elegant",
+            "form"
+        ],
     }
 );
 
@@ -619,7 +691,14 @@ sdf_generator!(
         description: "Ray-marched mountain terrain with snow line and atmospheric fog.",
         default_palette: "arctic-crystal",
         title: "Mountain Terrain Peaks Snow Landscape 3D",
-        keywords: &["mountains", "terrain", "peaks", "snow", "landscape", "3d nature"],
+        keywords: &[
+            "mountains",
+            "terrain",
+            "peaks",
+            "snow",
+            "landscape",
+            "3d nature"
+        ],
     }
 );
 
@@ -660,7 +739,14 @@ sdf_generator!(
         description: "Natural sandstone arch over desert ground at golden hour.",
         default_palette: "desert-sunset",
         title: "Desert Sandstone Arch Golden Hour Landscape",
-        keywords: &["desert arch", "sandstone", "natural arch", "golden hour", "landscape", "canyon"],
+        keywords: &[
+            "desert arch",
+            "sandstone",
+            "natural arch",
+            "golden hour",
+            "landscape",
+            "canyon"
+        ],
     }
 );
 
@@ -724,10 +810,7 @@ impl SdfSceneDef for IcebergScene {
                 hash01(i, 67, self.seed) * 3.0,
             );
             let berg = (
-                sd_octahedron(
-                    Vec3::new(q.x / s, q.y / (s * 0.85), q.z / s),
-                    1.0,
-                ) * s * 0.8,
+                sd_octahedron(Vec3::new(q.x / s, q.y / (s * 0.85), q.z / s), 1.0) * s * 0.8,
                 Material::new(0.82, 0.35, 0.05),
             );
             scene = union(scene, berg);
@@ -755,7 +838,14 @@ sdf_generator!(
         description: "Volcanic cone island with glowing crater in a dark sea.",
         default_palette: "volcanic-magma",
         title: "Volcanic Island Glowing Crater Seascape",
-        keywords: &["volcano", "island", "lava", "crater", "seascape", "dramatic landscape"],
+        keywords: &[
+            "volcano",
+            "island",
+            "lava",
+            "crater",
+            "seascape",
+            "dramatic landscape"
+        ],
     }
 );
 
@@ -797,7 +887,14 @@ sdf_generator!(
         description: "Concentric glowing rings forming a futuristic tunnel.",
         default_palette: "cyberpunk-neon",
         title: "Glowing Rings Tunnel Futuristic Technology Background",
-        keywords: &["tunnel", "rings", "futuristic", "neon", "technology", "portal"],
+        keywords: &[
+            "tunnel",
+            "rings",
+            "futuristic",
+            "neon",
+            "technology",
+            "portal"
+        ],
     }
 );
 
@@ -846,8 +943,7 @@ impl SdfSceneDef for CityScene {
         let mut scene = (p.y, Material::new(0.06, 0.25, 0.5));
         for gx in -3..=3i64 {
             for gz in -4..=0i64 {
-                let h = 0.5
-                    + hash01(gx * 7 + gz, gz * 13, self.seed).powf(1.6) * 2.8;
+                let h = 0.5 + hash01(gx * 7 + gz, gz * 13, self.seed).powf(1.6) * 2.8;
                 let center = Vec3::new(gx as f32 * 1.35, h * 0.5, gz as f32 * 1.35 - 0.6);
                 let window_glow = {
                     let wx = (p.x * 6.0).fract();
@@ -901,7 +997,14 @@ sdf_generator!(
         description: "Three interlocked metallic rings as a gallery sculpture.",
         default_palette: "copper-bronze",
         title: "Interlocked Rings Metal Sculpture Abstract Background",
-        keywords: &["rings", "sculpture", "metal", "interlocked", "gallery", "abstract"],
+        keywords: &[
+            "rings",
+            "sculpture",
+            "metal",
+            "interlocked",
+            "gallery",
+            "abstract"
+        ],
     }
 );
 
@@ -913,11 +1016,7 @@ impl SdfSceneDef for RingsScene {
             Material::new(0.70, 0.16, 0.95),
         );
         let b = (
-            sd_torus(
-                rotate_y(p - Vec3::new(0.62, 1.35, 0.0), 0.9),
-                0.82,
-                0.20,
-            ),
+            sd_torus(rotate_y(p - Vec3::new(0.62, 1.35, 0.0), 0.9), 0.82, 0.20),
             Material::new(0.45, 0.16, 0.95),
         );
         let c = (

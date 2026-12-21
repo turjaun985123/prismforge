@@ -111,11 +111,7 @@ pub fn smooth_union(a: Hit, b: Hit, k: f32) -> Hit {
 }
 
 pub fn subtract(a: Hit, b: Hit) -> Hit {
-    if -b.0 > a.0 {
-        (-b.0, a.1)
-    } else {
-        a
-    }
+    if -b.0 > a.0 { (-b.0, a.1) } else { a }
 }
 
 pub fn intersect(a: Hit, b: Hit) -> Hit {
@@ -128,8 +124,7 @@ pub fn sd_sphere(p: Vec3, r: f32) -> f32 {
 
 pub fn sd_box(p: Vec3, b: Vec3) -> f32 {
     let q = p.abs() - b;
-    Vec3::new(q.x.max(0.0), q.y.max(0.0), q.z.max(0.0)).length()
-        + q.max_comp().min(0.0)
+    Vec3::new(q.x.max(0.0), q.y.max(0.0), q.z.max(0.0)).length() + q.max_comp().min(0.0)
 }
 
 pub fn sd_round_box(p: Vec3, b: Vec3, r: f32) -> f32 {

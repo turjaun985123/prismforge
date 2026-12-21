@@ -13,9 +13,9 @@ pub mod generators;
 pub mod generators2;
 pub mod generators3;
 pub mod generators4;
-pub mod sdf;
 pub mod noise;
 pub mod quality;
+pub mod sdf;
 pub mod similarity;
 
 pub use engine::{
