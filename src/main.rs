@@ -41,7 +41,7 @@ enum Command {
     /// Show details for one design
     Info { design: String },
     /// Render a single design
-    Render(RenderArgs),
+    Render(Box<RenderArgs>),
     /// Render previews of all (or one category of) designs + contact sheet
     Preview {
         #[arg(long)]
@@ -150,7 +150,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Info { design } => info(&design),
-        Command::Render(args) => render(args),
+        Command::Render(args) => render(*args),
         Command::Preview {
             category,
             output,
