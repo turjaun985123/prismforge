@@ -318,10 +318,25 @@ impl PreparedScene for SilkGoldScene {
 }
 
 // --- Cosmic -----------------------------------------------------------------
-sdf_generator!(PlanetRings, PlanetScene, info("planet-rings","Planet Rings","cosmic","Ringed planet with banded atmosphere over starfield.","cosmic-dust","Ringed Planet Space Astronomy Background",&["planet","rings","space","astronomy","saturn","cosmic"]));
+sdf_generator!(
+    PlanetRings,
+    PlanetScene,
+    info(
+        "planet-rings",
+        "Planet Rings",
+        "cosmic",
+        "Ringed planet with banded atmosphere over starfield.",
+        "cosmic-dust",
+        "Ringed Planet Space Astronomy Background",
+        &["planet", "rings", "space", "astronomy", "saturn", "cosmic"]
+    )
+);
 impl SdfSceneDef for PlanetScene {
     fn map(&self, p: Vec3) -> Hit {
-        let planet = (sd_sphere(p - Vec3::new(0.0, 1.35, -1.0), 1.25), Material::new(0.55, 0.7, 0.0));
+        let planet = (
+            sd_sphere(p - Vec3::new(0.0, 1.35, -1.0), 1.25),
+            Material::new(0.55, 0.7, 0.0),
+        );
         let ring_q = rotate_x(p - Vec3::new(0.0, 1.35, -1.0), 1.25);
         let ring = (sd_torus(ring_q, 2.05, 0.10), Material::new(0.85, 0.5, 0.2));
         union(planet, ring)
@@ -334,7 +349,19 @@ impl SdfSceneDef for PlanetScene {
     }
 }
 
-simple_generator!(EclipseCorona, EclipseScene, info("eclipse-corona","Eclipse Corona","cosmic","Total solar eclipse with streaming corona and diamond ring.","golden-hour","Solar Eclipse Corona Astronomy Background",&["eclipse","corona","sun","astronomy","space","dramatic"]));
+simple_generator!(
+    EclipseCorona,
+    EclipseScene,
+    info(
+        "eclipse-corona",
+        "Eclipse Corona",
+        "cosmic",
+        "Total solar eclipse with streaming corona and diamond ring.",
+        "golden-hour",
+        "Solar Eclipse Corona Astronomy Background",
+        &["eclipse", "corona", "sun", "astronomy", "space", "dramatic"]
+    )
+);
 impl PreparedScene for EclipseScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -345,7 +372,8 @@ impl PreparedScene for EclipseScene {
         let streamers = fbm(theta.cos() * 2.0 + 5.0, theta.sin() * 2.0, self.seed, 4);
         let corona = (-((r - 0.24) * (5.5 - streamers * 3.0))).exp() * smoothstep(0.22, 0.26, r);
         let mut color = ctx.gradient(0.03);
-        color = color + star_field(u, v, aspect, 90.0, self.seed ^ 0x57A2, 0.99) * ctx.gradient(0.95) * 0.7;
+        color = color
+            + star_field(u, v, aspect, 90.0, self.seed ^ 0x57A2, 0.99) * ctx.gradient(0.95) * 0.7;
         color = color + ctx.gradient(0.92) * corona * 1.3;
         color = color.lerp(ctx.gradient(0.01), smoothstep(0.245, 0.235, r));
         let diamond = (-((px - 0.17).powi(2) + (py + 0.17).powi(2)) * 220.0).exp();
@@ -354,7 +382,25 @@ impl PreparedScene for EclipseScene {
     }
 }
 
-particle_generator!(MeteorShower, MeteorScene, info("meteor-shower","Meteor Shower","cosmic","Meteor streaks raining through a starry night sky.","midnight-navy","Meteor Shower Night Sky Astronomy Background",&["meteor","shower","shooting stars","night sky","space","astronomy"]),
+particle_generator!(
+    MeteorShower,
+    MeteorScene,
+    info(
+        "meteor-shower",
+        "Meteor Shower",
+        "cosmic",
+        "Meteor streaks raining through a starry night sky.",
+        "midnight-navy",
+        "Meteor Shower Night Sky Astronomy Background",
+        &[
+            "meteor",
+            "shower",
+            "shooting stars",
+            "night sky",
+            "space",
+            "astronomy"
+        ]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..130i64 {
             let mut x = hash01(i, 3, ctx.particle_seed) * 1.2 - 0.1;
@@ -369,12 +415,33 @@ particle_generator!(MeteorShower, MeteorScene, info("meteor-shower","Meteor Show
     },
     |density: &Grid, seed: u64, ctx: &RenderContext, u: f32, v: f32| {
         let mut color = ctx.gradient(clamp01(0.04 + v * 0.10));
-        color = color + star_field(u, v, ctx.aspect(), 110.0, seed ^ 0x57A2, 0.985) * ctx.gradient(0.95);
+        color = color
+            + star_field(u, v, ctx.aspect(), 110.0, seed ^ 0x57A2, 0.985) * ctx.gradient(0.95);
         let d = density.sample(u, v);
         color + ctx.gradient(0.92) * d * 1.8
-    });
+    }
+);
 
-simple_generator!(NebulaPillars, PillarsScene, info("nebula-pillars","Nebula Pillars","cosmic","Towering nebula gas pillars backlit by young stars.","cosmic-violet","Nebula Pillars Star Formation Space Background",&["nebula","pillars","gas clouds","space","star formation","cosmic"]));
+simple_generator!(
+    NebulaPillars,
+    PillarsScene,
+    info(
+        "nebula-pillars",
+        "Nebula Pillars",
+        "cosmic",
+        "Towering nebula gas pillars backlit by young stars.",
+        "cosmic-violet",
+        "Nebula Pillars Star Formation Space Background",
+        &[
+            "nebula",
+            "pillars",
+            "gas clouds",
+            "space",
+            "star formation",
+            "cosmic"
+        ]
+    )
+);
 impl PreparedScene for PillarsScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -384,12 +451,31 @@ impl PreparedScene for PillarsScene {
         let mut color = ctx.gradient(clamp01(0.05 + gas * 0.4));
         color = color.lerp(ctx.gradient(0.22), pillar * 0.85);
         color = color + ctx.gradient(0.85) * pillar * smoothstep(0.7, 0.95, columns) * 0.5;
-        color = color + star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988) * ctx.gradient(0.97);
+        color =
+            color + star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988) * ctx.gradient(0.97);
         color
     }
 }
 
-particle_generator!(SupernovaRemnant, SupernovaScene, info("supernova-remnant","Supernova Remnant","cosmic","Expanding supernova shell of glowing filaments.","volcanic-magma","Supernova Remnant Explosion Space Background",&["supernova","explosion","remnant","space","filaments","cosmic"]),
+particle_generator!(
+    SupernovaRemnant,
+    SupernovaScene,
+    info(
+        "supernova-remnant",
+        "Supernova Remnant",
+        "cosmic",
+        "Expanding supernova shell of glowing filaments.",
+        "volcanic-magma",
+        "Supernova Remnant Explosion Space Background",
+        &[
+            "supernova",
+            "explosion",
+            "remnant",
+            "space",
+            "filaments",
+            "cosmic"
+        ]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         let aspect = ctx.aspect();
         for i in 0..9000i64 {
@@ -402,10 +488,12 @@ particle_generator!(SupernovaRemnant, SupernovaScene, info("supernova-remnant","
     },
     |density: &Grid, seed: u64, ctx: &RenderContext, u: f32, v: f32| {
         let mut color = ctx.gradient(0.02);
-        color = color + star_field(u, v, ctx.aspect(), 90.0, seed ^ 0x57A2, 0.99) * ctx.gradient(0.95) * 0.8;
+        color = color
+            + star_field(u, v, ctx.aspect(), 90.0, seed ^ 0x57A2, 0.99) * ctx.gradient(0.95) * 0.8;
         let d = density.sample(u, v);
         color + ctx.gradient(0.75) * d * 1.6 + ctx.gradient(0.97) * d.powf(2.0)
-    });
+    }
+);
 
 particle_generator!(
     MilkyWayBand,
