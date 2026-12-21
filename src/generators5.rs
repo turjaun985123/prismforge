@@ -1160,7 +1160,7 @@ impl PreparedScene for TopoScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
         let h = fbm(u * aspect * 2.6, v * 2.6, self.seed, 5);
-        let contour = smoothstep(0.10, 0.0, ((h * 14.0).fract() - 0.40).abs() - 0.40);
+        let contour = smoothstep(0.10, 0.0, ((h * 14.0).fract() - 0.5).abs() - 0.40);
         let index_line = smoothstep(0.03, 0.0, ((h * 2.8).fract() - 0.5).abs() - 0.47);
         let mut color = ctx.gradient(clamp01(0.82 - h * 0.25));
         color = color.lerp(ctx.gradient(0.30), contour * 0.8);
