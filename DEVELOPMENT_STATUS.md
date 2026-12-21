@@ -47,9 +47,17 @@ inspected.
 - CI-verified: batch 10/10, resume skipped 10 verified, validate
   0 problems, metadata 10 rows, random 4/4
 
+## Phase 4 — advanced algorithms (implemented, CI pending)
+
+- 20 more generators (30 total) across luxury, cosmic, technology,
+  nature, abstract, geometric, optical and particles
+- Simulation scenes: galaxy/cluster particle accumulation, curl-noise
+  smoke and flow-field streamlines, Gray-Scott reaction diffusion
+  (900 steps) — all prepared once into grids, shading stays pure
+- Fractals: Mandelbrot escape-time with orbit trap; kaleidoscope
+  folded-noise mandala; hex lattice, circuit routing, voronoi glass
+
 ## Remaining phases
-- Phase 4: particle systems, fractals, reaction diffusion, geometric
-  vector art (30 designs)
 - Phase 5: SDF ray marching, camera, materials, product backdrops
   (50 designs)
 - Phase 6: complete 100-generator collection

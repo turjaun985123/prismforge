@@ -11,6 +11,7 @@ pub mod engine;
 pub mod export;
 pub mod generators;
 pub mod generators2;
+pub mod generators3;
 pub mod noise;
 pub mod quality;
 pub mod similarity;

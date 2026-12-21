@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — Phase 4
+
+- Twenty new generators (30 total): particle galaxy/cluster/flow/smoke,
+  Gray-Scott reaction diffusion, Mandelbrot, kaleidoscope, hex grid,
+  circuit traces, wireframe terrain, ocean, forest mist, canyon strata,
+  bauhaus, star pattern, stained glass, foil, facets, pearl, fluid ink
+
 ## 0.3.0 — Phase 3
 
 - Batch generation with durable manifest, failure isolation and

@@ -11,7 +11,7 @@ the same image, on any thread count and any tile size.
 
 ## Status
 
-Phases 1-3 (foundation, visual quality, commercial workflow) are implemented:
+Phases 1-4 are implemented (30 generators):
 
 - CPU tile renderer with Rayon parallelism and deterministic seed hierarchy
 - Linear-RGB framebuffer, multisampling, multi-scale bloom, tone mapping

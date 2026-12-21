@@ -5,6 +5,7 @@
 use crate::color::{LinearRgb, resolve_palette, sample_gradient};
 use crate::generators;
 use crate::generators2;
+use crate::generators3;
 use crate::noise::{clamp01, derive_seed, hash01, smoothstep};
 use anyhow::{Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
@@ -490,6 +491,7 @@ pub trait Generator: Send + Sync {
 pub fn all_generators() -> Vec<Box<dyn Generator>> {
     let mut all = generators::registry();
     all.extend(generators2::registry());
+    all.extend(generators3::registry());
     all
 }
 
