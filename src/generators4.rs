@@ -27,10 +27,15 @@ macro_rules! sdf_generator {
         }
         impl PreparedScene for $scene {
             fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
-                render(&SeededScene {
-                    inner: self,
-                    seed: self.seed,
-                }, ctx, u, v)
+                render(
+                    &SeededScene {
+                        inner: self,
+                        seed: self.seed,
+                    },
+                    ctx,
+                    u,
+                    v,
+                )
             }
         }
     };
