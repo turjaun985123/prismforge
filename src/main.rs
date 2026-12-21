@@ -5,8 +5,7 @@ use clap::{Args, Parser, Subcommand};
 use prismforge::color::PALETTES;
 use prismforge::config;
 use prismforge::engine::{
-    CopySpace, Profile, Quality, RenderSettings, ToneMapping, find_generator,
-    generator_infos,
+    CopySpace, Profile, Quality, RenderSettings, ToneMapping, find_generator, generator_infos,
     parse_resolution, render_design,
 };
 use prismforge::export::{self, ImageFormat};

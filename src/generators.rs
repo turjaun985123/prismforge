@@ -372,8 +372,7 @@ impl PreparedScene for SunsetScene {
             // Warm rim light along the ridge crest.
             let crest = smoothstep(0.007, 0.0, (v - ridge).abs()) * (1.0 - depth_t * 0.6) * 0.26;
             let texture = fbm(u * 9.0 + fi * 4.0, v * 26.0, self.seed ^ 0x7E57, 4);
-            let shaded = layer * (0.88 + texture * 0.24)
-                + ctx.gradient(0.9) * crest * cover;
+            let shaded = layer * (0.88 + texture * 0.24) + ctx.gradient(0.9) * crest * cover;
             color = color.lerp(shaded, cover);
         }
 

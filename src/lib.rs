@@ -15,6 +15,5 @@ pub mod quality;
 
 pub use engine::{
     CopySpace, Framebuffer, Generator, GeneratorInfo, PreparedScene, Profile, Quality,
-    RenderContext,
-    RenderSettings, ToneMapping, find_generator, generator_infos, render_design,
+    RenderContext, RenderSettings, ToneMapping, find_generator, generator_infos, render_design,
 };

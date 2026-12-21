@@ -53,9 +53,25 @@ simple_generator!(
         default_palette: "rose-gold",
         title: "Rose Gold Satin Silk Fabric with Elegant Flowing Folds",
         keywords: &[
-            "rose gold", "silk", "satin", "fabric", "luxury", "folds", "pink",
-            "elegant", "texture", "background", "metallic", "soft", "waves",
-            "premium", "textile", "smooth", "glossy", "romantic", "backdrop",
+            "rose gold",
+            "silk",
+            "satin",
+            "fabric",
+            "luxury",
+            "folds",
+            "pink",
+            "elegant",
+            "texture",
+            "background",
+            "metallic",
+            "soft",
+            "waves",
+            "premium",
+            "textile",
+            "smooth",
+            "glossy",
+            "romantic",
+            "backdrop",
             "abstract",
         ],
     }
@@ -106,10 +122,26 @@ simple_generator!(
         default_palette: "cosmic-violet",
         title: "Violet Nebula Gas Clouds with Glowing Stars in Deep Space",
         keywords: &[
-            "nebula", "violet", "space", "cosmic", "stars", "gas cloud",
-            "galaxy", "purple", "astronomy", "background", "deep space",
-            "glow", "universe", "stellar", "dust", "wallpaper", "science",
-            "interstellar", "dreamy", "dark",
+            "nebula",
+            "violet",
+            "space",
+            "cosmic",
+            "stars",
+            "gas cloud",
+            "galaxy",
+            "purple",
+            "astronomy",
+            "background",
+            "deep space",
+            "glow",
+            "universe",
+            "stellar",
+            "dust",
+            "wallpaper",
+            "science",
+            "interstellar",
+            "dreamy",
+            "dark",
         ],
     }
 );
@@ -130,7 +162,11 @@ impl PreparedScene for NebulaScene {
         let core = smoothstep(0.78, 0.98, core_field) * gas;
         color = color + ctx.gradient(0.85) * core * 1.1 * complexity;
         // Dark dust lanes carved through the gas.
-        let dust = smoothstep(0.62, 0.85, fbm(wx * 3.2 + 13.0, wy * 3.2, self.seed ^ 0xD057, 5));
+        let dust = smoothstep(
+            0.62,
+            0.85,
+            fbm(wx * 3.2 + 13.0, wy * 3.2, self.seed ^ 0xD057, 5),
+        );
         color = color * (1.0 - dust * gas * 0.55);
         // Two star populations, dimmed inside dense gas.
         let stars = star_field(u, v, aspect, 55.0, self.seed ^ 0x57A2, 0.16)
@@ -157,10 +193,26 @@ simple_generator!(
         default_palette: "cyberpunk-neon",
         title: "Cyberpunk Neon Grid Horizon with Striped Sun at Dusk",
         keywords: &[
-            "cyberpunk", "neon", "grid", "horizon", "retro", "synthwave",
-            "sun", "futuristic", "technology", "purple", "pink", "cyan",
-            "background", "digital", "80s", "landscape", "glow", "perspective",
-            "night", "electronic",
+            "cyberpunk",
+            "neon",
+            "grid",
+            "horizon",
+            "retro",
+            "synthwave",
+            "sun",
+            "futuristic",
+            "technology",
+            "purple",
+            "pink",
+            "cyan",
+            "background",
+            "digital",
+            "80s",
+            "landscape",
+            "glow",
+            "perspective",
+            "night",
+            "electronic",
         ],
     }
 );
@@ -191,8 +243,8 @@ impl PreparedScene for CyberpunkScene {
                 * (1.0 - smoothstep(0.05, 0.38, v));
             color = color + LinearRgb::WHITE * (stars * 0.4);
             // Mountain silhouette against the sun.
-            let ridge = horizon - 0.015
-                - (fbm(u * 5.0, 3.3, self.seed ^ 0x41D6, 4) - 0.5).abs() * 0.13;
+            let ridge =
+                horizon - 0.015 - (fbm(u * 5.0, 3.3, self.seed ^ 0x41D6, 4) - 0.5).abs() * 0.13;
             let mountain = smoothstep(ridge - 0.003, ridge + 0.003, v);
             color = color.lerp(ctx.gradient(0.06), mountain);
         } else {
@@ -231,10 +283,26 @@ simple_generator!(
         default_palette: "desert-sunset",
         title: "Golden Desert Sand Dunes with Wind Ripples at Sunset",
         keywords: &[
-            "desert", "dunes", "sand", "golden", "sunset", "landscape",
-            "ripples", "warm", "nature", "background", "minimal", "curves",
-            "sahara", "serene", "texture", "wallpaper", "arid", "horizon",
-            "smooth", "abstract",
+            "desert",
+            "dunes",
+            "sand",
+            "golden",
+            "sunset",
+            "landscape",
+            "ripples",
+            "warm",
+            "nature",
+            "background",
+            "minimal",
+            "curves",
+            "sahara",
+            "serene",
+            "texture",
+            "wallpaper",
+            "arid",
+            "horizon",
+            "smooth",
+            "abstract",
         ],
     }
 );
@@ -300,10 +368,26 @@ simple_generator!(
         default_palette: "graphite-silver",
         title: "Liquid Chrome Metal Blobs with Studio Reflections",
         keywords: &[
-            "liquid chrome", "metal", "abstract", "reflective", "blobs",
-            "silver", "futuristic", "background", "glossy", "3d render",
-            "metallic", "smooth", "mercury", "premium", "technology",
-            "sculpture", "shiny", "dark", "modern", "fluid",
+            "liquid chrome",
+            "metal",
+            "abstract",
+            "reflective",
+            "blobs",
+            "silver",
+            "futuristic",
+            "background",
+            "glossy",
+            "3d render",
+            "metallic",
+            "smooth",
+            "mercury",
+            "premium",
+            "technology",
+            "sculpture",
+            "shiny",
+            "dark",
+            "modern",
+            "fluid",
         ],
     }
 );
@@ -328,10 +412,12 @@ impl PreparedScene for ChromeScene {
             sum
         };
         // Dark studio backdrop with a soft horizon glow.
-        let mut color = LinearRgb::from_hex("#0A0E14").unwrap_or(LinearRgb::BLACK).lerp(
-            LinearRgb::from_hex("#1C2A38").unwrap_or(LinearRgb::BLACK),
-            smoothstep(0.15, 0.85, v),
-        );
+        let mut color = LinearRgb::from_hex("#0A0E14")
+            .unwrap_or(LinearRgb::BLACK)
+            .lerp(
+                LinearRgb::from_hex("#1C2A38").unwrap_or(LinearRgb::BLACK),
+                smoothstep(0.15, 0.85, v),
+            );
         let f = field(px, py);
         let mask = smoothstep(0.92, 1.02, f);
         if mask > 0.0 {
@@ -379,10 +465,26 @@ simple_generator!(
         default_palette: "obsidian-gold",
         title: "Golden Guilloche Rosette Pattern on Dark Premium Background",
         keywords: &[
-            "guilloche", "gold", "rosette", "pattern", "luxury", "geometric",
-            "ornamental", "security print", "certificate", "dark",
-            "background", "elegant", "lines", "symmetry", "premium",
-            "decorative", "fine art", "engraving", "classic", "abstract",
+            "guilloche",
+            "gold",
+            "rosette",
+            "pattern",
+            "luxury",
+            "geometric",
+            "ornamental",
+            "security print",
+            "certificate",
+            "dark",
+            "background",
+            "elegant",
+            "lines",
+            "symmetry",
+            "premium",
+            "decorative",
+            "fine art",
+            "engraving",
+            "classic",
+            "abstract",
         ],
     }
 );
@@ -405,9 +507,8 @@ impl PreparedScene for GuillocheScene {
         ];
         let mut line_glow = 0.0;
         for (i, (petals, rings, weight)) in families.iter().enumerate() {
-            let phase = theta * petals
-                + (r * rings - i as f32 * 2.1).sin() * 2.6
-                + r * rings * 0.55;
+            let phase =
+                theta * petals + (r * rings - i as f32 * 2.1).sin() * 2.6 + r * rings * 0.55;
             let wave = phase.sin().abs();
             let line = smoothstep(0.16, 0.02, wave);
             let envelope = smoothstep(0.52, 0.30, r) * smoothstep(0.015, 0.07, r);
@@ -440,10 +541,26 @@ simple_generator!(
         default_palette: "sapphire-gold",
         title: "Sapphire Julia Fractal with Golden Orbit Trap Highlights",
         keywords: &[
-            "julia set", "fractal", "sapphire", "mathematical", "abstract",
-            "blue", "gold", "spiral", "complex", "background", "science",
-            "geometry", "infinite", "pattern", "wallpaper", "digital art",
-            "recursive", "elegant", "dark", "glow",
+            "julia set",
+            "fractal",
+            "sapphire",
+            "mathematical",
+            "abstract",
+            "blue",
+            "gold",
+            "spiral",
+            "complex",
+            "background",
+            "science",
+            "geometry",
+            "infinite",
+            "pattern",
+            "wallpaper",
+            "digital art",
+            "recursive",
+            "elegant",
+            "dark",
+            "glow",
         ],
     }
 );

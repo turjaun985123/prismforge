@@ -93,7 +93,6 @@ impl FromStr for CopySpace {
     }
 }
 
-
 /// Rule-based creative profile: the art director's parameter ranges.
 /// A profile fills settings the user did not set explicitly; explicit
 /// config/CLI values always win.
