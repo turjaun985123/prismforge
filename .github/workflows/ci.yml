@@ -90,7 +90,7 @@ jobs:
       - name: Formats, GUI server, benchmarks
         run: |
           for fmt in webp tiff bmp; do
-            ./target/release/prismforge render obsidian-gold \
+            ./target/release/prismforge render --design obsidian-gold \
               --resolution 640x360 --format $fmt \
               --output output/formats --overwrite
           done
