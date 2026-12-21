@@ -916,11 +916,7 @@ impl PreparedScene for AutumnScene {
                 + fi * 0.14
                 + (fbm(u * (2.0 + fi), fi * 9.0, self.seed ^ (0xA070 + i as u64), 4) - 0.5) * 0.14;
             let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
-            let canopy = value_noise(
-                u * aspect * (13.0 + fi * 5.0),
-                v * 13.0,
-                self.seed ^ 0xCA90,
-            );
+            let canopy = value_noise(u * aspect * (13.0 + fi * 5.0), v * 13.0, self.seed ^ 0xCA90);
             let t = clamp01(0.30 + fi * 0.10 + canopy * 0.35);
             color = color.lerp(ctx.gradient(t), cover);
         }
