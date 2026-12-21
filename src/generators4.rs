@@ -27,10 +27,36 @@ macro_rules! sdf_generator {
         }
         impl PreparedScene for $scene {
             fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
-                render(self, ctx, u, v)
+                render(&SeededScene {
+                    inner: self,
+                    seed: self.seed,
+                }, ctx, u, v)
             }
         }
     };
+}
+
+struct SeededScene<'a, S> {
+    inner: &'a S,
+    seed: u64,
+}
+
+impl<S: SdfSceneDef> SdfSceneDef for SeededScene<'_, S> {
+    fn map(&self, p: Vec3) -> Hit {
+        self.inner.map(p)
+    }
+    fn seed(&self) -> u64 {
+        self.seed
+    }
+    fn camera(&self) -> (Vec3, Vec3, f32) {
+        self.inner.camera()
+    }
+    fn background(&self, ctx: &RenderContext, dir: Vec3) -> LinearRgb {
+        self.inner.background(ctx, dir)
+    }
+    fn fog(&self) -> f32 {
+        self.inner.fog()
+    }
 }
 
 fn ground(p: Vec3, t: f32) -> Hit {

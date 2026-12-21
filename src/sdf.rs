@@ -137,8 +137,7 @@ pub fn sd_torus(p: Vec3, major: f32, minor: f32) -> f32 {
 }
 
 pub fn sd_cylinder(p: Vec3, h: f32, r: f32) -> f32 {
-    let d = ((p.x * p.x + p.z * p.z).sqrt() - r).max(p.y.abs() - h);
-    d
+    ((p.x * p.x + p.z * p.z).sqrt() - r).max(p.y.abs() - h)
 }
 
 pub fn sd_capsule(p: Vec3, a: Vec3, b: Vec3, r: f32) -> f32 {
@@ -178,6 +177,9 @@ pub fn rotate_z(p: Vec3, angle: f32) -> Vec3 {
 /// A ray-marched scene definition.
 pub trait SdfSceneDef: Send + Sync {
     fn map(&self, p: Vec3) -> Hit;
+    fn seed(&self) -> u64 {
+        0
+    }
     fn camera(&self) -> (Vec3, Vec3, f32) {
         (Vec3::new(0.0, 1.6, 5.2), Vec3::new(0.0, 0.6, 0.0), 42.0)
     }
@@ -267,7 +269,8 @@ pub fn render<S: SdfSceneDef>(scene: &S, ctx: &RenderContext, u: f32, v: f32) ->
     let albedo = ctx.gradient(material.t);
     let view = -dir;
 
-    let key_dir = Vec3::new(0.55, 0.85, 0.45).normalize();
+    let light_angle = (crate::noise::hash01(7, 13, scene.seed()) - 0.5) * 0.7;
+    let key_dir = rotate_y(Vec3::new(0.55, 0.85, 0.45), light_angle).normalize();
     let fill_dir = Vec3::new(-0.7, 0.25, 0.35).normalize();
     let shadow = soft_shadow(scene, p + n * 0.01, key_dir);
     let ao = ambient_occlusion(scene, p, n);
