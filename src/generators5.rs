@@ -6,8 +6,8 @@ use crate::generators::star_field;
 use crate::generators3::{Grid, grid_size, voronoi_cell};
 use crate::noise::{clamp01, curl, fbm, hash01, ridged, smoothstep, value_noise};
 use crate::sdf::{
-    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, rotate_z, sd_box, sd_capsule,
-    sd_cylinder, sd_octahedron, sd_round_box, sd_sphere, sd_torus, smooth_union, subtract, union,
+    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, sd_box, sd_capsule,
+    sd_cylinder, sd_round_box, sd_sphere, sd_torus, smooth_union, union,
 };
 
 macro_rules! simple_generator {
@@ -373,7 +373,7 @@ impl PreparedScene for EclipseScene {
         let corona = (-((r - 0.24) * (5.5 - streamers * 3.0))).exp() * smoothstep(0.22, 0.26, r);
         let mut color = ctx.gradient(0.03);
         color = color
-            + star_field(u, v, aspect, 90.0, self.seed ^ 0x57A2, 0.99) * ctx.gradient(0.95) * 0.7;
+            + ctx.gradient(0.95) * star_field(u, v, aspect, 90.0, self.seed ^ 0x57A2, 0.99) * 0.7;
         color = color + ctx.gradient(0.92) * corona * 1.3;
         color = color.lerp(ctx.gradient(0.01), smoothstep(0.245, 0.235, r));
         let diamond = (-((px - 0.17).powi(2) + (py + 0.17).powi(2)) * 220.0).exp();
@@ -416,7 +416,7 @@ particle_generator!(
     |density: &Grid, seed: u64, ctx: &RenderContext, u: f32, v: f32| {
         let mut color = ctx.gradient(clamp01(0.04 + v * 0.10));
         color = color
-            + star_field(u, v, ctx.aspect(), 110.0, seed ^ 0x57A2, 0.985) * ctx.gradient(0.95);
+            + ctx.gradient(0.95) * star_field(u, v, ctx.aspect(), 110.0, seed ^ 0x57A2, 0.985);
         let d = density.sample(u, v);
         color + ctx.gradient(0.92) * d * 1.8
     }
@@ -452,7 +452,7 @@ impl PreparedScene for PillarsScene {
         color = color.lerp(ctx.gradient(0.22), pillar * 0.85);
         color = color + ctx.gradient(0.85) * pillar * smoothstep(0.7, 0.95, columns) * 0.5;
         color =
-            color + star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988) * ctx.gradient(0.97);
+            color + ctx.gradient(0.97) * star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988);
         color
     }
 }
@@ -489,7 +489,7 @@ particle_generator!(
     |density: &Grid, seed: u64, ctx: &RenderContext, u: f32, v: f32| {
         let mut color = ctx.gradient(0.02);
         color = color
-            + star_field(u, v, ctx.aspect(), 90.0, seed ^ 0x57A2, 0.99) * ctx.gradient(0.95) * 0.8;
+            + ctx.gradient(0.95) * star_field(u, v, ctx.aspect(), 90.0, seed ^ 0x57A2, 0.99) * 0.8;
         let d = density.sample(u, v);
         color + ctx.gradient(0.75) * d * 1.6 + ctx.gradient(0.97) * d.powf(2.0)
     }
@@ -528,7 +528,7 @@ particle_generator!(
     |density: &Grid, seed: u64, ctx: &RenderContext, u: f32, v: f32| {
         let mut color = ctx.gradient(clamp01(0.03 + v * 0.06));
         color = color
-            + star_field(u, v, ctx.aspect(), 130.0, seed ^ 0x57A2, 0.982) * ctx.gradient(0.95);
+            + ctx.gradient(0.95) * star_field(u, v, ctx.aspect(), 130.0, seed ^ 0x57A2, 0.982);
         let dust = fbm(u * ctx.aspect() * 5.0, v * 5.0, seed ^ 0xD057, 4);
         let d = density.sample(u, v) * (0.35 + dust * 0.9);
         color + ctx.gradient(0.80) * d * 1.5
@@ -555,7 +555,7 @@ particle_generator!(
             "molecule"
         ]
     ),
-    |density: &mut Grid, ctx: &RenderContext| {
+    |density: &mut Grid, _ctx: &RenderContext| {
         for i in 0..260 {
             let t = i as f32 / 259.0;
             let x = 0.08 + t * 0.84;
@@ -800,7 +800,7 @@ impl PreparedScene for SatelliteScene {
         let aspect = ctx.aspect();
         let mut color = ctx.gradient(clamp01(0.03 + v * 0.10));
         color =
-            color + star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988) * ctx.gradient(0.95);
+            color + ctx.gradient(0.95) * star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988);
         // Planet limb.
         let planet_d = ((u - 0.5) * aspect).hypot(v - 1.85);
         let limb = smoothstep(1.12, 1.10, planet_d);
