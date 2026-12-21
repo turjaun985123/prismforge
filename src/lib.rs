@@ -1,0 +1,18 @@
+//! PrismForge: a deterministic procedural image creation engine.
+//!
+//! Every pixel is calculated by Rust rendering algorithms: procedural noise,
+//! domain warping, signed-distance style fields, layered composition and
+//! linear-RGB lighting. No image models, no external assets, no network.
+
+pub mod color;
+pub mod config;
+pub mod engine;
+pub mod export;
+pub mod generators;
+pub mod noise;
+pub mod quality;
+
+pub use engine::{
+    CopySpace, Framebuffer, Generator, GeneratorInfo, PreparedScene, Quality, RenderContext,
+    RenderSettings, ToneMapping, find_generator, generator_infos, render_design,
+};

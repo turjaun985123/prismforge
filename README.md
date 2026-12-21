@@ -1,0 +1,138 @@
+# PrismForge
+
+A deterministic procedural image creation engine written in Rust. PrismForge
+creates original, high-resolution artwork from mathematical formulas,
+procedural noise, domain warping, layered composition and linear-RGB
+lighting. Every pixel is calculated by Rust rendering algorithms.
+
+No image-generation models, no external APIs, no downloaded textures, no
+network access during rendering. The same seed and settings always produce
+the same image, on any thread count and any tile size.
+
+## Status
+
+Phase 1 (functional rendering foundation) is implemented:
+
+- CPU tile renderer with Rayon parallelism and deterministic seed hierarchy
+- Linear-RGB framebuffer, multisampling, multi-scale bloom, tone mapping
+  (neutral / Reinhard / ACES), exposure / contrast / saturation / vignette
+- 50 professional palettes plus custom hex palettes
+- Copy-space composition control that reduces local complexity
+- JPEG / PNG export (atomic writes, overwrite protection, dithering)
+- JSON render manifest (seed, settings, BLAKE3 checksum, quality report)
+- Stock-oriented metadata CSV
+- Technical quality validation with a heuristic 0-100 score
+- Contact sheet generation
+- TOML configuration with CLI override precedence
+
+Implemented generators (only working designs are listed by the CLI):
+
+| ID | Name | Category |
+| --- | --- | --- |
+| `obsidian-gold` | Obsidian Gold Marble | luxury |
+| `emerald-aurora` | Emerald Aurora | cosmic |
+| `sunset-mountains` | Sunset Mountain Layers | nature |
+
+The full program targets 100 distinct generators across luxury, cosmic,
+technology, nature, fluid, geometric, particle, optical/fractal,
+architecture and experimental-material categories. See
+`DEVELOPMENT_STATUS.md` for the phase plan and honest limits.
+
+## Quick start
+
+```sh
+cargo build --release
+
+./target/release/prismforge list
+./target/release/prismforge palettes
+./target/release/prismforge info obsidian-gold
+
+# Phase 1 acceptance render
+./target/release/prismforge render \
+    --design obsidian-gold \
+    --resolution 1280x720 \
+    --seed 82931 \
+    --output output/
+
+# Stock-size render with copy space for text
+./target/release/prismforge render \
+    --design emerald-aurora \
+    --resolution stock \
+    --quality high \
+    --seed 593023 \
+    --copy-space right \
+    --output output/stock/
+
+# Previews of every design plus a contact sheet
+./target/release/prismforge preview --output output/previews --overwrite
+
+# Custom palette
+./target/release/prismforge render --design obsidian-gold \
+    --palette "#080808,#302619,#C89540,#FFE1A1" --output output/
+```
+
+Each render writes the image plus `<name>.manifest.json` (full provenance:
+seed, settings, checksum, quality metrics) and `<name>.metadata.csv`
+(title, description, keywords, categories, illustration flag).
+
+## Resolutions
+
+Presets: `preview` 1280x720, `fhd` 1920x1080, `qhd` 2560x1440,
+`4k` 3840x2160, `stock` 4800x2700, `5k`, `6k`, `8k`, `12k`,
+`square` 4000x4000, `portrait` 3600x5400, `vertical` 2700x4800,
+`ultrawide` 6720x2880, or any `WxH`. Geometry is rendered at the requested
+resolution, never upscaled. Composition adapts to aspect ratio; circles
+stay circles.
+
+## Configuration
+
+`config/default.toml` shows every section. Precedence: built-in defaults,
+then the config file, then explicit command-line arguments.
+
+```sh
+./target/release/prismforge render --config config/default.toml --seed 42
+```
+
+## Quality levels
+
+`preview` 1 sample, `standard` 4, `high` 9, `ultra` 16 samples per pixel
+(deterministic jittered grid). `--samples N` overrides.
+
+## Reproducibility
+
+Noise and sampling are pure functions of coordinates and seed. Changing
+`--threads` or `--tile-size` does not change the scene; this is covered by
+tests. Seeds derive into geometry / material / lighting / particle streams
+and are recorded in the manifest.
+
+## Memory
+
+`--memory-limit-mb` rejects renders whose estimated framebuffer + bloom +
+output memory exceeds the budget, with a clear message. `--dry-run` prints
+effective settings and the estimate without rendering.
+
+## Adding a generator
+
+Implement `Generator` (metadata + `prepare`) and `PreparedScene`
+(`shade(ctx, u, v) -> LinearRgb`, with `u, v` in 0..1, v downward), then
+register it in `src/generators.rs::registry`. Use `ctx.gradient(t)` for the
+active palette, `ctx.complexity(u, v)` for copy-space awareness, and the
+seeded fields in `src/noise.rs`. Add title/keywords that describe the actual
+image. Every generator automatically gets the small-render test.
+
+## Provenance and stock use
+
+Output is computer-generated procedural artwork. The manifest records the
+software, generator, seed and parameters. Classify submissions according to
+the current rules of the intended marketplace; PrismForge does not claim
+marketplace acceptance, and metadata never claims a render is a photograph.
+
+## Development
+
+Verification runs in GitHub Actions CI: `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test --release`,
+release build, preview renders and a 4K render, uploaded as artifacts.
+
+## License
+
+MIT. Third-party crates are used under their own licenses (see Cargo.lock).

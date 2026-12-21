@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.1.0 — Phase 1
+
+- Core deterministic CPU renderer: linear RGB, tile bands, Rayon,
+  multisampling, bloom, tone mapping, grading, vignette
+- Noise library: value noise, fbm, ridged, domain warp, curl, Worley
+- 50 palettes + custom hex palettes
+- Generators: Obsidian Gold Marble, Emerald Aurora, Sunset Mountain Layers
+- CLI: list, palettes, info, render, preview, benchmark, doctor
+- TOML config, copy-space control, memory budget, dry run
+- Atomic JPEG/PNG export, JSON manifest with BLAKE3, metadata CSV
+- Quality validation and contact sheets
+- GitHub Actions CI: fmt, clippy, tests, build, preview + 4K renders

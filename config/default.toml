@@ -1,0 +1,30 @@
+[render]
+design = "obsidian-gold"
+width = 4800
+height = 2700
+quality = "high"
+seed = 82931
+threads = 0
+tile_size = 256
+memory_limit_mb = 2048
+
+[output]
+directory = "output"
+format = "jpg"
+jpeg_quality = 97
+overwrite = false
+
+[composition]
+copy_space = "none"
+copy_space_ratio = 0.35
+
+[color]
+palette = "obsidian-gold"
+exposure = 0.0
+contrast = 1.0
+saturation = 1.0
+tone_mapping = "neutral"
+
+[postprocessing]
+bloom_strength = 0.10
+vignette = 0.12
