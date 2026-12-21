@@ -841,7 +841,7 @@ impl PreparedScene for SatelliteScene {
         // Satellite silhouette with panels.
         let sx = (u - 0.62) * aspect;
         let sy = v - 0.30;
-        let body = smoothstep(0.055, 0.045, sx.abs().max(sy.abs() * 1.6));
+        let body = smoothstep(0.085, 0.070, sx.abs().max(sy.abs() * 1.6));
         let panel_l = smoothstep(0.16, 0.15, (sx + 0.22).abs()) * smoothstep(0.05, 0.04, sy.abs());
         let panel_r = smoothstep(0.16, 0.15, (sx - 0.22).abs()) * smoothstep(0.05, 0.04, sy.abs());
         let sat = body.max(panel_l).max(panel_r);
@@ -917,8 +917,8 @@ impl PreparedScene for AutumnScene {
                 + (fbm(u * (2.0 + fi), fi * 9.0, self.seed ^ (0xA070 + i as u64), 4) - 0.5) * 0.14;
             let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
             let canopy = value_noise(
-                u * aspect * (30.0 + fi * 12.0),
-                v * 30.0,
+                u * aspect * (13.0 + fi * 5.0),
+                v * 13.0,
                 self.seed ^ 0xCA90,
             );
             let t = clamp01(0.30 + fi * 0.10 + canopy * 0.35);
@@ -961,7 +961,7 @@ particle_generator!(
     |density: &Grid, _seed: u64, ctx: &RenderContext, u: f32, v: f32| {
         let color = ctx.gradient(clamp01(0.82 - v * 0.35));
         let d = density.sample(u, v);
-        color.lerp(ctx.gradient(0.55), clamp01(d * 1.4))
+        color.lerp(ctx.gradient(0.42), clamp01(d * 2.6))
     }
 );
 
@@ -1160,7 +1160,7 @@ impl PreparedScene for TopoScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
         let h = fbm(u * aspect * 2.6, v * 2.6, self.seed, 5);
-        let contour = smoothstep(0.06, 0.0, ((h * 14.0).fract() - 0.5).abs() - 0.44);
+        let contour = smoothstep(0.10, 0.0, ((h * 14.0).fract() - 0.40).abs() - 0.40);
         let index_line = smoothstep(0.03, 0.0, ((h * 2.8).fract() - 0.5).abs() - 0.47);
         let mut color = ctx.gradient(clamp01(0.82 - h * 0.25));
         color = color.lerp(ctx.gradient(0.30), contour * 0.8);
@@ -1238,7 +1238,7 @@ simple_generator!(
 impl PreparedScene for PrismScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
-        let mut color = ctx.gradient(0.04);
+        let mut color = ctx.gradient(0.10);
         // Incoming beam.
         let beam = smoothstep(0.012, 0.003, (v - 0.42 - (u - 0.42) * 0.18).abs())
             * smoothstep(0.42, 0.40, u);
@@ -1248,7 +1248,7 @@ impl PreparedScene for PrismScene {
         let py = v - 0.52;
         let tri = (py + 0.22).max((px * 1.7 - py - 0.10).max(-px * 1.7 - py - 0.10));
         let glass = smoothstep(0.004, -0.004, tri);
-        color = color.lerp(ctx.gradient(0.55), glass * 0.45);
+        color = color.lerp(ctx.gradient(0.70), glass * 0.65);
         color = color + ctx.gradient(0.95) * smoothstep(0.006, 0.0, tri.abs()) * 0.7;
         // Dispersed fan.
         if u > 0.52 {
@@ -1300,10 +1300,10 @@ particle_generator!(
         }
     },
     |density: &Grid, seed: u64, ctx: &RenderContext, u: f32, v: f32| {
-        let color = ctx.gradient(0.92);
+        let color = ctx.gradient(0.06);
         let d = density.sample(u, v);
         let tone = fbm(u * ctx.aspect() * 3.0, v * 3.0, seed ^ 0x70AE, 3);
-        color.lerp(ctx.gradient(0.15 + tone * 0.65), clamp01(d * 1.6))
+        color.lerp(ctx.gradient(0.35 + tone * 0.60), clamp01(d * 2.4))
     }
 );
 
@@ -1383,7 +1383,7 @@ particle_generator!(
         let color = ctx.gradient(clamp01(0.88 - v * 0.2));
         let d = density.sample(u, v);
         let tone = value_noise(u * ctx.aspect() * 9.0, v * 9.0, seed ^ 0x70AE);
-        color.lerp(ctx.gradient(0.10 + tone * 0.8), clamp01(d * 1.5))
+        color.lerp(ctx.gradient(0.10 + tone * 0.8), clamp01(d * 2.4))
     }
 );
 
