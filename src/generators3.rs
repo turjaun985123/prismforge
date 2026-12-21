@@ -1073,9 +1073,11 @@ simple_generator!(
 impl PreparedScene for MandelScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
-        let zoom = 0.62;
-        let cx = -0.62 + (u - 0.5) * aspect * 2.0 * zoom;
-        let cy = (v - 0.5) * 2.0 * zoom;
+        let zoom = 0.52 + hash01(9, 3, self.seed) * 0.22;
+        let center_x = -0.62 + (hash01(9, 5, self.seed) - 0.5) * 0.14;
+        let center_y = (hash01(9, 7, self.seed) - 0.5) * 0.14;
+        let cx = center_x + (u - 0.5) * aspect * 2.0 * zoom;
+        let cy = center_y + (v - 0.5) * 2.0 * zoom;
         let (mut zx, mut zy) = (0.0f32, 0.0f32);
         let mut iter = 0;
         let max_iter = 220;
