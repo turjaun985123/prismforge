@@ -120,10 +120,7 @@ pub fn load_manifest(path: &Path) -> Result<BatchManifest> {
 /// Run (or resume) a batch. Completed items whose file checksum still
 /// matches the manifest are skipped; everything else is re-rendered.
 /// One failed item never stops the batch.
-pub fn run_batch(
-    manifest: &mut BatchManifest,
-    options: &BatchOptions,
-) -> Result<BatchReport> {
+pub fn run_batch(manifest: &mut BatchManifest, options: &BatchOptions) -> Result<BatchReport> {
     std::fs::create_dir_all(&options.output_directory)?;
     let manifest_path = options.output_directory.join("batch.json");
     let mut report = BatchReport {
@@ -188,20 +185,14 @@ pub fn run_batch(
             } else {
                 0.0
             };
-            let flagged = options.reject_similar
-                && similar_to >= options.similarity_threshold;
+            let flagged = options.reject_similar && similar_to >= options.similarity_threshold;
             let target = if flagged {
                 options.output_directory.join("review").join(&output_file)
             } else {
                 output_path.clone()
             };
-            let bytes = export::save_image(
-                &fb,
-                &target,
-                options.format,
-                options.jpeg_quality,
-                true,
-            )?;
+            let bytes =
+                export::save_image(&fb, &target, options.format, options.jpeg_quality, true)?;
             let checksum = export::file_checksum(&target)?;
             let palette_id = if settings.palette.is_empty() {
                 info.default_palette.to_string()
@@ -235,9 +226,7 @@ pub fn run_batch(
                 if flagged {
                     item.status = "flagged-similar".to_string();
                     report.flagged += 1;
-                    println!(
-                        "    flagged similar ({similar_to:.3}) -> review/{output_file}"
-                    );
+                    println!("    flagged similar ({similar_to:.3}) -> review/{output_file}");
                 } else {
                     item.status = "done".to_string();
                     accepted.push(print);

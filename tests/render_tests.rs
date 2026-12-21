@@ -126,8 +126,7 @@ fn batch_runs_and_resume_skips_verified_items() {
     assert!(dir.path().join("metadata.csv").exists());
 
     // Resume from the durable manifest: everything verified, all skipped.
-    let mut loaded =
-        prismforge::batch::load_manifest(&dir.path().join("batch.json")).unwrap();
+    let mut loaded = prismforge::batch::load_manifest(&dir.path().join("batch.json")).unwrap();
     let report = prismforge::batch::run_batch(&mut loaded, &options).unwrap();
     assert_eq!(report.skipped, 4);
     assert_eq!(report.succeeded, 0);

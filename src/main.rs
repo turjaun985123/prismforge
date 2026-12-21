@@ -823,8 +823,8 @@ fn random_command(
     }
     let mut designs = Vec::new();
     for i in 0..count {
-        let pick = prismforge::noise::derive_seed(seed, &format!("random:{i}"))
-            % infos.len() as u64;
+        let pick =
+            prismforge::noise::derive_seed(seed, &format!("random:{i}")) % infos.len() as u64;
         designs.push(infos[pick as usize].id.to_string());
     }
     let settings = batch_settings(resolution, "standard", seed, None, profile, None)?;
@@ -881,8 +881,8 @@ fn image_files(input: &Path) -> Result<Vec<PathBuf>> {
         files.push(input.to_path_buf());
         return Ok(files);
     }
-    for entry in std::fs::read_dir(input)
-        .map_err(|e| anyhow::anyhow!("reading {}: {e}", input.display()))?
+    for entry in
+        std::fs::read_dir(input).map_err(|e| anyhow::anyhow!("reading {}: {e}", input.display()))?
     {
         let path = entry?.path();
         if path.is_file() {
@@ -960,8 +960,8 @@ fn metadata_command(input: &Path, format: &str) -> Result<()> {
             .to_string(),
     ];
     let mut found = 0;
-    for entry in std::fs::read_dir(input)
-        .map_err(|e| anyhow::anyhow!("reading {}: {e}", input.display()))?
+    for entry in
+        std::fs::read_dir(input).map_err(|e| anyhow::anyhow!("reading {}: {e}", input.display()))?
     {
         let path = entry?.path();
         let name = path
