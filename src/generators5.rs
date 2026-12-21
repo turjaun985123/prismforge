@@ -1616,7 +1616,7 @@ impl PreparedScene for PhylloScene {
         let mut best_i = 0usize;
         for i in 0..700 {
             let t = i as f32;
-            let angle = t * 2.399_963;
+            let angle = t * 2.399_963 + hash01(3, 7, self.seed) * std::f32::consts::TAU;
             let r = 0.018 * t.sqrt();
             let dx = px - angle.cos() * r;
             let dy = py - angle.sin() * r;
