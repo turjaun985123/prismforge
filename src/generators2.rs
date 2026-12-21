@@ -251,7 +251,7 @@ impl PreparedScene for CyberpunkScene {
             // Perspective grid floor.
             let depth = (v - horizon) / (1.0 - horizon);
             let z = 0.16 / (depth + 0.045);
-            let gx = (u - 0.5) * aspect * z * 2.4;
+            let gx = (u - 0.5) * aspect * z * 2.4 + 0.5;
             let gz = z * 2.4;
             let line_x = smoothstep(0.44, 0.5, (gx.rem_euclid(1.0) - 0.5).abs());
             let line_z = smoothstep(0.44, 0.5, (gz.rem_euclid(1.0) - 0.5).abs());
@@ -434,9 +434,9 @@ impl PreparedScene for ChromeScene {
             let (nx, ny, nz) = (nx * inv, ny * inv, nz * inv);
             // Studio environment: bright softbox above, dark floor below,
             // warm accent from the left.
-            let env_t = clamp01(0.5 - ny * 1.15 + nx * 0.10);
+            let env_t = clamp01(0.68 - ny * 1.05 + nx * 0.10);
             let mut env = ctx.gradient(env_t);
-            let softbox = smoothstep(0.35, 0.92, -ny) * 0.8;
+            let softbox = smoothstep(0.05, 0.92, -ny) * 0.55;
             env = env + LinearRgb::WHITE * softbox * 1.3;
             let warm = smoothstep(0.55, 0.98, -nx) * smoothstep(0.55, 0.95, nz) * 0.18;
             env = env + LinearRgb::new(0.55, 0.32, 0.12) * warm;
