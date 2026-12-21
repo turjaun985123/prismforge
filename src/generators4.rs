@@ -105,7 +105,7 @@ impl SdfSceneDef for PodiumScene {
         );
         let orb = (
             sd_sphere(p - Vec3::new(0.0, 1.42, 0.0), 0.58),
-            Material::new(0.45, 0.18, 0.85),
+            Material::new(0.22, 0.18, 0.85),
         );
         let accent = (
             sd_torus(rotate_x(p - Vec3::new(1.35, 0.55, -0.4), 1.2), 0.42, 0.09),
@@ -383,7 +383,7 @@ impl SdfSceneDef for CrystalScene {
             let dist = hash01(i, 19, self.seed) * 1.15;
             let cx = angle.cos() * dist;
             let cz = angle.sin() * dist * 0.8;
-            let h = 0.7 + hash01(i, 23, self.seed) * 1.7;
+            let h = 1.1 + hash01(i, 23, self.seed) * 2.4;
             let tilt = (hash01(i, 29, self.seed) - 0.5) * 0.65;
             let q = rotate_z(rotate_x(p - Vec3::new(cx, h * 0.42, cz), tilt), tilt * 0.7);
             let shard = (
@@ -395,7 +395,7 @@ impl SdfSceneDef for CrystalScene {
         scene
     }
     fn camera(&self) -> (Vec3, Vec3, f32) {
-        (Vec3::new(0.0, 1.7, 5.6), Vec3::new(0.0, 0.85, 0.0), 42.0)
+        (Vec3::new(0.0, 1.9, 6.2), Vec3::new(0.0, 1.05, 0.0), 42.0)
     }
 }
 
@@ -690,7 +690,8 @@ impl SdfSceneDef for RibbonScene {
     fn map(&self, p: Vec3) -> Hit {
         let mut ribbon = (f32::MAX, Material::new(0.6, 0.25, 0.4));
         let steps = 26;
-        for i in 0..steps {
+        let nearest = (((p.x / 5.2) + 0.5) * (steps - 1) as f32).round() as i64;
+        for i in (nearest - 3).max(0)..=(nearest + 3).min(steps - 1) {
             let t = i as f32 / (steps - 1) as f32;
             let x = (t - 0.5) * 5.2;
             let y = 1.25 + (t * std::f32::consts::TAU * 1.35).sin() * 0.75;
@@ -737,7 +738,7 @@ impl TerrainScene {
     fn height(&self, x: f32, z: f32) -> f32 {
         let base = fbm(x * 0.32 + 7.0, z * 0.32, self.seed, 5);
         let ridge = crate::noise::ridged(x * 0.45, z * 0.45 + 3.0, self.seed ^ 0x21D6, 4);
-        (base * 0.9 + ridge * 1.5 - 0.55) * 1.9
+        (base * 0.8 + ridge * 1.05 - 0.50) * 1.45
     }
 }
 
@@ -790,7 +791,7 @@ impl SdfSceneDef for ArchScene {
         let rock = (
             sd_round_box(
                 rotate_z(p - Vec3::new(0.0, 1.35, -0.6), 0.06),
-                Vec3::new(2.3, 1.45, 0.75),
+                Vec3::new(2.3, 1.45, 0.55),
                 0.35,
             ),
             Material::new(0.48, 0.9, 0.0),
@@ -807,7 +808,7 @@ impl SdfSceneDef for ArchScene {
         union(ground_hit, subtract(rock, opening))
     }
     fn camera(&self) -> (Vec3, Vec3, f32) {
-        (Vec3::new(1.4, 1.6, 6.2), Vec3::new(0.0, 1.15, -0.6), 44.0)
+        (Vec3::new(0.5, 1.6, 6.6), Vec3::new(0.0, 1.15, -0.6), 44.0)
     }
 }
 
@@ -884,21 +885,21 @@ impl SdfSceneDef for VolcanoScene {
     fn map(&self, p: Vec3) -> Hit {
         let sea = (p.y, Material::new(0.12, 0.25, 0.3));
         let cone = (
-            sd_cone(p - Vec3::new(0.0, 1.05, -1.2), 1.05, 2.5),
+            sd_cone(p - Vec3::new(0.0, 1.35, -1.2), 1.35, 3.1),
             Material::new(0.20, 0.92, 0.0),
         );
         let crater = (
-            sd_sphere(p - Vec3::new(0.0, 2.25, -1.2), 0.62),
+            sd_sphere(p - Vec3::new(0.0, 2.85, -1.2), 0.78),
             Material::new(0.2, 0.9, 0.0),
         );
         let lava = (
-            sd_cylinder(p - Vec3::new(0.0, 1.98, -1.2), 0.05, 0.48),
+            sd_cylinder(p - Vec3::new(0.0, 2.52, -1.2), 0.06, 0.60),
             Material::glowing(0.92, 1.6),
         );
         union(sea, union(subtract(cone, crater), lava))
     }
     fn camera(&self) -> (Vec3, Vec3, f32) {
-        (Vec3::new(2.2, 2.2, 6.8), Vec3::new(0.0, 1.0, -1.2), 44.0)
+        (Vec3::new(2.0, 2.4, 7.2), Vec3::new(0.0, 1.2, -1.2), 44.0)
     }
     fn background(&self, ctx: &RenderContext, dir: Vec3) -> LinearRgb {
         ctx.gradient(clamp01(0.10 + dir.y * 0.35))
@@ -972,8 +973,10 @@ sdf_generator!(
 impl SdfSceneDef for CityScene {
     fn map(&self, p: Vec3) -> Hit {
         let mut scene = (p.y, Material::new(0.06, 0.25, 0.5));
-        for gx in -3..=3i64 {
-            for gz in -4..=0i64 {
+        let cell_x = (p.x / 1.35).round() as i64;
+        let cell_z = ((p.z + 0.6) / 1.35).round() as i64;
+        for gx in (cell_x - 1).max(-3)..=(cell_x + 1).min(3) {
+            for gz in (cell_z - 1).max(-4)..=(cell_z + 1).min(0) {
                 let h = 0.5 + hash01(gx * 7 + gz, gz * 13, self.seed).powf(1.6) * 2.8;
                 let center = Vec3::new(gx as f32 * 1.35, h * 0.5, gz as f32 * 1.35 - 0.6);
                 let window_glow = {
@@ -993,7 +996,7 @@ impl SdfSceneDef for CityScene {
                 let building = (
                     sd_box(p - center, Vec3::new(0.52, h * 0.5, 0.52)),
                     Material {
-                        t: 0.78,
+                        t: 0.30,
                         roughness: 0.5,
                         metalness: 0.2,
                         emissive: window_glow,
@@ -1043,15 +1046,15 @@ impl SdfSceneDef for RingsScene {
     fn map(&self, p: Vec3) -> Hit {
         let floor = (p.y, Material::new(0.10, 0.6, 0.1));
         let a = (
-            sd_torus(rotate_x(p - Vec3::new(-0.62, 1.35, 0.0), 0.35), 0.82, 0.20),
+            sd_torus(rotate_x(p - Vec3::new(-0.62, 1.35, 0.0), 1.25), 0.82, 0.20),
             Material::new(0.70, 0.16, 0.95),
         );
         let b = (
-            sd_torus(rotate_y(p - Vec3::new(0.62, 1.35, 0.0), 0.9), 0.82, 0.20),
+            sd_torus(rotate_y(rotate_x(p - Vec3::new(0.62, 1.35, 0.0), 1.35), 0.7), 0.82, 0.20),
             Material::new(0.45, 0.16, 0.95),
         );
         let c = (
-            sd_torus(p - Vec3::new(0.0, 2.05, -0.35), 0.62, 0.16),
+            sd_torus(rotate_x(p - Vec3::new(0.0, 2.05, -0.35), 1.1), 0.62, 0.16),
             Material::new(0.88, 0.16, 0.95),
         );
         union(floor, union(a, union(b, c)))

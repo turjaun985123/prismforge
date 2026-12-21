@@ -57,7 +57,7 @@ inspected.
 - Fractals: Mandelbrot escape-time with orbit trap; kaleidoscope
   folded-noise mandala; hex lattice, circuit routing, voronoi glass
 
-## Phase 5 — 3D rendering (implemented, CI pending)
+## Phase 5 — 3D rendering (CI green 2026-12-21)
 
 - SDF ray-marching engine: primitives, CSG/smooth-union, domain
   repetition, soft shadows, ambient occlusion, fresnel reflection,
