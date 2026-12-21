@@ -4,7 +4,7 @@ use crate::color::LinearRgb;
 use crate::engine::{Generator, GeneratorInfo, PreparedScene, RenderContext};
 use crate::noise::{clamp01, fbm, hash01};
 use crate::sdf::{
-    Hit, Material, SdfSceneDef, Vec3, intersect, render, rotate_x, rotate_y, rotate_z, sd_box,
+    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, rotate_z, sd_box,
     sd_capsule, sd_cone, sd_cylinder, sd_octahedron, sd_round_box, sd_sphere, sd_torus,
     smooth_union, subtract, union,
 };
