@@ -35,9 +35,19 @@ inspected.
 - Visual fixes from Phase 1 inspection: sunset layer texture and wider
   pines, aurora curtain width variation
 
+## Phase 3 — commercial workflow (CI green 2026-12-21)
+
+- `batch` (all/category/designs x variations), durable `batch.json`
+  manifest written after every item, per-item failure isolation
+- `resume` with checksum-verified skipping; `random` deterministic picks
+- Similarity fingerprints (aHash + dHash + histogram), `--reject-similar`
+  sends near-duplicates to `review/`; `compare` pairwise report
+- `validate` decoded-image quality report; `metadata` aggregate CSV;
+  `contact-sheet` with optional offline HTML gallery
+- CI-verified: batch 10/10, resume skipped 10 verified, validate
+  0 problems, metadata 10 rows, random 4/4
+
 ## Remaining phases
-- Phase 3: batch generation, resume/recovery, similarity detection,
-  HTML gallery
 - Phase 4: particle systems, fractals, reaction diffusion, geometric
   vector art (30 designs)
 - Phase 5: SDF ray marching, camera, materials, product backdrops
@@ -46,10 +56,9 @@ inspected.
 - Phase 7: benchmarks, optional wgpu backend, optional egui GUI,
   TIFF/EXR/16-bit export
 
-## Known limitations (Phase 1)
+## Known limitations
 
 - JPEG/PNG 8-bit only; no TIFF/EXR/16-bit yet
 - CPU backend only; `--backend` arrives with the GPU phase
-- No batch/resume/similarity yet (Phase 3)
 - Contact sheet has no text labels yet
 - Quality score is a technical heuristic, not an artistic judgement
