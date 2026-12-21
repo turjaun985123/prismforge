@@ -102,16 +102,16 @@ impl PreparedScene for ObsidianScene {
         // Stone body: layered cloudy mineral structure.
         let body = fbm(wx * 1.5, wy * 1.5, self.seed ^ 0xB0D1, 6);
         let clouds = fbm(wx * 3.4 + 9.0, wy * 3.4, self.seed ^ 0xC10D, 5);
-        let mut color = ctx.gradient(0.04 + body * 0.22 + clouds * 0.08);
+        let mut color = ctx.gradient(0.05 + body * 0.36 + clouds * 0.16);
 
         // Branching gold veins: two ridged scales, thin and luminous.
         let vein_field = ridged(wx * 1.9, wy * 1.9, self.seed ^ 0x9E17, 6);
-        let vein = smoothstep(0.80, 0.985, vein_field).powf(1.6);
+        let vein = smoothstep(0.72, 0.98, vein_field).powf(1.25);
         let fine_field = ridged(wx * 5.2 + 4.0, wy * 5.2, self.seed ^ 0xF17E, 5);
-        let fine = smoothstep(0.86, 0.99, fine_field).powf(2.2) * 0.55;
+        let fine = smoothstep(0.80, 0.99, fine_field).powf(1.8) * 0.65;
         let gold_amount = clamp01((vein + fine) * (0.30 + 0.70 * complexity));
         let gold_tone = 0.55 + 0.45 * fbm(wx * 6.0, wy * 6.0, self.seed ^ 0x601D, 4);
-        let gold = ctx.gradient(0.45 + gold_tone * 0.55);
+        let gold = ctx.gradient(0.55 + gold_tone * 0.45) * 1.25;
         color = color.lerp(gold, gold_amount);
 
         // Polished specular from the height field gradient.
@@ -142,7 +142,7 @@ impl PreparedScene for ObsidianScene {
         }
 
         // Gentle large-scale light falloff for composition depth.
-        let falloff = 0.82 + 0.30 * (1.0 - ((u - 0.38) * aspect).hypot(v - 0.36));
+        let falloff = 0.95 + 0.35 * (1.0 - ((u - 0.38) * aspect).hypot(v - 0.36));
         color * falloff.max(0.55)
     }
 }
