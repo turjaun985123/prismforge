@@ -389,7 +389,7 @@ impl PreparedScene for PillarsScene {
     }
 }
 
-particle_generator!(SupernovaRemnant, SupernovaScene, info("supernova-remnant","Supernova Remnant","cosmic","Expanding supernova shell of glowing filaments.","volcanic-magma","Supernova Remnant Explosion Space Background",&["supernova","explosion","remnant","space","filaments","cosmic"]));
+particle_generator!(SupernovaRemnant, SupernovaScene, info("supernova-remnant","Supernova Remnant","cosmic","Expanding supernova shell of glowing filaments.","volcanic-magma","Supernova Remnant Explosion Space Background",&["supernova","explosion","remnant","space","filaments","cosmic"]),
     |density: &mut Grid, ctx: &RenderContext| {
         let aspect = ctx.aspect();
         for i in 0..9000i64 {
