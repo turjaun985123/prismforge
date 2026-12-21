@@ -17,29 +17,6 @@ macro_rules! simple_generator {
             seed: u64,
         }
         impl Generator for $gen {
-            struct SeededScene<'a, S> {
-    inner: &'a S,
-    seed: u64,
-}
-
-impl<S: SdfSceneDef> SdfSceneDef for SeededScene<'_, S> {
-    fn map(&self, p: Vec3) -> Hit {
-        self.inner.map(p)
-    }
-    fn seed(&self) -> u64 {
-        self.seed
-    }
-    fn camera(&self) -> (Vec3, Vec3, f32) {
-        self.inner.camera()
-    }
-    fn background(&self, ctx: &RenderContext, dir: Vec3) -> LinearRgb {
-        self.inner.background(ctx, dir)
-    }
-    fn fog(&self) -> f32 {
-        self.inner.fog()
-    }
-}
-
 fn info(&self) -> GeneratorInfo {
                 $info
             }
@@ -113,6 +90,29 @@ macro_rules! particle_generator {
             }
         }
     };
+}
+
+struct SeededScene<'a, S> {
+    inner: &'a S,
+    seed: u64,
+}
+
+impl<S: SdfSceneDef> SdfSceneDef for SeededScene<'_, S> {
+    fn map(&self, p: Vec3) -> Hit {
+        self.inner.map(p)
+    }
+    fn seed(&self) -> u64 {
+        self.seed
+    }
+    fn camera(&self) -> (Vec3, Vec3, f32) {
+        self.inner.camera()
+    }
+    fn background(&self, ctx: &RenderContext, dir: Vec3) -> LinearRgb {
+        self.inner.background(ctx, dir)
+    }
+    fn fog(&self) -> f32 {
+        self.inner.fog()
+    }
 }
 
 fn info(
