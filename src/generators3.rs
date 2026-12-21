@@ -78,7 +78,6 @@ impl Grid {
     }
 }
 
-
 /// Voronoi distances plus a stable hash of the nearest cell, so flat
 /// per-cell shading follows the cell shape instead of the grid square.
 fn voronoi_cell(x: f32, y: f32, seed: u64) -> (f32, f32, f32) {
