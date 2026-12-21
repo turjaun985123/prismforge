@@ -4,6 +4,7 @@
 
 use crate::color::{LinearRgb, resolve_palette, sample_gradient};
 use crate::generators;
+use crate::generators2;
 use crate::noise::{clamp01, derive_seed, hash01, smoothstep};
 use anyhow::{Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
@@ -92,6 +93,220 @@ impl FromStr for CopySpace {
     }
 }
 
+
+/// Rule-based creative profile: the art director's parameter ranges.
+/// A profile fills settings the user did not set explicitly; explicit
+/// config/CLI values always win.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Profile {
+    Luxury,
+    Cinematic,
+    Minimalist,
+    Corporate,
+    Futuristic,
+    Nature,
+    Editorial,
+    Elegant,
+    Pastel,
+    Vibrant,
+    DarkPremium,
+    HighKey,
+    LowKey,
+    Scientific,
+    AbstractMath,
+    ProductDisplay,
+    Organic,
+    Experimental,
+}
+
+pub struct ProfileParams {
+    pub saturation: f32,
+    pub contrast: f32,
+    pub exposure: f32,
+    pub bloom_strength: f32,
+    pub vignette: f32,
+    pub copy_space: Option<CopySpace>,
+}
+
+impl Profile {
+    pub fn params(self) -> ProfileParams {
+        match self {
+            Profile::Luxury => ProfileParams {
+                saturation: 0.92,
+                contrast: 1.06,
+                exposure: -0.05,
+                bloom_strength: 0.08,
+                vignette: 0.16,
+                copy_space: None,
+            },
+            Profile::Cinematic => ProfileParams {
+                saturation: 0.95,
+                contrast: 1.12,
+                exposure: -0.08,
+                bloom_strength: 0.12,
+                vignette: 0.22,
+                copy_space: None,
+            },
+            Profile::Minimalist => ProfileParams {
+                saturation: 0.82,
+                contrast: 0.96,
+                exposure: 0.10,
+                bloom_strength: 0.03,
+                vignette: 0.05,
+                copy_space: Some(CopySpace::Center),
+            },
+            Profile::Corporate => ProfileParams {
+                saturation: 0.88,
+                contrast: 1.02,
+                exposure: 0.06,
+                bloom_strength: 0.04,
+                vignette: 0.06,
+                copy_space: Some(CopySpace::Right),
+            },
+            Profile::Futuristic => ProfileParams {
+                saturation: 1.12,
+                contrast: 1.10,
+                exposure: 0.0,
+                bloom_strength: 0.20,
+                vignette: 0.14,
+                copy_space: None,
+            },
+            Profile::Nature => ProfileParams {
+                saturation: 1.05,
+                contrast: 1.03,
+                exposure: 0.04,
+                bloom_strength: 0.07,
+                vignette: 0.10,
+                copy_space: None,
+            },
+            Profile::Editorial => ProfileParams {
+                saturation: 0.90,
+                contrast: 1.05,
+                exposure: 0.02,
+                bloom_strength: 0.05,
+                vignette: 0.08,
+                copy_space: Some(CopySpace::Left),
+            },
+            Profile::Elegant => ProfileParams {
+                saturation: 0.88,
+                contrast: 1.00,
+                exposure: 0.08,
+                bloom_strength: 0.06,
+                vignette: 0.10,
+                copy_space: None,
+            },
+            Profile::Pastel => ProfileParams {
+                saturation: 0.78,
+                contrast: 0.92,
+                exposure: 0.16,
+                bloom_strength: 0.05,
+                vignette: 0.04,
+                copy_space: None,
+            },
+            Profile::Vibrant => ProfileParams {
+                saturation: 1.22,
+                contrast: 1.08,
+                exposure: 0.03,
+                bloom_strength: 0.12,
+                vignette: 0.08,
+                copy_space: None,
+            },
+            Profile::DarkPremium => ProfileParams {
+                saturation: 0.94,
+                contrast: 1.14,
+                exposure: -0.14,
+                bloom_strength: 0.10,
+                vignette: 0.24,
+                copy_space: None,
+            },
+            Profile::HighKey => ProfileParams {
+                saturation: 0.85,
+                contrast: 0.94,
+                exposure: 0.28,
+                bloom_strength: 0.06,
+                vignette: 0.02,
+                copy_space: None,
+            },
+            Profile::LowKey => ProfileParams {
+                saturation: 0.96,
+                contrast: 1.10,
+                exposure: -0.26,
+                bloom_strength: 0.09,
+                vignette: 0.26,
+                copy_space: None,
+            },
+            Profile::Scientific => ProfileParams {
+                saturation: 0.92,
+                contrast: 1.04,
+                exposure: 0.0,
+                bloom_strength: 0.04,
+                vignette: 0.06,
+                copy_space: None,
+            },
+            Profile::AbstractMath => ProfileParams {
+                saturation: 1.04,
+                contrast: 1.08,
+                exposure: 0.0,
+                bloom_strength: 0.08,
+                vignette: 0.12,
+                copy_space: None,
+            },
+            Profile::ProductDisplay => ProfileParams {
+                saturation: 0.95,
+                contrast: 1.02,
+                exposure: 0.10,
+                bloom_strength: 0.05,
+                vignette: 0.05,
+                copy_space: Some(CopySpace::Center),
+            },
+            Profile::Organic => ProfileParams {
+                saturation: 1.02,
+                contrast: 1.00,
+                exposure: 0.05,
+                bloom_strength: 0.06,
+                vignette: 0.10,
+                copy_space: None,
+            },
+            Profile::Experimental => ProfileParams {
+                saturation: 1.16,
+                contrast: 1.16,
+                exposure: 0.0,
+                bloom_strength: 0.18,
+                vignette: 0.18,
+                copy_space: None,
+            },
+        }
+    }
+}
+
+impl FromStr for Profile {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().replace('_', "-").as_str() {
+            "luxury" => Ok(Self::Luxury),
+            "cinematic" => Ok(Self::Cinematic),
+            "minimalist" => Ok(Self::Minimalist),
+            "corporate" => Ok(Self::Corporate),
+            "futuristic" => Ok(Self::Futuristic),
+            "nature" => Ok(Self::Nature),
+            "editorial" => Ok(Self::Editorial),
+            "elegant" => Ok(Self::Elegant),
+            "pastel" => Ok(Self::Pastel),
+            "vibrant" => Ok(Self::Vibrant),
+            "dark-premium" => Ok(Self::DarkPremium),
+            "high-key" => Ok(Self::HighKey),
+            "low-key" => Ok(Self::LowKey),
+            "scientific" => Ok(Self::Scientific),
+            "abstract-math" => Ok(Self::AbstractMath),
+            "product-display" => Ok(Self::ProductDisplay),
+            "organic" => Ok(Self::Organic),
+            "experimental" => Ok(Self::Experimental),
+            other => bail!("unknown profile '{other}'"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct RenderSettings {
     pub width: u32,
@@ -110,6 +325,7 @@ pub struct RenderSettings {
     pub tone_mapping: ToneMapping,
     pub copy_space: CopySpace,
     pub copy_space_ratio: f32,
+    pub profile: Option<Profile>,
     pub memory_limit_mb: u64,
     pub quiet: bool,
 }
@@ -133,6 +349,7 @@ impl Default for RenderSettings {
             tone_mapping: ToneMapping::Neutral,
             copy_space: CopySpace::None,
             copy_space_ratio: 0.35,
+            profile: None,
             memory_limit_mb: 0,
             quiet: false,
         }
@@ -272,7 +489,9 @@ pub trait Generator: Send + Sync {
 }
 
 pub fn all_generators() -> Vec<Box<dyn Generator>> {
-    generators::registry()
+    let mut all = generators::registry();
+    all.extend(generators2::registry());
+    all
 }
 
 pub fn generator_infos() -> Vec<GeneratorInfo> {

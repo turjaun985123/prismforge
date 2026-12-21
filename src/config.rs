@@ -52,6 +52,7 @@ pub struct ColorSection {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct CompositionSection {
+    pub profile: Option<String>,
     pub copy_space: Option<String>,
     pub copy_space_ratio: Option<f32>,
 }

@@ -9,10 +9,12 @@ pub mod config;
 pub mod engine;
 pub mod export;
 pub mod generators;
+pub mod generators2;
 pub mod noise;
 pub mod quality;
 
 pub use engine::{
-    CopySpace, Framebuffer, Generator, GeneratorInfo, PreparedScene, Quality, RenderContext,
+    CopySpace, Framebuffer, Generator, GeneratorInfo, PreparedScene, Profile, Quality,
+    RenderContext,
     RenderSettings, ToneMapping, find_generator, generator_infos, render_design,
 };

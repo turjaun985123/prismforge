@@ -25,10 +25,17 @@ inspected.
 - Tests: per-generator render, determinism across threads/tiles, seed
   variation, export round trip, aspect ratios, palette validity
 
-## Remaining phases
+## Phase 2 — core visual quality (implemented, CI pending)
 
-- Phase 2: 7 more generators (10 total), adaptive composition profiles,
-  art-director rules
+- 7 more generators (10 total): rose-gold-silk, violet-nebula,
+  cyberpunk-horizon, desert-dunes, liquid-chrome, golden-guilloche,
+  julia-sapphire
+- 18 rule-based art-director profiles (`--profile`, config
+  `composition.profile`); explicit settings override profile defaults
+- Visual fixes from Phase 1 inspection: sunset layer texture and wider
+  pines, aurora curtain width variation
+
+## Remaining phases
 - Phase 3: batch generation, resume/recovery, similarity detection,
   HTML gallery
 - Phase 4: particle systems, fractals, reaction diffusion, geometric

@@ -5,7 +5,8 @@ use clap::{Args, Parser, Subcommand};
 use prismforge::color::PALETTES;
 use prismforge::config;
 use prismforge::engine::{
-    CopySpace, Quality, RenderSettings, ToneMapping, find_generator, generator_infos,
+    CopySpace, Profile, Quality, RenderSettings, ToneMapping, find_generator,
+    generator_infos,
     parse_resolution, render_design,
 };
 use prismforge::export::{self, ImageFormat};
@@ -126,6 +127,11 @@ struct RenderArgs {
     copy_space: Option<String>,
     #[arg(long)]
     copy_space_ratio: Option<f32>,
+    /// Creative profile: luxury|cinematic|minimalist|corporate|futuristic|
+    /// nature|editorial|elegant|pastel|vibrant|dark-premium|high-key|
+    /// low-key|scientific|abstract-math|product-display|organic|experimental
+    #[arg(long)]
+    profile: Option<String>,
     #[arg(long)]
     overwrite: bool,
     #[arg(long)]
@@ -224,8 +230,31 @@ fn resolve_settings(args: &RenderArgs) -> Result<ResolvedRender> {
     let mut jpeg_quality = 97u8;
     let mut overwrite = args.overwrite;
 
-    if let Some(path) = &args.config {
-        let cfg = config::load(path)?;
+    let file_config = match &args.config {
+        Some(path) => Some(config::load(path)?),
+        None => None,
+    };
+    // Art-director profile fills defaults first; config and CLI override it.
+    let profile_spec = args.profile.clone().or_else(|| {
+        file_config
+            .as_ref()
+            .and_then(|cfg| cfg.composition.profile.clone())
+    });
+    if let Some(spec) = &profile_spec {
+        let profile = Profile::from_str(spec)?;
+        let params = profile.params();
+        settings.profile = Some(profile);
+        settings.saturation = params.saturation;
+        settings.contrast = params.contrast;
+        settings.exposure = params.exposure;
+        settings.bloom_strength = params.bloom_strength;
+        settings.vignette = params.vignette;
+        if let Some(copy_space) = params.copy_space {
+            settings.copy_space = copy_space;
+        }
+    }
+
+    if let Some(cfg) = &file_config {
         if design.is_none() {
             design = cfg.render.design.clone();
         }

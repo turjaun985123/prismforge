@@ -11,7 +11,7 @@ the same image, on any thread count and any tile size.
 
 ## Status
 
-Phase 1 (functional rendering foundation) is implemented:
+Phase 1 (foundation) and Phase 2 (core visual quality) are implemented:
 
 - CPU tile renderer with Rayon parallelism and deterministic seed hierarchy
 - Linear-RGB framebuffer, multisampling, multi-scale bloom, tone mapping
@@ -30,8 +30,15 @@ Implemented generators (only working designs are listed by the CLI):
 | ID | Name | Category |
 | --- | --- | --- |
 | `obsidian-gold` | Obsidian Gold Marble | luxury |
+| `rose-gold-silk` | Rose Gold Silk | luxury |
 | `emerald-aurora` | Emerald Aurora | cosmic |
+| `violet-nebula` | Violet Nebula | cosmic |
+| `cyberpunk-horizon` | Cyberpunk Horizon | technology |
 | `sunset-mountains` | Sunset Mountain Layers | nature |
+| `desert-dunes` | Desert Golden Dunes | nature |
+| `liquid-chrome` | Liquid Chrome | abstract |
+| `golden-guilloche` | Golden Guilloche | geometric |
+| `julia-sapphire` | Julia Sapphire | optical |
 
 The full program targets 100 distinct generators across luxury, cosmic,
 technology, nature, fluid, geometric, particle, optical/fractal,
@@ -91,6 +98,20 @@ then the config file, then explicit command-line arguments.
 
 ```sh
 ./target/release/prismforge render --config config/default.toml --seed 42
+```
+
+## Creative profiles
+
+`--profile` selects a rule-based art-director profile (luxury, cinematic,
+minimalist, corporate, futuristic, nature, editorial, elegant, pastel,
+vibrant, dark-premium, high-key, low-key, scientific, abstract-math,
+product-display, organic, experimental). A profile fills saturation,
+contrast, exposure, bloom, vignette and copy-space defaults; explicit
+config or CLI values always override it.
+
+```sh
+./target/release/prismforge render --design violet-nebula \
+    --profile cinematic --resolution stock --output output/
 ```
 
 ## Quality levels

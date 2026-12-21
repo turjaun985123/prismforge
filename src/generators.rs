@@ -13,7 +13,7 @@ pub fn registry() -> Vec<Box<dyn Generator>> {
     ]
 }
 
-fn star_field(u: f32, v: f32, aspect: f32, scale: f32, seed: u64, density: f32) -> f32 {
+pub(crate) fn star_field(u: f32, v: f32, aspect: f32, scale: f32, seed: u64, density: f32) -> f32 {
     let gx = u * aspect * scale;
     let gy = v * scale;
     let ix = gx.floor() as i64;
@@ -224,7 +224,8 @@ impl PreparedScene for AuroraScene {
             let sway = fbm(u * 2.6 + fi * 7.0, fi * 3.1, self.seed ^ 0xA020, 4) - 0.5;
             let center = 0.20 + fi * 0.13 + sway * 0.34 + 0.05 * (u * 5.0 + fi * 2.0).sin();
             let dist = v - center;
-            let width = 0.055 + fi * 0.030;
+            let width = (0.055 + fi * 0.030)
+                * (0.72 + 0.65 * fbm(u * 2.3, fi * 5.1, self.seed ^ 0xA021, 3));
             let curtain = (-dist * dist / (2.0 * width * width)).exp();
             let rays = 0.72
                 + 0.28
@@ -370,14 +371,16 @@ impl PreparedScene for SunsetScene {
             );
             // Warm rim light along the ridge crest.
             let crest = smoothstep(0.007, 0.0, (v - ridge).abs()) * (1.0 - depth_t * 0.6) * 0.26;
-            let shaded = layer + ctx.gradient(0.9) * crest * cover;
+            let texture = fbm(u * 9.0 + fi * 4.0, v * 26.0, self.seed ^ 0x7E57, 4);
+            let shaded = layer * (0.88 + texture * 0.24)
+                + ctx.gradient(0.9) * crest * cover;
             color = color.lerp(shaded, cover);
         }
 
         // Pine silhouettes along the foreground.
         let ground = 0.94 + (fbm(u * 2.4, 4.4, self.seed ^ 0x600D, 4) - 0.5) * 0.05;
         if v > ground - 0.16 {
-            let cells = 44.0;
+            let cells = 34.0;
             let cell = (u * aspect * cells).floor();
             let local = (u * aspect * cells).fract() - 0.5;
             let tree_h = 0.07 + 0.13 * hash01(cell as i64, 3, self.seed ^ 0x71EE);
@@ -385,7 +388,7 @@ impl PreparedScene for SunsetScene {
             let t = (base_y - v) / tree_h;
             let present = hash01(cell as i64, 7, self.seed ^ 0x71F0) > 0.30;
             if present && (0.0..=1.0).contains(&t) {
-                let half_width = 0.34 * (1.0 - t * 0.82) * (0.75 + 0.25 * (t * 22.0).sin().abs());
+                let half_width = 0.52 * (1.0 - t * 0.82) * (0.75 + 0.25 * (t * 22.0).sin().abs());
                 if local.abs() < half_width {
                     let pine = LinearRgb::from_hex("#0A0718").unwrap_or(LinearRgb::BLACK);
                     color = color.lerp(pine, 0.96);

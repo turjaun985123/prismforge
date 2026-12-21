@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — Phase 2
+
+- Seven new generators (10 total) across luxury, cosmic, technology,
+  nature, abstract, geometric and optical categories
+- 18 art-director creative profiles with override precedence
+- Phase 1 visual fixes: sunset texture/pines, aurora curtain variation
+
 ## 0.1.0 — Phase 1
 
 - Core deterministic CPU renderer: linear RGB, tile bands, Rayon,
