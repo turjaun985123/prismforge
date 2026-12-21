@@ -422,17 +422,17 @@ fn render(args: RenderArgs) -> Result<()> {
     } else {
         settings.palette.clone()
     };
-    let manifest = export::build_manifest(
-        &info,
-        &settings,
-        &palette_id,
-        &path,
+    let manifest = export::build_manifest(export::ManifestInput {
+        info: &info,
+        settings: &settings,
+        palette_id: &palette_id,
+        output: &path,
         format,
-        report.clone(),
+        quality: report.clone(),
         render_ms,
-        bytes,
-        checksum.clone(),
-    );
+        file_bytes: bytes,
+        checksum: checksum.clone(),
+    });
     let manifest_path = path.with_extension("manifest.json");
     export::write_manifest(&manifest_path, &manifest)?;
     let filename = path

@@ -135,17 +135,30 @@ pub fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
     write_atomic(path, json.as_bytes())
 }
 
-pub fn build_manifest(
-    info: &GeneratorInfo,
-    settings: &RenderSettings,
-    palette_id: &str,
-    output: &Path,
-    format: ImageFormat,
-    quality: QualityReport,
-    render_ms: u128,
-    file_bytes: u64,
-    checksum: String,
-) -> Manifest {
+pub struct ManifestInput<'a> {
+    pub info: &'a GeneratorInfo,
+    pub settings: &'a RenderSettings,
+    pub palette_id: &'a str,
+    pub output: &'a Path,
+    pub format: ImageFormat,
+    pub quality: QualityReport,
+    pub render_ms: u128,
+    pub file_bytes: u64,
+    pub checksum: String,
+}
+
+pub fn build_manifest(input: ManifestInput<'_>) -> Manifest {
+    let ManifestInput {
+        info,
+        settings,
+        palette_id,
+        output,
+        format,
+        quality,
+        render_ms,
+        file_bytes,
+        checksum,
+    } = input;
     Manifest {
         software: "PrismForge",
         software_version: env!("CARGO_PKG_VERSION"),
