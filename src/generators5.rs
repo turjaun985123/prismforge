@@ -6,9 +6,8 @@ use crate::generators::star_field;
 use crate::generators3::{Grid, grid_size, voronoi_cell};
 use crate::noise::{clamp01, curl, fbm, hash01, ridged, smoothstep, value_noise};
 use crate::sdf::{
-    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, rotate_z, sd_box,
-    sd_capsule, sd_cylinder, sd_octahedron, sd_round_box, sd_sphere, sd_torus,
-    smooth_union, subtract, union,
+    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, rotate_z, sd_box, sd_capsule,
+    sd_cylinder, sd_octahedron, sd_round_box, sd_sphere, sd_torus, smooth_union, subtract, union,
 };
 
 macro_rules! simple_generator {
@@ -106,7 +105,19 @@ fn info(
 }
 
 // --- Luxury -----------------------------------------------------------------
-simple_generator!(VelvetDrape, VelvetScene, info("velvet-drape","Velvet Drape","luxury","Deep velvet curtain folds with soft sheen.","dark-burgundy","Velvet Curtain Drape Luxury Background",&["velvet","curtain","drape","luxury","fabric","theatre"]));
+simple_generator!(
+    VelvetDrape,
+    VelvetScene,
+    info(
+        "velvet-drape",
+        "Velvet Drape",
+        "luxury",
+        "Deep velvet curtain folds with soft sheen.",
+        "dark-burgundy",
+        "Velvet Curtain Drape Luxury Background",
+        &["velvet", "curtain", "drape", "luxury", "fabric", "theatre"]
+    )
+);
 impl PreparedScene for VelvetScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -120,16 +131,44 @@ impl PreparedScene for VelvetScene {
     }
 }
 
-sdf_generator!(MarbleColumns, ColumnsScene, info("marble-columns","Marble Columns","luxury","Classical marble columns with capitals in a bright hall.","pearl-white","Marble Columns Classical Hall Architecture",&["marble","columns","classical","hall","architecture","luxury"]));
+sdf_generator!(
+    MarbleColumns,
+    ColumnsScene,
+    info(
+        "marble-columns",
+        "Marble Columns",
+        "luxury",
+        "Classical marble columns with capitals in a bright hall.",
+        "pearl-white",
+        "Marble Columns Classical Hall Architecture",
+        &[
+            "marble",
+            "columns",
+            "classical",
+            "hall",
+            "architecture",
+            "luxury"
+        ]
+    )
+);
 impl SdfSceneDef for ColumnsScene {
     fn map(&self, p: Vec3) -> Hit {
         let mut scene = (p.y, Material::new(0.84, 0.6, 0.0));
         for i in 0..5 {
             let x = (i as f32 - 2.0) * 1.7;
             let z = -1.2 - (i as f32 - 2.0).abs() * 0.4;
-            let shaft = (sd_cylinder(p - Vec3::new(x, 1.6, z), 1.6, 0.34), Material::new(0.88, 0.35, 0.05));
-            let capital = (sd_round_box(p - Vec3::new(x, 3.32, z), Vec3::new(0.48, 0.14, 0.48), 0.04), Material::new(0.80, 0.4, 0.05));
-            let base = (sd_round_box(p - Vec3::new(x, 0.12, z), Vec3::new(0.48, 0.12, 0.48), 0.04), Material::new(0.80, 0.4, 0.05));
+            let shaft = (
+                sd_cylinder(p - Vec3::new(x, 1.6, z), 1.6, 0.34),
+                Material::new(0.88, 0.35, 0.05),
+            );
+            let capital = (
+                sd_round_box(p - Vec3::new(x, 3.32, z), Vec3::new(0.48, 0.14, 0.48), 0.04),
+                Material::new(0.80, 0.4, 0.05),
+            );
+            let base = (
+                sd_round_box(p - Vec3::new(x, 0.12, z), Vec3::new(0.48, 0.12, 0.48), 0.04),
+                Material::new(0.80, 0.4, 0.05),
+            );
             scene = union(scene, union(shaft, union(capital, base)));
         }
         scene
@@ -139,7 +178,26 @@ impl SdfSceneDef for ColumnsScene {
     }
 }
 
-simple_generator!(DiamondSparkle, DiamondScene, info("diamond-sparkle","Diamond Sparkle","luxury","Brilliant diamond facets with spectral sparkle bursts.","arctic-crystal","Diamond Facets Sparkle Luxury Background",&["diamond","sparkle","facets","luxury","jewel","brilliant"]));
+simple_generator!(
+    DiamondSparkle,
+    DiamondScene,
+    info(
+        "diamond-sparkle",
+        "Diamond Sparkle",
+        "luxury",
+        "Brilliant diamond facets with spectral sparkle bursts.",
+        "arctic-crystal",
+        "Diamond Facets Sparkle Luxury Background",
+        &[
+            "diamond",
+            "sparkle",
+            "facets",
+            "luxury",
+            "jewel",
+            "brilliant"
+        ]
+    )
+);
 impl PreparedScene for DiamondScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -154,7 +212,26 @@ impl PreparedScene for DiamondScene {
     }
 }
 
-simple_generator!(ArtDecoSunburst, DecoScene, info("art-deco-sunburst","Art Deco Sunburst","luxury","Art deco sunburst rays with gold arcs and geometric fan.","obsidian-gold","Art Deco Sunburst Gold Geometric Background",&["art deco","sunburst","gold","geometric","vintage","luxury"]));
+simple_generator!(
+    ArtDecoSunburst,
+    DecoScene,
+    info(
+        "art-deco-sunburst",
+        "Art Deco Sunburst",
+        "luxury",
+        "Art deco sunburst rays with gold arcs and geometric fan.",
+        "obsidian-gold",
+        "Art Deco Sunburst Gold Geometric Background",
+        &[
+            "art deco",
+            "sunburst",
+            "gold",
+            "geometric",
+            "vintage",
+            "luxury"
+        ]
+    )
+);
 impl PreparedScene for DecoScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -174,7 +251,26 @@ impl PreparedScene for DecoScene {
     }
 }
 
-simple_generator!(LacquerWaves, LacquerScene, info("lacquer-waves","Lacquer Waves","luxury","Glossy lacquer waves with gold dust in deep troughs.","dark-burgundy","Lacquer Waves Glossy Luxury Abstract Background",&["lacquer","waves","glossy","luxury","abstract","gold dust"]));
+simple_generator!(
+    LacquerWaves,
+    LacquerScene,
+    info(
+        "lacquer-waves",
+        "Lacquer Waves",
+        "luxury",
+        "Glossy lacquer waves with gold dust in deep troughs.",
+        "dark-burgundy",
+        "Lacquer Waves Glossy Luxury Abstract Background",
+        &[
+            "lacquer",
+            "waves",
+            "glossy",
+            "luxury",
+            "abstract",
+            "gold dust"
+        ]
+    )
+);
 impl PreparedScene for LacquerScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -189,7 +285,26 @@ impl PreparedScene for LacquerScene {
     }
 }
 
-simple_generator!(SilkGoldWaves, SilkGoldScene, info("silk-gold-waves","Silk Gold Waves","luxury","Flowing gold silk waves with luminous crests.","champagne-beige","Gold Silk Waves Luxury Fabric Background",&["gold silk","waves","fabric","luxury","flowing","elegant"]));
+simple_generator!(
+    SilkGoldWaves,
+    SilkGoldScene,
+    info(
+        "silk-gold-waves",
+        "Silk Gold Waves",
+        "luxury",
+        "Flowing gold silk waves with luminous crests.",
+        "champagne-beige",
+        "Gold Silk Waves Luxury Fabric Background",
+        &[
+            "gold silk",
+            "waves",
+            "fabric",
+            "luxury",
+            "flowing",
+            "elegant"
+        ]
+    )
+);
 impl PreparedScene for SilkGoldScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -292,7 +407,25 @@ particle_generator!(SupernovaRemnant, SupernovaScene, info("supernova-remnant","
         color + ctx.gradient(0.75) * d * 1.6 + ctx.gradient(0.97) * d.powf(2.0)
     });
 
-particle_generator!(MilkyWayBand, MilkyWayScene, info("milky-way-band","Milky Way Band","cosmic","Dense milky way star band with dark dust lanes.","deep-space-blue","Milky Way Galaxy Band Night Sky Background",&["milky way","galaxy","stars","night sky","dust lane","astronomy"]),
+particle_generator!(
+    MilkyWayBand,
+    MilkyWayScene,
+    info(
+        "milky-way-band",
+        "Milky Way Band",
+        "cosmic",
+        "Dense milky way star band with dark dust lanes.",
+        "deep-space-blue",
+        "Milky Way Galaxy Band Night Sky Background",
+        &[
+            "milky way",
+            "galaxy",
+            "stars",
+            "night sky",
+            "dust lane",
+            "astronomy"
+        ]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..24000i64 {
             let t = hash01(i, 19, ctx.particle_seed);
@@ -306,14 +439,34 @@ particle_generator!(MilkyWayBand, MilkyWayScene, info("milky-way-band","Milky Wa
     },
     |density: &Grid, seed: u64, ctx: &RenderContext, u: f32, v: f32| {
         let mut color = ctx.gradient(clamp01(0.03 + v * 0.06));
-        color = color + star_field(u, v, ctx.aspect(), 130.0, seed ^ 0x57A2, 0.982) * ctx.gradient(0.95);
+        color = color
+            + star_field(u, v, ctx.aspect(), 130.0, seed ^ 0x57A2, 0.982) * ctx.gradient(0.95);
         let dust = fbm(u * ctx.aspect() * 5.0, v * 5.0, seed ^ 0xD057, 4);
         let d = density.sample(u, v) * (0.35 + dust * 0.9);
         color + ctx.gradient(0.80) * d * 1.5
-    });
+    }
+);
 
 // --- Technology -------------------------------------------------------------
-particle_generator!(DnaHelix, DnaScene, info("dna-helix","DNA Helix","technology","Double helix strands with connecting rungs, biotechnology art.","electric-cyan","DNA Double Helix Biotechnology Background",&["dna","helix","biotechnology","genetics","science","molecule"]),
+particle_generator!(
+    DnaHelix,
+    DnaScene,
+    info(
+        "dna-helix",
+        "DNA Helix",
+        "technology",
+        "Double helix strands with connecting rungs, biotechnology art.",
+        "electric-cyan",
+        "DNA Double Helix Biotechnology Background",
+        &[
+            "dna",
+            "helix",
+            "biotechnology",
+            "genetics",
+            "science",
+            "molecule"
+        ]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..260 {
             let t = i as f32 / 259.0;
@@ -335,9 +488,29 @@ particle_generator!(DnaHelix, DnaScene, info("dna-helix","DNA Helix","technology
         let color = ctx.gradient(clamp01(0.04 + v * 0.08));
         let d = density.sample(u, v);
         color + ctx.gradient(0.80) * d * 1.7 + ctx.gradient(0.97) * d.powf(2.0) * 0.8
-    });
+    }
+);
 
-simple_generator!(NeuralNetwork, NeuralScene, info("neural-network","Neural Network","technology","Neural network nodes and connections, artificial intelligence art.","electric-cyan","Neural Network Artificial Intelligence Background",&["neural network","ai","nodes","connections","technology","data"]));
+simple_generator!(
+    NeuralNetwork,
+    NeuralScene,
+    info(
+        "neural-network",
+        "Neural Network",
+        "technology",
+        "Neural network nodes and connections, artificial intelligence art.",
+        "electric-cyan",
+        "Neural Network Artificial Intelligence Background",
+        &[
+            "neural network",
+            "ai",
+            "nodes",
+            "connections",
+            "technology",
+            "data"
+        ]
+    )
+);
 impl PreparedScene for NeuralScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -376,7 +549,26 @@ impl PreparedScene for NeuralScene {
     }
 }
 
-simple_generator!(HologramGlobe, GlobeScene, info("hologram-globe","Hologram Globe","technology","Wireframe hologram globe with latitude and longitude lines.","electric-cyan","Hologram Globe Wireframe Technology Background",&["hologram","globe","wireframe","technology","earth","digital"]));
+simple_generator!(
+    HologramGlobe,
+    GlobeScene,
+    info(
+        "hologram-globe",
+        "Hologram Globe",
+        "technology",
+        "Wireframe hologram globe with latitude and longitude lines.",
+        "electric-cyan",
+        "Hologram Globe Wireframe Technology Background",
+        &[
+            "hologram",
+            "globe",
+            "wireframe",
+            "technology",
+            "earth",
+            "digital"
+        ]
+    )
+);
 impl PreparedScene for GlobeScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -400,7 +592,26 @@ impl PreparedScene for GlobeScene {
     }
 }
 
-simple_generator!(QuantumWaves, QuantumScene, info("quantum-waves","Quantum Waves","technology","Interfering quantum wave functions with probability ripples.","royal-amethyst","Quantum Wave Interference Science Background",&["quantum","waves","interference","physics","science","abstract"]));
+simple_generator!(
+    QuantumWaves,
+    QuantumScene,
+    info(
+        "quantum-waves",
+        "Quantum Waves",
+        "technology",
+        "Interfering quantum wave functions with probability ripples.",
+        "royal-amethyst",
+        "Quantum Wave Interference Science Background",
+        &[
+            "quantum",
+            "waves",
+            "interference",
+            "physics",
+            "science",
+            "abstract"
+        ]
+    )
+);
 impl PreparedScene for QuantumScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -416,17 +627,56 @@ impl PreparedScene for QuantumScene {
     }
 }
 
-sdf_generator!(MicrochipMacro, ChipScene, info("microchip-macro","Microchip Macro","technology","Macro computer chip with gold pins on circuit substrate.","botanical-green","Microchip Macro Computer Processor Technology",&["microchip","processor","cpu","technology","macro","electronics"]));
+sdf_generator!(
+    MicrochipMacro,
+    ChipScene,
+    info(
+        "microchip-macro",
+        "Microchip Macro",
+        "technology",
+        "Macro computer chip with gold pins on circuit substrate.",
+        "botanical-green",
+        "Microchip Macro Computer Processor Technology",
+        &[
+            "microchip",
+            "processor",
+            "cpu",
+            "technology",
+            "macro",
+            "electronics"
+        ]
+    )
+);
 impl SdfSceneDef for ChipScene {
     fn map(&self, p: Vec3) -> Hit {
         let board = (p.y, Material::new(0.18, 0.6, 0.1));
-        let chip = (sd_round_box(p - Vec3::new(0.0, 0.32, -0.4), Vec3::new(1.05, 0.32, 1.05), 0.06), Material::new(0.08, 0.35, 0.3));
-        let die = (sd_round_box(p - Vec3::new(0.0, 0.68, -0.4), Vec3::new(0.55, 0.06, 0.55), 0.03), Material::new(0.85, 0.15, 0.95));
+        let chip = (
+            sd_round_box(
+                p - Vec3::new(0.0, 0.32, -0.4),
+                Vec3::new(1.05, 0.32, 1.05),
+                0.06,
+            ),
+            Material::new(0.08, 0.35, 0.3),
+        );
+        let die = (
+            sd_round_box(
+                p - Vec3::new(0.0, 0.68, -0.4),
+                Vec3::new(0.55, 0.06, 0.55),
+                0.03,
+            ),
+            Material::new(0.85, 0.15, 0.95),
+        );
         let mut scene = union(board, union(chip, die));
         for i in 0..9 {
             let offset = (i as f32 - 4.0) * 0.24;
             for side in [-1.0f32, 1.0] {
-                let pin = (sd_box(p - Vec3::new(side * 1.28, 0.10, -0.4 + offset), Vec3::new(0.24, 0.045, 0.07)), Material::new(0.88, 0.2, 0.95));
+                let pin = (
+                    sd_box(
+                        p - Vec3::new(side * 1.28, 0.10, -0.4 + offset),
+                        Vec3::new(0.24, 0.045, 0.07),
+                    ),
+                    Material::new(0.88, 0.2, 0.95),
+                );
                 scene = union(scene, pin);
             }
         }
@@ -437,12 +687,32 @@ impl SdfSceneDef for ChipScene {
     }
 }
 
-simple_generator!(SatelliteOrbit, SatelliteScene, info("satellite-orbit","Satellite Orbit","technology","Satellite with solar panels orbiting above a planet limb.","deep-space-blue","Satellite Orbit Earth Space Technology",&["satellite","orbit","earth","space","technology","solar panels"]));
+simple_generator!(
+    SatelliteOrbit,
+    SatelliteScene,
+    info(
+        "satellite-orbit",
+        "Satellite Orbit",
+        "technology",
+        "Satellite with solar panels orbiting above a planet limb.",
+        "deep-space-blue",
+        "Satellite Orbit Earth Space Technology",
+        &[
+            "satellite",
+            "orbit",
+            "earth",
+            "space",
+            "technology",
+            "solar panels"
+        ]
+    )
+);
 impl PreparedScene for SatelliteScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
         let mut color = ctx.gradient(clamp01(0.03 + v * 0.10));
-        color = color + star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988) * ctx.gradient(0.95);
+        color =
+            color + star_field(u, v, aspect, 100.0, self.seed ^ 0x57A2, 0.988) * ctx.gradient(0.95);
         // Planet limb.
         let planet_d = ((u - 0.5) * aspect).hypot(v - 1.85);
         let limb = smoothstep(1.12, 1.10, planet_d);
@@ -463,15 +733,30 @@ impl PreparedScene for SatelliteScene {
 }
 
 // --- Nature -----------------------------------------------------------------
-simple_generator!(WaterfallCliff, WaterfallScene, info("waterfall-cliff","Waterfall Cliff","nature","Waterfall cascading down a mossy cliff into mist.","botanical-green","Waterfall Cliff Nature Landscape Background",&["waterfall","cliff","nature","mist","river","landscape"]));
+simple_generator!(
+    WaterfallCliff,
+    WaterfallScene,
+    info(
+        "waterfall-cliff",
+        "Waterfall Cliff",
+        "nature",
+        "Waterfall cascading down a mossy cliff into mist.",
+        "botanical-green",
+        "Waterfall Cliff Nature Landscape Background",
+        &["waterfall", "cliff", "nature", "mist", "river", "landscape"]
+    )
+);
 impl PreparedScene for WaterfallScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
         let cliff_edge = 0.30 + fbm(v * 3.0, 1.0, self.seed, 3) * 0.22;
         let rock = fbm(u * aspect * 7.0, v * 7.0, self.seed ^ 0x20C4, 5);
         let mut color = ctx.gradient(clamp01(0.55 + v * 0.3));
-        let is_cliff = smoothstep(cliff_edge, cliff_edge - 0.03, u)
-            .max(smoothstep(1.0 - cliff_edge, 1.03 - cliff_edge, u));
+        let is_cliff = smoothstep(cliff_edge, cliff_edge - 0.03, u).max(smoothstep(
+            1.0 - cliff_edge,
+            1.03 - cliff_edge,
+            u,
+        ));
         color = color.lerp(ctx.gradient(0.12 + rock * 0.35), is_cliff);
         let falls = smoothstep(0.16, 0.05, (u - 0.5).abs()) * smoothstep(0.12, 0.3, v);
         let streaks = value_noise(u * aspect * 90.0, v * 6.0, self.seed ^ 0x57EE);
@@ -482,17 +767,41 @@ impl PreparedScene for WaterfallScene {
     }
 }
 
-simple_generator!(AutumnForest, AutumnScene, info("autumn-forest","Autumn Forest","nature","Autumn forest layers in amber and crimson with falling leaves.","terracotta-earth","Autumn Forest Fall Colors Nature Background",&["autumn","forest","fall colors","leaves","nature","season"]));
+simple_generator!(
+    AutumnForest,
+    AutumnScene,
+    info(
+        "autumn-forest",
+        "Autumn Forest",
+        "nature",
+        "Autumn forest layers in amber and crimson with falling leaves.",
+        "terracotta-earth",
+        "Autumn Forest Fall Colors Nature Background",
+        &[
+            "autumn",
+            "forest",
+            "fall colors",
+            "leaves",
+            "nature",
+            "season"
+        ]
+    )
+);
 impl PreparedScene for AutumnScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
         let mut color = ctx.gradient(clamp01(0.78 - v * 0.5));
         for i in 0..5 {
             let fi = i as f32;
-            let ridge = 0.30 + fi * 0.14
+            let ridge = 0.30
+                + fi * 0.14
                 + (fbm(u * (2.0 + fi), fi * 9.0, self.seed ^ (0xA070 + i as u64), 4) - 0.5) * 0.14;
             let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
-            let canopy = value_noise(u * aspect * (30.0 + fi * 12.0), v * 30.0, self.seed ^ 0xCA90);
+            let canopy = value_noise(
+                u * aspect * (30.0 + fi * 12.0),
+                v * 30.0,
+                self.seed ^ 0xCA90,
+            );
             let t = clamp01(0.30 + fi * 0.10 + canopy * 0.35);
             color = color.lerp(ctx.gradient(t), cover);
         }
@@ -500,7 +809,25 @@ impl PreparedScene for AutumnScene {
     }
 }
 
-particle_generator!(CherryBlossom, BlossomScene, info("cherry-blossom","Cherry Blossom","nature","Cherry blossom petals drifting on a spring breeze.","soft-peach","Cherry Blossom Petals Spring Nature Background",&["cherry blossom","petals","spring","sakura","nature","pink"]),
+particle_generator!(
+    CherryBlossom,
+    BlossomScene,
+    info(
+        "cherry-blossom",
+        "Cherry Blossom",
+        "nature",
+        "Cherry blossom petals drifting on a spring breeze.",
+        "soft-peach",
+        "Cherry Blossom Petals Spring Nature Background",
+        &[
+            "cherry blossom",
+            "petals",
+            "spring",
+            "sakura",
+            "nature",
+            "pink"
+        ]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..420i64 {
             let mut x = hash01(i, 43, ctx.particle_seed);
@@ -516,18 +843,46 @@ particle_generator!(CherryBlossom, BlossomScene, info("cherry-blossom","Cherry B
         let color = ctx.gradient(clamp01(0.82 - v * 0.35));
         let d = density.sample(u, v);
         color.lerp(ctx.gradient(0.55), clamp01(d * 1.4))
-    });
+    }
+);
 
-simple_generator!(CoralReef, CoralScene, info("coral-reef","Coral Reef","nature","Branching coral reef silhouettes in turquoise water.","ocean-turquoise","Coral Reef Underwater Ocean Nature Background",&["coral reef","underwater","ocean","marine","tropical","nature"]));
+simple_generator!(
+    CoralReef,
+    CoralScene,
+    info(
+        "coral-reef",
+        "Coral Reef",
+        "nature",
+        "Branching coral reef silhouettes in turquoise water.",
+        "ocean-turquoise",
+        "Coral Reef Underwater Ocean Nature Background",
+        &[
+            "coral reef",
+            "underwater",
+            "ocean",
+            "marine",
+            "tropical",
+            "nature"
+        ]
+    )
+);
 impl PreparedScene for CoralScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
-        let rays = (0.5 + 0.5 * ((u * aspect * 3.0 + v * 1.5) * std::f32::consts::TAU).sin()).powf(3.0);
+        let rays =
+            (0.5 + 0.5 * ((u * aspect * 3.0 + v * 1.5) * std::f32::consts::TAU).sin()).powf(3.0);
         let mut color = ctx.gradient(clamp01(0.72 - v * 0.55)) * (0.85 + rays * 0.3);
         for i in 0..4 {
             let fi = i as f32;
-            let ridge = 0.55 + fi * 0.12
-                + (ridged(u * (2.5 + fi * 1.5), fi * 7.0, self.seed ^ (0xC02A + i as u64), 4) - 0.5) * 0.22;
+            let ridge = 0.55
+                + fi * 0.12
+                + (ridged(
+                    u * (2.5 + fi * 1.5),
+                    fi * 7.0,
+                    self.seed ^ (0xC02A + i as u64),
+                    4,
+                ) - 0.5)
+                    * 0.22;
             let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
             color = color.lerp(ctx.gradient(0.18 + fi * 0.13), cover);
         }
@@ -535,7 +890,26 @@ impl PreparedScene for CoralScene {
     }
 }
 
-simple_generator!(LightningStorm, LightningScene, info("lightning-storm","Lightning Storm","nature","Forked lightning bolt over a stormy night landscape.","midnight-navy","Lightning Storm Night Sky Dramatic Background",&["lightning","storm","thunder","night","dramatic","weather"]));
+simple_generator!(
+    LightningStorm,
+    LightningScene,
+    info(
+        "lightning-storm",
+        "Lightning Storm",
+        "nature",
+        "Forked lightning bolt over a stormy night landscape.",
+        "midnight-navy",
+        "Lightning Storm Night Sky Dramatic Background",
+        &[
+            "lightning",
+            "storm",
+            "thunder",
+            "night",
+            "dramatic",
+            "weather"
+        ]
+    )
+);
 impl PreparedScene for LightningScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -564,7 +938,26 @@ impl PreparedScene for LightningScene {
     }
 }
 
-simple_generator!(RainbowValley, RainbowScene, info("rainbow-valley","Rainbow Valley","nature","Rainbow arc over green valley hills after rain.","pastel-rainbow","Rainbow Over Green Valley Nature Background",&["rainbow","valley","hills","nature","colorful","landscape"]));
+simple_generator!(
+    RainbowValley,
+    RainbowScene,
+    info(
+        "rainbow-valley",
+        "Rainbow Valley",
+        "nature",
+        "Rainbow arc over green valley hills after rain.",
+        "pastel-rainbow",
+        "Rainbow Over Green Valley Nature Background",
+        &[
+            "rainbow",
+            "valley",
+            "hills",
+            "nature",
+            "colorful",
+            "landscape"
+        ]
+    )
+);
 impl PreparedScene for RainbowScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -575,7 +968,8 @@ impl PreparedScene for RainbowScene {
         color = color.lerp(ctx.gradient(t), band * 0.75);
         for i in 0..3 {
             let fi = i as f32;
-            let ridge = 0.62 + fi * 0.13
+            let ridge = 0.62
+                + fi * 0.13
                 + (fbm(u * (1.8 + fi), fi * 8.0, self.seed ^ (0x9A11 + i as u64), 4) - 0.5) * 0.12;
             let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
             color = color.lerp(ctx.gradient(0.30 + fi * 0.10), cover * 0.9);
@@ -584,7 +978,19 @@ impl PreparedScene for RainbowScene {
     }
 }
 
-simple_generator!(BambooGrove, BambooScene, info("bamboo-grove","Bamboo Grove","nature","Bamboo stalks with segmented joints in soft forest light.","botanical-green","Bamboo Grove Forest Nature Background",&["bamboo","grove","forest","nature","green","zen"]));
+simple_generator!(
+    BambooGrove,
+    BambooScene,
+    info(
+        "bamboo-grove",
+        "Bamboo Grove",
+        "nature",
+        "Bamboo stalks with segmented joints in soft forest light.",
+        "botanical-green",
+        "Bamboo Grove Forest Nature Background",
+        &["bamboo", "grove", "forest", "nature", "green", "zen"]
+    )
+);
 impl PreparedScene for BambooScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -598,7 +1004,11 @@ impl PreparedScene for BambooScene {
             let lean = (hash01(cell, layer, self.seed) - 0.5) * 0.06 * v;
             let width = 0.10 + fl * 0.05;
             let stalk = smoothstep(width, width * 0.7, (frac - 0.5 - lean).abs());
-            let joint = smoothstep(0.03, 0.0, ((v * (5.0 + fl) + hash01(cell, 61, self.seed)).fract() - 0.5).abs());
+            let joint = smoothstep(
+                0.03,
+                0.0,
+                ((v * (5.0 + fl) + hash01(cell, 61, self.seed)).fract() - 0.5).abs(),
+            );
             let shade = 0.35 + fl * 0.16 - joint * 0.18;
             color = color.lerp(ctx.gradient(clamp01(shade)), stalk);
         }
@@ -607,7 +1017,26 @@ impl PreparedScene for BambooScene {
 }
 
 // --- Abstract ---------------------------------------------------------------
-simple_generator!(TopographicLines, TopoScene, info("topographic-lines","Topographic Lines","abstract","Topographic contour lines of imaginary terrain.","coffee-cream","Topographic Contour Lines Map Background",&["topographic","contour lines","map","terrain","minimal","abstract"]));
+simple_generator!(
+    TopographicLines,
+    TopoScene,
+    info(
+        "topographic-lines",
+        "Topographic Lines",
+        "abstract",
+        "Topographic contour lines of imaginary terrain.",
+        "coffee-cream",
+        "Topographic Contour Lines Map Background",
+        &[
+            "topographic",
+            "contour lines",
+            "map",
+            "terrain",
+            "minimal",
+            "abstract"
+        ]
+    )
+);
 impl PreparedScene for TopoScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -621,7 +1050,26 @@ impl PreparedScene for TopoScene {
     }
 }
 
-sdf_generator!(BubbleCluster, BubbleScene, info("bubble-cluster","Bubble Cluster","abstract","Glossy translucent bubble cluster sculpture.","holographic-pearl","Bubble Cluster Glossy Abstract 3D Background",&["bubbles","glossy","abstract 3d","spheres","iridescent","render"]));
+sdf_generator!(
+    BubbleCluster,
+    BubbleScene,
+    info(
+        "bubble-cluster",
+        "Bubble Cluster",
+        "abstract",
+        "Glossy translucent bubble cluster sculpture.",
+        "holographic-pearl",
+        "Bubble Cluster Glossy Abstract 3D Background",
+        &[
+            "bubbles",
+            "glossy",
+            "abstract 3d",
+            "spheres",
+            "iridescent",
+            "render"
+        ]
+    )
+);
 impl SdfSceneDef for BubbleScene {
     fn map(&self, p: Vec3) -> Hit {
         let mut scene = (p.y, Material::new(0.85, 0.7, 0.0));
@@ -632,7 +1080,14 @@ impl SdfSceneDef for BubbleScene {
                 (hash01(i, 73, self.seed) - 0.5) * 1.6,
             );
             let r = 0.28 + hash01(i, 79, self.seed) * 0.55;
-            scene = smooth_union(scene, (sd_sphere(p - center, r), Material::new(0.35 + hash01(i, 83, self.seed) * 0.5, 0.08, 0.35)), 0.18);
+            scene = smooth_union(
+                scene,
+                (
+                    sd_sphere(p - center, r),
+                    Material::new(0.35 + hash01(i, 83, self.seed) * 0.5, 0.08, 0.35),
+                ),
+                0.18,
+            );
         }
         scene
     }
@@ -641,7 +1096,26 @@ impl SdfSceneDef for BubbleScene {
     }
 }
 
-simple_generator!(PrismRefraction, PrismScene, info("prism-refraction","Prism Refraction","abstract","Light beam dispersing through a glass prism into spectrum.","black-ivory","Prism Light Dispersion Spectrum Science Art",&["prism","refraction","spectrum","light","physics","rainbow"]));
+simple_generator!(
+    PrismRefraction,
+    PrismScene,
+    info(
+        "prism-refraction",
+        "Prism Refraction",
+        "abstract",
+        "Light beam dispersing through a glass prism into spectrum.",
+        "black-ivory",
+        "Prism Light Dispersion Spectrum Science Art",
+        &[
+            "prism",
+            "refraction",
+            "spectrum",
+            "light",
+            "physics",
+            "rainbow"
+        ]
+    )
+);
 impl PreparedScene for PrismScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -672,7 +1146,25 @@ impl PreparedScene for PrismScene {
     }
 }
 
-particle_generator!(PaintSplash, SplashScene, info("paint-splash","Paint Splash","abstract","Explosive paint splash droplets radiating outward.","neon-tangerine","Paint Splash Explosion Colorful Abstract Art",&["paint splash","explosion","droplets","colorful","abstract art","dynamic"]),
+particle_generator!(
+    PaintSplash,
+    SplashScene,
+    info(
+        "paint-splash",
+        "Paint Splash",
+        "abstract",
+        "Explosive paint splash droplets radiating outward.",
+        "neon-tangerine",
+        "Paint Splash Explosion Colorful Abstract Art",
+        &[
+            "paint splash",
+            "explosion",
+            "droplets",
+            "colorful",
+            "abstract art",
+            "dynamic"
+        ]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         let aspect = ctx.aspect();
         for i in 0..700i64 {
@@ -693,9 +1185,29 @@ particle_generator!(PaintSplash, SplashScene, info("paint-splash","Paint Splash"
         let d = density.sample(u, v);
         let tone = fbm(u * ctx.aspect() * 3.0, v * 3.0, seed ^ 0x70AE, 3);
         color.lerp(ctx.gradient(0.15 + tone * 0.65), clamp01(d * 1.6))
-    });
+    }
+);
 
-simple_generator!(GradientMesh, MeshScene, info("gradient-mesh","Gradient Mesh","abstract","Soft multi-point gradient mesh in pastel tones.","pastel-rainbow","Gradient Mesh Pastel Soft Abstract Background",&["gradient mesh","pastel","soft","abstract","modern","background"]));
+simple_generator!(
+    GradientMesh,
+    MeshScene,
+    info(
+        "gradient-mesh",
+        "Gradient Mesh",
+        "abstract",
+        "Soft multi-point gradient mesh in pastel tones.",
+        "pastel-rainbow",
+        "Gradient Mesh Pastel Soft Abstract Background",
+        &[
+            "gradient mesh",
+            "pastel",
+            "soft",
+            "abstract",
+            "modern",
+            "background"
+        ]
+    )
+);
 impl PreparedScene for MeshScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -717,7 +1229,25 @@ impl PreparedScene for MeshScene {
     }
 }
 
-particle_generator!(ConfettiRibbons, ConfettiScene, info("confetti-ribbons","Confetti Ribbons","abstract","Celebration confetti ribbons swirling through air.","pastel-rainbow","Confetti Ribbons Celebration Party Background",&["confetti","ribbons","celebration","party","colorful","festive"]),
+particle_generator!(
+    ConfettiRibbons,
+    ConfettiScene,
+    info(
+        "confetti-ribbons",
+        "Confetti Ribbons",
+        "abstract",
+        "Celebration confetti ribbons swirling through air.",
+        "pastel-rainbow",
+        "Confetti Ribbons Celebration Party Background",
+        &[
+            "confetti",
+            "ribbons",
+            "celebration",
+            "party",
+            "colorful",
+            "festive"
+        ]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..160i64 {
             let mut x = hash01(i, 109, ctx.particle_seed);
@@ -735,9 +1265,29 @@ particle_generator!(ConfettiRibbons, ConfettiScene, info("confetti-ribbons","Con
         let d = density.sample(u, v);
         let tone = value_noise(u * ctx.aspect() * 9.0, v * 9.0, seed ^ 0x70AE);
         color.lerp(ctx.gradient(0.10 + tone * 0.8), clamp01(d * 1.5))
-    });
+    }
+);
 
-simple_generator!(LiquidMetalWaves, LiquidMetalScene, info("liquid-metal-waves","Liquid Metal Waves","abstract","Liquid metal surface waves with mirror highlights.","graphite-silver","Liquid Metal Waves Chrome Abstract Background",&["liquid metal","chrome","waves","metallic","abstract","reflective"]));
+simple_generator!(
+    LiquidMetalWaves,
+    LiquidMetalScene,
+    info(
+        "liquid-metal-waves",
+        "Liquid Metal Waves",
+        "abstract",
+        "Liquid metal surface waves with mirror highlights.",
+        "graphite-silver",
+        "Liquid Metal Waves Chrome Abstract Background",
+        &[
+            "liquid metal",
+            "chrome",
+            "waves",
+            "metallic",
+            "abstract",
+            "reflective"
+        ]
+    )
+);
 impl PreparedScene for LiquidMetalScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -751,7 +1301,26 @@ impl PreparedScene for LiquidMetalScene {
 }
 
 // --- Geometric --------------------------------------------------------------
-simple_generator!(PenroseTiles, PenroseScene, info("penrose-tiles","Penrose Tiles","geometric","Aperiodic Penrose-style rhombus tiling pattern.","japanese-indigo","Penrose Tiling Aperiodic Geometric Pattern",&["penrose","tiling","aperiodic","geometric","pattern","mathematical"]));
+simple_generator!(
+    PenroseTiles,
+    PenroseScene,
+    info(
+        "penrose-tiles",
+        "Penrose Tiles",
+        "geometric",
+        "Aperiodic Penrose-style rhombus tiling pattern.",
+        "japanese-indigo",
+        "Penrose Tiling Aperiodic Geometric Pattern",
+        &[
+            "penrose",
+            "tiling",
+            "aperiodic",
+            "geometric",
+            "pattern",
+            "mathematical"
+        ]
+    )
+);
 impl PreparedScene for PenroseScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -771,7 +1340,26 @@ impl PreparedScene for PenroseScene {
     }
 }
 
-simple_generator!(HexMosaic, HexMosaicScene, info("hex-mosaic","Hex Mosaic","geometric","Hexagonal mosaic tiles in graduated color.","mediterranean-coast","Hexagonal Mosaic Tiles Geometric Pattern",&["hexagon","mosaic","tiles","geometric","pattern","decorative"]));
+simple_generator!(
+    HexMosaic,
+    HexMosaicScene,
+    info(
+        "hex-mosaic",
+        "Hex Mosaic",
+        "geometric",
+        "Hexagonal mosaic tiles in graduated color.",
+        "mediterranean-coast",
+        "Hexagonal Mosaic Tiles Geometric Pattern",
+        &[
+            "hexagon",
+            "mosaic",
+            "tiles",
+            "geometric",
+            "pattern",
+            "decorative"
+        ]
+    )
+);
 impl PreparedScene for HexMosaicScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -783,9 +1371,17 @@ impl PreparedScene for HexMosaicScene {
         let ay = py.rem_euclid(ry) - ry * 0.5;
         let bx = (px - rx * 0.5).rem_euclid(rx) - rx * 0.5;
         let by = (py - ry * 0.5).rem_euclid(ry) - ry * 0.5;
-        let (gvx, gvy) = if ax * ax + ay * ay < bx * bx + by * by { (ax, ay) } else { (bx, by) };
+        let (gvx, gvy) = if ax * ax + ay * ay < bx * bx + by * by {
+            (ax, ay)
+        } else {
+            (bx, by)
+        };
         let d = (gvx.abs() * 0.866 + gvy.abs() * 0.5).max(gvy.abs());
-        let cell = hash01(((px - gvx) / rx).round() as i64, ((py - gvy) / ry).round() as i64, self.seed);
+        let cell = hash01(
+            ((px - gvx) / rx).round() as i64,
+            ((py - gvy) / ry).round() as i64,
+            self.seed,
+        );
         let grad = clamp01(u * 0.6 + v * 0.4);
         let mut color = ctx.gradient(clamp01(grad * 0.7 + cell * 0.3));
         color = color.lerp(ctx.gradient(0.95), smoothstep(0.03, 0.0, (d - 0.5).abs()));
@@ -793,7 +1389,26 @@ impl PreparedScene for HexMosaicScene {
     }
 }
 
-simple_generator!(ConcentricArcs, ArcsScene, info("concentric-arcs","Concentric Arcs","geometric","Concentric arc segments in rhythmic geometric composition.","terracotta-earth","Concentric Arcs Geometric Abstract Poster",&["concentric","arcs","geometric","poster","abstract","rhythm"]));
+simple_generator!(
+    ConcentricArcs,
+    ArcsScene,
+    info(
+        "concentric-arcs",
+        "Concentric Arcs",
+        "geometric",
+        "Concentric arc segments in rhythmic geometric composition.",
+        "terracotta-earth",
+        "Concentric Arcs Geometric Abstract Poster",
+        &[
+            "concentric",
+            "arcs",
+            "geometric",
+            "poster",
+            "abstract",
+            "rhythm"
+        ]
+    )
+);
 impl PreparedScene for ArcsScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -811,7 +1426,26 @@ impl PreparedScene for ArcsScene {
     }
 }
 
-simple_generator!(TriangleMesh, TriMeshScene, info("triangle-mesh","Triangle Mesh","geometric","Low-poly triangle mesh gradient surface.","electric-cyan","Low Poly Triangle Mesh Geometric Background",&["low poly","triangle mesh","geometric","faceted","digital","abstract"]));
+simple_generator!(
+    TriangleMesh,
+    TriMeshScene,
+    info(
+        "triangle-mesh",
+        "Triangle Mesh",
+        "geometric",
+        "Low-poly triangle mesh gradient surface.",
+        "electric-cyan",
+        "Low Poly Triangle Mesh Geometric Background",
+        &[
+            "low poly",
+            "triangle mesh",
+            "geometric",
+            "faceted",
+            "digital",
+            "abstract"
+        ]
+    )
+);
 impl PreparedScene for TriMeshScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -834,7 +1468,26 @@ impl PreparedScene for TriMeshScene {
     }
 }
 
-simple_generator!(PhyllotaxisSpiral, PhylloScene, info("phyllotaxis-spiral","Phyllotaxis Spiral","geometric","Golden-angle phyllotaxis seed spiral pattern.","golden-hour","Phyllotaxis Golden Angle Spiral Nature Pattern",&["phyllotaxis","golden angle","spiral","seeds","nature pattern","fibonacci"]));
+simple_generator!(
+    PhyllotaxisSpiral,
+    PhylloScene,
+    info(
+        "phyllotaxis-spiral",
+        "Phyllotaxis Spiral",
+        "geometric",
+        "Golden-angle phyllotaxis seed spiral pattern.",
+        "golden-hour",
+        "Phyllotaxis Golden Angle Spiral Nature Pattern",
+        &[
+            "phyllotaxis",
+            "golden angle",
+            "spiral",
+            "seeds",
+            "nature pattern",
+            "fibonacci"
+        ]
+    )
+);
 impl PreparedScene for PhylloScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -863,7 +1516,26 @@ impl PreparedScene for PhylloScene {
     }
 }
 
-simple_generator!(OpArtWaves, OpArtScene, info("op-art-waves","Op Art Waves","geometric","Optical art wavy stripes creating motion illusion.","black-ivory","Op Art Wavy Stripes Optical Illusion Pattern",&["op art","optical illusion","stripes","waves","pattern","retro"]));
+simple_generator!(
+    OpArtWaves,
+    OpArtScene,
+    info(
+        "op-art-waves",
+        "Op Art Waves",
+        "geometric",
+        "Optical art wavy stripes creating motion illusion.",
+        "black-ivory",
+        "Op Art Wavy Stripes Optical Illusion Pattern",
+        &[
+            "op art",
+            "optical illusion",
+            "stripes",
+            "waves",
+            "pattern",
+            "retro"
+        ]
+    )
+);
 impl PreparedScene for OpArtScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -876,7 +1548,26 @@ impl PreparedScene for OpArtScene {
 }
 
 // --- Optical ----------------------------------------------------------------
-simple_generator!(MoirePattern, MoireScene, info("moire-pattern","Moire Pattern","optical","Interfering concentric circle moire pattern.","royal-amethyst","Moire Interference Pattern Optical Art",&["moire","interference","optical","pattern","circles","abstract"]));
+simple_generator!(
+    MoirePattern,
+    MoireScene,
+    info(
+        "moire-pattern",
+        "Moire Pattern",
+        "optical",
+        "Interfering concentric circle moire pattern.",
+        "royal-amethyst",
+        "Moire Interference Pattern Optical Art",
+        &[
+            "moire",
+            "interference",
+            "optical",
+            "pattern",
+            "circles",
+            "abstract"
+        ]
+    )
+);
 impl PreparedScene for MoireScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -888,7 +1579,26 @@ impl PreparedScene for MoireScene {
     }
 }
 
-simple_generator!(DiffractionGrating, DiffractionScene, info("diffraction-grating","Diffraction Grating","optical","Diffraction grating spectral bands on dark ground.","holographic-pearl","Diffraction Grating Spectral Bands Optical Art",&["diffraction","grating","spectrum","optical","holographic","bands"]));
+simple_generator!(
+    DiffractionGrating,
+    DiffractionScene,
+    info(
+        "diffraction-grating",
+        "Diffraction Grating",
+        "optical",
+        "Diffraction grating spectral bands on dark ground.",
+        "holographic-pearl",
+        "Diffraction Grating Spectral Bands Optical Art",
+        &[
+            "diffraction",
+            "grating",
+            "spectrum",
+            "optical",
+            "holographic",
+            "bands"
+        ]
+    )
+);
 impl PreparedScene for DiffractionScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -901,7 +1611,26 @@ impl PreparedScene for DiffractionScene {
     }
 }
 
-simple_generator!(LensFlareAbstract, FlareScene, info("lens-flare-abstract","Lens Flare Abstract","optical","Cinematic lens flare orbs and anamorphic streak.","golden-hour","Lens Flare Cinematic Light Abstract Background",&["lens flare","cinematic","light","orbs","anamorphic","glow"]));
+simple_generator!(
+    LensFlareAbstract,
+    FlareScene,
+    info(
+        "lens-flare-abstract",
+        "Lens Flare Abstract",
+        "optical",
+        "Cinematic lens flare orbs and anamorphic streak.",
+        "golden-hour",
+        "Lens Flare Cinematic Light Abstract Background",
+        &[
+            "lens flare",
+            "cinematic",
+            "light",
+            "orbs",
+            "anamorphic",
+            "glow"
+        ]
+    )
+);
 impl PreparedScene for FlareScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -926,7 +1655,26 @@ impl PreparedScene for FlareScene {
     }
 }
 
-simple_generator!(CausticsPool, CausticsScene, info("caustics-pool","Caustics Pool","optical","Swimming pool caustics light patterns on blue floor.","ocean-turquoise","Pool Caustics Light Pattern Water Background",&["caustics","pool","water light","swimming","pattern","blue"]));
+simple_generator!(
+    CausticsPool,
+    CausticsScene,
+    info(
+        "caustics-pool",
+        "Caustics Pool",
+        "optical",
+        "Swimming pool caustics light patterns on blue floor.",
+        "ocean-turquoise",
+        "Pool Caustics Light Pattern Water Background",
+        &[
+            "caustics",
+            "pool",
+            "water light",
+            "swimming",
+            "pattern",
+            "blue"
+        ]
+    )
+);
 impl PreparedScene for CausticsScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -947,7 +1695,18 @@ impl PreparedScene for CausticsScene {
 }
 
 // --- Particles --------------------------------------------------------------
-particle_generator!(Fireflies, FireflyScene, info("fireflies","Fireflies","particles","Glowing fireflies drifting over a dark meadow.","botanical-green","Fireflies Glowing Night Meadow Nature Background",&["fireflies","glowing","night","meadow","nature","magic"]),
+particle_generator!(
+    Fireflies,
+    FireflyScene,
+    info(
+        "fireflies",
+        "Fireflies",
+        "particles",
+        "Glowing fireflies drifting over a dark meadow.",
+        "botanical-green",
+        "Fireflies Glowing Night Meadow Nature Background",
+        &["fireflies", "glowing", "night", "meadow", "nature", "magic"]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..240i64 {
             let mut x = hash01(i, 139, ctx.particle_seed);
@@ -964,9 +1723,21 @@ particle_generator!(Fireflies, FireflyScene, info("fireflies","Fireflies","parti
         let color = ctx.gradient(clamp01(0.06 + v * 0.10));
         let d = density.sample(u, v);
         color + ctx.gradient(0.92) * d * 1.9
-    });
+    }
+);
 
-particle_generator!(SnowGlobe, SnowScene, info("snow-globe","Snow Globe","particles","Falling snowflakes over a winter night gradient.","frozen-lake","Falling Snow Winter Night Background",&["snow","snowflakes","winter","falling","night","season"]),
+particle_generator!(
+    SnowGlobe,
+    SnowScene,
+    info(
+        "snow-globe",
+        "Snow Globe",
+        "particles",
+        "Falling snowflakes over a winter night gradient.",
+        "frozen-lake",
+        "Falling Snow Winter Night Background",
+        &["snow", "snowflakes", "winter", "falling", "night", "season"]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..900i64 {
             let mut x = hash01(i, 151, ctx.particle_seed);
@@ -983,9 +1754,21 @@ particle_generator!(SnowGlobe, SnowScene, info("snow-globe","Snow Globe","partic
         let color = ctx.gradient(clamp01(0.18 + v * 0.35));
         let d = density.sample(u, v);
         color.lerp(ctx.gradient(0.98), clamp01(d * 1.5))
-    });
+    }
+);
 
-particle_generator!(PollenDrift, PollenScene, info("pollen-drift","Pollen Drift","particles","Golden pollen drifting in warm afternoon light.","golden-hour","Golden Pollen Drift Warm Light Nature Background",&["pollen","golden","drift","warm light","nature","bokeh"]),
+particle_generator!(
+    PollenDrift,
+    PollenScene,
+    info(
+        "pollen-drift",
+        "Pollen Drift",
+        "particles",
+        "Golden pollen drifting in warm afternoon light.",
+        "golden-hour",
+        "Golden Pollen Drift Warm Light Nature Background",
+        &["pollen", "golden", "drift", "warm light", "nature", "bokeh"]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         for i in 0..650i64 {
             let mut x = hash01(i, 167, ctx.particle_seed);
@@ -1001,9 +1784,21 @@ particle_generator!(PollenDrift, PollenScene, info("pollen-drift","Pollen Drift"
         let color = ctx.gradient(clamp01(0.30 + v * 0.35));
         let d = density.sample(u, v);
         color + ctx.gradient(0.95) * d * 1.5
-    });
+    }
+);
 
-particle_generator!(EmberRise, EmberScene, info("ember-rise","Ember Rise","particles","Glowing embers rising from darkness with curl drift.","volcanic-magma","Rising Embers Fire Sparks Dark Background",&["embers","sparks","fire","rising","dark","dramatic"]),
+particle_generator!(
+    EmberRise,
+    EmberScene,
+    info(
+        "ember-rise",
+        "Ember Rise",
+        "particles",
+        "Glowing embers rising from darkness with curl drift.",
+        "volcanic-magma",
+        "Rising Embers Fire Sparks Dark Background",
+        &["embers", "sparks", "fire", "rising", "dark", "dramatic"]
+    ),
     |density: &mut Grid, ctx: &RenderContext| {
         let aspect = ctx.aspect();
         for i in 0..520i64 {
@@ -1025,20 +1820,54 @@ particle_generator!(EmberRise, EmberScene, info("ember-rise","Ember Rise","parti
         let color = ctx.gradient(clamp01(0.02 + (1.0 - v) * 0.05));
         let d = density.sample(u, v);
         color + ctx.gradient(0.85) * d * 1.8 + ctx.gradient(0.99) * d.powf(2.0)
-    });
+    }
+);
 
 // --- Architecture -----------------------------------------------------------
-sdf_generator!(SpiralStaircase, StairScene, info("spiral-staircase","Spiral Staircase","architecture","Spiral staircase winding around a central column.","warm-sandstone","Spiral Staircase Architecture Interior Background",&["spiral staircase","architecture","interior","steps","design","building"]));
+sdf_generator!(
+    SpiralStaircase,
+    StairScene,
+    info(
+        "spiral-staircase",
+        "Spiral Staircase",
+        "architecture",
+        "Spiral staircase winding around a central column.",
+        "warm-sandstone",
+        "Spiral Staircase Architecture Interior Background",
+        &[
+            "spiral staircase",
+            "architecture",
+            "interior",
+            "steps",
+            "design",
+            "building"
+        ]
+    )
+);
 impl SdfSceneDef for StairScene {
     fn map(&self, p: Vec3) -> Hit {
         let mut scene = (p.y, Material::new(0.70, 0.7, 0.0));
-        let column = (sd_cylinder(p - Vec3::new(0.0, 1.9, -0.4), 1.9, 0.30), Material::new(0.78, 0.5, 0.05));
+        let column = (
+            sd_cylinder(p - Vec3::new(0.0, 1.9, -0.4), 1.9, 0.30),
+            Material::new(0.78, 0.5, 0.05),
+        );
         scene = union(scene, column);
         for i in 0..22 {
             let t = i as f32 / 21.0;
             let angle = t * std::f32::consts::TAU * 1.6;
-            let center = Vec3::new(angle.cos() * 0.95, 0.18 + t * 3.3, -0.4 + angle.sin() * 0.95);
-            let step = (sd_round_box(rotate_y(p - center, -angle), Vec3::new(0.72, 0.07, 0.34), 0.03), Material::new(0.55 + t * 0.3, 0.55, 0.05));
+            let center = Vec3::new(
+                angle.cos() * 0.95,
+                0.18 + t * 3.3,
+                -0.4 + angle.sin() * 0.95,
+            );
+            let step = (
+                sd_round_box(
+                    rotate_y(p - center, -angle),
+                    Vec3::new(0.72, 0.07, 0.34),
+                    0.03,
+                ),
+                Material::new(0.55 + t * 0.3, 0.55, 0.05),
+            );
             scene = union(scene, step);
         }
         scene
@@ -1048,12 +1877,37 @@ impl SdfSceneDef for StairScene {
     }
 }
 
-sdf_generator!(GlassDome, DomeScene, info("glass-dome","Glass Dome","architecture","Geodesic glass dome pavilion at dusk.","electric-cyan","Glass Dome Pavilion Futuristic Architecture",&["glass dome","geodesic","pavilion","architecture","futuristic","building"]));
+sdf_generator!(
+    GlassDome,
+    DomeScene,
+    info(
+        "glass-dome",
+        "Glass Dome",
+        "architecture",
+        "Geodesic glass dome pavilion at dusk.",
+        "electric-cyan",
+        "Glass Dome Pavilion Futuristic Architecture",
+        &[
+            "glass dome",
+            "geodesic",
+            "pavilion",
+            "architecture",
+            "futuristic",
+            "building"
+        ]
+    )
+);
 impl SdfSceneDef for DomeScene {
     fn map(&self, p: Vec3) -> Hit {
         let ground_hit = (p.y, Material::new(0.12, 0.5, 0.2));
-        let dome = (sd_sphere(p - Vec3::new(0.0, 0.0, -0.8), 2.1).max(-p.y), Material::new(0.55, 0.12, 0.55));
-        let base = (sd_cylinder(p - Vec3::new(0.0, 0.14, -0.8), 0.14, 2.3), Material::new(0.25, 0.5, 0.3));
+        let dome = (
+            sd_sphere(p - Vec3::new(0.0, 0.0, -0.8), 2.1).max(-p.y),
+            Material::new(0.55, 0.12, 0.55),
+        );
+        let base = (
+            sd_cylinder(p - Vec3::new(0.0, 0.14, -0.8), 0.14, 2.3),
+            Material::new(0.25, 0.5, 0.3),
+        );
         union(ground_hit, union(dome, base))
     }
     fn camera(&self) -> (Vec3, Vec3, f32) {
@@ -1064,7 +1918,26 @@ impl SdfSceneDef for DomeScene {
     }
 }
 
-simple_generator!(BridgeCables, BridgeScene, info("bridge-cables","Bridge Cables","architecture","Suspension bridge cables and towers at sunset.","sunset-coral","Suspension Bridge Cables Sunset Architecture",&["bridge","suspension","cables","sunset","architecture","engineering"]));
+simple_generator!(
+    BridgeCables,
+    BridgeScene,
+    info(
+        "bridge-cables",
+        "Bridge Cables",
+        "architecture",
+        "Suspension bridge cables and towers at sunset.",
+        "sunset-coral",
+        "Suspension Bridge Cables Sunset Architecture",
+        &[
+            "bridge",
+            "suspension",
+            "cables",
+            "sunset",
+            "architecture",
+            "engineering"
+        ]
+    )
+);
 impl PreparedScene for BridgeScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -1075,7 +1948,8 @@ impl PreparedScene for BridgeScene {
         color = color.lerp(ctx.gradient(0.10), deck);
         for tower_x in [0.28f32, 0.72] {
             let tower = smoothstep(0.016, 0.010, ((u - tower_x) * aspect).abs())
-                * smoothstep(0.16, 0.18, v) * smoothstep(0.76, 0.74, v);
+                * smoothstep(0.16, 0.18, v)
+                * smoothstep(0.76, 0.74, v);
             color = color.lerp(ctx.gradient(0.08), tower);
         }
         // Main catenary cables.
@@ -1083,18 +1957,39 @@ impl PreparedScene for BridgeScene {
         let cable = smoothstep(0.006, 0.002, (v - cable_y).abs());
         color = color.lerp(ctx.gradient(0.06), cable);
         let side_y = 0.20 + ((u.abs() - 0.28) * 1.4).powi(2) * 0.5;
-        let side = smoothstep(0.005, 0.002, (v - side_y).abs()) * smoothstep(0.28, 0.26, u).max(smoothstep(0.72, 0.74, u));
+        let side = smoothstep(0.005, 0.002, (v - side_y).abs())
+            * smoothstep(0.28, 0.26, u).max(smoothstep(0.72, 0.74, u));
         color = color.lerp(ctx.gradient(0.06), side);
         // Hangers.
         let hangers = smoothstep(0.003, 0.001, ((u * aspect * 28.0).fract() - 0.5).abs())
-            * smoothstep(cable_y, cable_y + 0.01, v) * smoothstep(0.75, 0.73, v);
+            * smoothstep(cable_y, cable_y + 0.01, v)
+            * smoothstep(0.75, 0.73, v);
         color = color.lerp(ctx.gradient(0.10), hangers * 0.8);
         let _ = self.seed;
         color
     }
 }
 
-simple_generator!(PagodaSilhouette, PagodaScene, info("pagoda-silhouette","Pagoda Silhouette","architecture","Tiered pagoda silhouette against a full moon.","japanese-indigo","Pagoda Silhouette Full Moon Japanese Architecture",&["pagoda","silhouette","moon","japanese","architecture","night"]));
+simple_generator!(
+    PagodaSilhouette,
+    PagodaScene,
+    info(
+        "pagoda-silhouette",
+        "Pagoda Silhouette",
+        "architecture",
+        "Tiered pagoda silhouette against a full moon.",
+        "japanese-indigo",
+        "Pagoda Silhouette Full Moon Japanese Architecture",
+        &[
+            "pagoda",
+            "silhouette",
+            "moon",
+            "japanese",
+            "architecture",
+            "night"
+        ]
+    )
+);
 impl PreparedScene for PagodaScene {
     fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
         let aspect = ctx.aspect();
@@ -1117,7 +2012,8 @@ impl PreparedScene for PagodaScene {
             silhouette = silhouette.max(roof).max(body);
         }
         let spire = smoothstep(0.006, 0.003, ((u - 0.42) * aspect).abs())
-            * smoothstep(0.26, 0.25, v) * smoothstep(0.10, 0.11, v);
+            * smoothstep(0.26, 0.25, v)
+            * smoothstep(0.10, 0.11, v);
         silhouette = silhouette.max(spire);
         color = color.lerp(ctx.gradient(0.04), silhouette);
         let ground = smoothstep(0.84, 0.85, v);
