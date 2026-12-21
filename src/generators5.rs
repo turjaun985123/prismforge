@@ -1583,7 +1583,7 @@ impl PreparedScene for TriMeshScene {
     }
 }
 
-simple_generator!(
+particle_generator!(
     PhyllotaxisSpiral,
     PhylloScene,
     info(
@@ -1601,35 +1601,31 @@ simple_generator!(
             "nature pattern",
             "fibonacci"
         ]
-    )
-);
-impl PreparedScene for PhylloScene {
-    fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
+    ),
+    |density: &mut Grid, ctx: &RenderContext| {
         let aspect = ctx.aspect();
-        let px = (u - 0.5) * aspect;
-        let py = v - 0.5;
-        let mut best = f32::MAX;
-        let mut best_i = 0usize;
-        for i in 0..700 {
+        let offset = hash01(3, 7, ctx.geometry_seed) * std::f32::consts::TAU;
+        for i in 0..900 {
             let t = i as f32;
-            let angle = t * 2.399_963 + hash01(3, 7, self.seed) * std::f32::consts::TAU;
-            let r = 0.018 * t.sqrt();
-            let dx = px - angle.cos() * r;
-            let dy = py - angle.sin() * r;
-            let d = dx * dx + dy * dy;
-            if d < best {
-                best = d;
-                best_i = i;
-            }
+            let angle = t * 2.399_963 + offset;
+            let r = 0.017 * t.sqrt();
+            let x = 0.5 + angle.cos() * r / aspect.max(0.6);
+            let y = 0.5 + angle.sin() * r;
+            density.splat(x, y, 2.6, 0.22);
         }
-        let seed_r = 0.010 + (best_i as f32).sqrt() * 0.0006;
-        let disc = smoothstep(seed_r, seed_r * 0.75, best.sqrt());
-        let t = clamp01(best_i as f32 / 700.0);
+    },
+    |density: &Grid, _seed: u64, ctx: &RenderContext, u: f32, v: f32| {
+        let aspect = ctx.aspect();
+        let r = ((u - 0.5) * aspect).hypot(v - 0.5);
+        let d = density.sample(u, v);
         let mut color = ctx.gradient(0.08);
-        color = color.lerp(ctx.gradient(0.25 + t * 0.65), disc);
+        color = color.lerp(
+            ctx.gradient(clamp01(0.30 + r * 1.15)),
+            clamp01(d * 1.8),
+        );
         color
     }
-}
+);
 
 simple_generator!(
     OpArtWaves,

@@ -1,6 +1,6 @@
 [package]
 name = "prismforge"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -10,7 +10,7 @@ description = "PrismForge: deterministic procedural image creation engine in Rus
 anyhow = "1"
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp"] }
 indicatif = "0.17"
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }

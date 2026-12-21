@@ -208,7 +208,7 @@ fn normal<S: SdfSceneDef>(scene: &S, p: Vec3) -> Vec3 {
 fn soft_shadow<S: SdfSceneDef>(scene: &S, origin: Vec3, dir: Vec3) -> f32 {
     let mut result = 1.0f32;
     let mut t = 0.03f32;
-    for _ in 0..28 {
+    for _ in 0..22 {
         let d = scene.map(origin + dir * t).0;
         if d < 0.001 {
             return 0.0;
@@ -247,7 +247,7 @@ pub fn render<S: SdfSceneDef>(scene: &S, ctx: &RenderContext, u: f32, v: f32) ->
 
     let mut t = 0.05f32;
     let mut hit: Option<Material> = None;
-    for _ in 0..110 {
+    for _ in 0..88 {
         let p = eye + dir * t;
         let (d, material) = scene.map(p);
         if d < 0.0012 * t.max(1.0) {

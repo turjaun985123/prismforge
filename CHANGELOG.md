@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 — Phase 7
+
+- WebP, TIFF and BMP export formats
+- Local web GUI gallery (`prismforge serve`)
+- SDF and phyllotaxis performance work
+
 ## 0.6.0 — Phase 6
 
 - Fifty new generators completing the 100-design collection

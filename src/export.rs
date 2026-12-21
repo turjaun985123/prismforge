@@ -17,6 +17,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum ImageFormat {
     Jpeg,
     Png,
+    WebP,
+    Tiff,
+    Bmp,
 }
 
 impl ImageFormat {
@@ -24,6 +27,9 @@ impl ImageFormat {
         match self {
             ImageFormat::Jpeg => "jpg",
             ImageFormat::Png => "png",
+            ImageFormat::WebP => "webp",
+            ImageFormat::Tiff => "tiff",
+            ImageFormat::Bmp => "bmp",
         }
     }
 
@@ -31,7 +37,10 @@ impl ImageFormat {
         match spec.to_ascii_lowercase().as_str() {
             "jpg" | "jpeg" => Ok(Self::Jpeg),
             "png" => Ok(Self::Png),
-            other => bail!("unsupported format '{other}' (jpg|png in Phase 1)"),
+            "webp" => Ok(Self::WebP),
+            "tiff" | "tif" => Ok(Self::Tiff),
+            "bmp" => Ok(Self::Bmp),
+            other => bail!("unsupported format '{other}' (jpg|png|webp|tiff|bmp)"),
         }
     }
 }
@@ -81,6 +90,18 @@ pub fn save_image(
                 let encoder =
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, jpeg_quality);
                 encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+            }
+            ImageFormat::WebP => {
+                let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut writer);
+                encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+            }
+            ImageFormat::Tiff => {
+                let encoder = image::codecs::tiff::TiffEncoder::new(&mut writer);
+                encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+            }
+            ImageFormat::Bmp => {
+                let mut encoder = image::codecs::bmp::BmpEncoder::new(&mut writer);
+                encoder.encode(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
             }
         }
         writer.flush()?;
@@ -232,4 +253,34 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Encode a framebuffer to in-memory bytes (used by the local web GUI).
+pub fn encode_bytes(fb: &Framebuffer, format: ImageFormat, jpeg_quality: u8) -> Result<Vec<u8>> {
+    let img = to_rgb_image(fb);
+    let mut bytes: Vec<u8> = Vec::new();
+    match format {
+        ImageFormat::Png => {
+            let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+            encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+        }
+        ImageFormat::Jpeg => {
+            let encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, jpeg_quality);
+            encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+        }
+        ImageFormat::WebP => {
+            let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut bytes);
+            encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+        }
+        ImageFormat::Tiff => {
+            let encoder = image::codecs::tiff::TiffEncoder::new(std::io::Cursor::new(&mut bytes));
+            encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+        }
+        ImageFormat::Bmp => {
+            let mut encoder = image::codecs::bmp::BmpEncoder::new(&mut bytes);
+            encoder.encode(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
+        }
+    }
+    Ok(bytes)
 }

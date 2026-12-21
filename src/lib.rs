@@ -17,6 +17,7 @@ pub mod generators5;
 pub mod noise;
 pub mod quality;
 pub mod sdf;
+pub mod serve;
 pub mod similarity;
 
 pub use engine::{

@@ -64,6 +64,11 @@ enum Command {
         #[arg(long, default_value_t = 82_931)]
         seed: u64,
     },
+    /// Start the local web GUI gallery (offline, 127.0.0.1)
+    Serve {
+        #[arg(long, default_value_t = 7878)]
+        port: u16,
+    },
     /// Batch-render many designs/variations with resume support
     Batch(Box<BatchArgs>),
     /// Deterministically pick and render N designs
@@ -260,6 +265,7 @@ fn main() -> Result<()> {
             resolution,
             seed,
         } => benchmark(&design, &resolution, seed),
+        Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
         Command::Random {
             count,

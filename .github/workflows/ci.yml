@@ -87,6 +87,26 @@ jobs:
             --seed 111222 --resolution 640x360 --output output/random --overwrite
           ls -lh output/batch output/random
 
+      - name: Formats, GUI server, benchmarks
+        run: |
+          for fmt in webp tiff bmp; do
+            ./target/release/prismforge render obsidian-gold \
+              --resolution 640x360 --format $fmt \
+              --output output/formats --overwrite
+          done
+          file output/formats/*
+          ./target/release/prismforge serve --port 7878 &
+          SERVER_PID=$!
+          sleep 2
+          curl -sf http://127.0.0.1:7878/ | head -c 120; echo
+          curl -sf http://127.0.0.1:7878/api/designs | head -c 200; echo
+          curl -sf "http://127.0.0.1:7878/preview/obsidian-gold?w=320" -o /tmp/gui-preview.jpg
+          file /tmp/gui-preview.jpg
+          kill $SERVER_PID
+          for design in crystal-cluster terrain-peaks ribbon-wave phyllotaxis-spiral; do
+            ./target/release/prismforge benchmark --design $design --resolution 1280x720
+          done
+
       - name: Upload rendered previews
         uses: actions/upload-artifact@v4
         with:
