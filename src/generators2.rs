@@ -325,8 +325,12 @@ impl PreparedScene for DunesScene {
             let base = 0.34 + fi * 0.17;
             let amp = 0.055 + fi * 0.02;
             let crest = base
-                + (fbm(u * (1.6 + fi * 0.5), fi * 9.1, self.seed ^ (0xD00E + i as u64), 4)
-                    - 0.5)
+                + (fbm(
+                    u * (1.6 + fi * 0.5),
+                    fi * 9.1,
+                    self.seed ^ (0xD00E + i as u64),
+                    4,
+                ) - 0.5)
                     * 2.0
                     * amp
                 + (u - 0.5) * (0.10 - fi * 0.05);
@@ -339,8 +343,7 @@ impl PreparedScene for DunesScene {
             let t = clamp01(0.52 + fi * 0.07 + lit * 0.34);
             let mut sand = ctx.gradient(t);
             // Wind ripples following the slope.
-            let ripple =
-                ((u * aspect * 46.0 + v * 120.0 + fi * 17.0) * std::f32::consts::PI).sin();
+            let ripple = ((u * aspect * 46.0 + v * 120.0 + fi * 17.0) * std::f32::consts::PI).sin();
             sand = sand * (1.0 + ripple * 0.035 * lit * complexity);
             // Bright crest line.
             let crest_light = smoothstep(0.012, 0.0, (v - crest).abs());

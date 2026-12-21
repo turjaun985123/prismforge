@@ -25,7 +25,7 @@ inspected.
 - Tests: per-generator render, determinism across threads/tiles, seed
   variation, export round trip, aspect ratios, palette validity
 
-## Phase 2 — core visual quality (implemented, CI pending)
+## Phase 2 — core visual quality (CI green 2026-12-21)
 
 - 7 more generators (10 total): rose-gold-silk, violet-nebula,
   cyberpunk-horizon, desert-dunes, liquid-chrome, golden-guilloche,
