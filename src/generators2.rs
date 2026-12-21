@@ -507,8 +507,11 @@ impl PreparedScene for GuillocheScene {
         ];
         let mut line_glow = 0.0;
         for (i, (petals, rings, weight)) in families.iter().enumerate() {
-            let phase =
-                theta * petals + (r * rings - i as f32 * 2.1).sin() * 2.6 + r * rings * 0.55;
+            let seed_phase = hash01(i as i64, 41, self.seed) * std::f32::consts::TAU;
+            let phase = theta * petals
+                + seed_phase
+                + (r * rings - i as f32 * 2.1).sin() * 2.6
+                + r * rings * 0.55;
             let wave = phase.sin().abs();
             let line = smoothstep(0.16, 0.02, wave);
             let envelope = smoothstep(0.52, 0.30, r) * smoothstep(0.015, 0.07, r);
