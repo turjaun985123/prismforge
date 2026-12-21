@@ -6,7 +6,7 @@ use crate::generators::star_field;
 use crate::generators3::{Grid, grid_size, voronoi_cell};
 use crate::noise::{clamp01, curl, fbm, hash01, ridged, smoothstep, value_noise};
 use crate::sdf::{
-    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, sd_box, sd_capsule, sd_cylinder,
+    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, sd_box, sd_cylinder,
     sd_round_box, sd_sphere, sd_torus, smooth_union, union,
 };
 
@@ -17,7 +17,30 @@ macro_rules! simple_generator {
             seed: u64,
         }
         impl Generator for $gen {
-            fn info(&self) -> GeneratorInfo {
+            struct SeededScene<'a, S> {
+    inner: &'a S,
+    seed: u64,
+}
+
+impl<S: SdfSceneDef> SdfSceneDef for SeededScene<'_, S> {
+    fn map(&self, p: Vec3) -> Hit {
+        self.inner.map(p)
+    }
+    fn seed(&self) -> u64 {
+        self.seed
+    }
+    fn camera(&self) -> (Vec3, Vec3, f32) {
+        self.inner.camera()
+    }
+    fn background(&self, ctx: &RenderContext, dir: Vec3) -> LinearRgb {
+        self.inner.background(ctx, dir)
+    }
+    fn fog(&self) -> f32 {
+        self.inner.fog()
+    }
+}
+
+fn info(&self) -> GeneratorInfo {
                 $info
             }
             fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene> {
@@ -47,7 +70,15 @@ macro_rules! sdf_generator {
         }
         impl PreparedScene for $scene {
             fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb {
-                render(self, ctx, u, v)
+                render(
+                    &SeededScene {
+                        inner: self,
+                        seed: self.seed,
+                    },
+                    ctx,
+                    u,
+                    v,
+                )
             }
         }
     };
@@ -1340,7 +1371,7 @@ particle_generator!(
         for i in 0..160i64 {
             let mut x = hash01(i, 109, ctx.particle_seed);
             let mut y = hash01(i, 113, ctx.particle_seed) * 0.7;
-            let phase = hash01(i, 127, ctx.particle_seed) * 6.28;
+            let phase = hash01(i, 127, ctx.particle_seed) * std::f32::consts::TAU;
             for step in 0..34 {
                 density.splat(x, y, 1.7, 0.11);
                 x += (step as f32 * 0.35 + phase).sin() * 0.004;
