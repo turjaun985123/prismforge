@@ -30,14 +30,14 @@ macro_rules! simple_generator {
 }
 
 /// Bilinearly sampled scalar grid produced by a simulation.
-struct Grid {
+pub(crate) struct Grid {
     width: usize,
     height: usize,
     data: Vec<f32>,
 }
 
 impl Grid {
-    fn new(width: usize, height: usize) -> Self {
+    pub(crate) fn new(width: usize, height: usize) -> Self {
         Self {
             width,
             height,
@@ -45,7 +45,7 @@ impl Grid {
         }
     }
 
-    fn splat(&mut self, u: f32, v: f32, radius: f32, amount: f32) {
+    pub(crate) fn splat(&mut self, u: f32, v: f32, radius: f32, amount: f32) {
         let cx = u * self.width as f32;
         let cy = v * self.height as f32;
         let r = radius.max(0.6);
@@ -61,7 +61,7 @@ impl Grid {
         }
     }
 
-    fn sample(&self, u: f32, v: f32) -> f32 {
+    pub(crate) fn sample(&self, u: f32, v: f32) -> f32 {
         let x = (u.clamp(0.0, 1.0) * (self.width - 1) as f32).max(0.0);
         let y = (v.clamp(0.0, 1.0) * (self.height - 1) as f32).max(0.0);
         let x0 = x.floor() as usize;
@@ -80,7 +80,7 @@ impl Grid {
 
 /// Voronoi distances plus a stable hash of the nearest cell, so flat
 /// per-cell shading follows the cell shape instead of the grid square.
-fn voronoi_cell(x: f32, y: f32, seed: u64) -> (f32, f32, f32) {
+pub(crate) fn voronoi_cell(x: f32, y: f32, seed: u64) -> (f32, f32, f32) {
     let cx = x.floor() as i64;
     let cy = y.floor() as i64;
     let mut f1 = f32::MAX;
@@ -103,7 +103,7 @@ fn voronoi_cell(x: f32, y: f32, seed: u64) -> (f32, f32, f32) {
     (f1, f2, id)
 }
 
-fn grid_size(ctx: &RenderContext) -> (usize, usize) {
+pub(crate) fn grid_size(ctx: &RenderContext) -> (usize, usize) {
     let w = (ctx.settings.width / 2).clamp(320, 960) as usize;
     let h = ((w as f32 / ctx.aspect()) as usize).clamp(180, 960);
     (w, h)

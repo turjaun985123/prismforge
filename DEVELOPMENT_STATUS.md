@@ -68,8 +68,14 @@ inspected.
   desert arch, icebergs, volcano, tunnel rings, neon city, ring
   sculpture
 
+## Phase 6 — complete collection (implemented, CI pending)
+
+- 50 more generators (100 total) across luxury, cosmic, technology,
+  nature, abstract, geometric, optical, particles and architecture
+- New techniques: particle streaks/trails, phyllotaxis, multigrid
+  tiling, caustics iteration, neural graph, hologram globe
+
 ## Remaining phases
-- Phase 6: complete 100-generator collection
 - Phase 7: benchmarks, optional wgpu backend, optional egui GUI,
   TIFF/EXR/16-bit export
 

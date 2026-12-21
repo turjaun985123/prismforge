@@ -11,7 +11,7 @@ the same image, on any thread count and any tile size.
 
 ## Status
 
-Phases 1-5 are implemented (50 generators, incl. SDF 3D):
+Phases 1-6 are implemented (100 generators, incl. SDF 3D):
 
 - CPU tile renderer with Rayon parallelism and deterministic seed hierarchy
 - Linear-RGB framebuffer, multisampling, multi-scale bloom, tone mapping

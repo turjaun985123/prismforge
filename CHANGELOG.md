@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0 — Phase 6
+
+- Fifty new generators completing the 100-design collection
+
 ## 0.5.0 — Phase 5
 
 - SDF ray-marching 3D engine with soft shadows, AO, fresnel, fog

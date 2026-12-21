@@ -13,6 +13,7 @@ pub mod generators;
 pub mod generators2;
 pub mod generators3;
 pub mod generators4;
+pub mod generators5;
 pub mod noise;
 pub mod quality;
 pub mod sdf;
