@@ -57,9 +57,18 @@ inspected.
 - Fractals: Mandelbrot escape-time with orbit trap; kaleidoscope
   folded-noise mandala; hex lattice, circuit routing, voronoi glass
 
+## Phase 5 — 3D rendering (implemented, CI pending)
+
+- SDF ray-marching engine: primitives, CSG/smooth-union, domain
+  repetition, soft shadows, ambient occlusion, fresnel reflection,
+  emissive materials, fog, per-scene cameras
+- 20 more generators (50 total): studio podium, colonnade, towers,
+  corridor, chrome orbs, gold torus, crystals, perfume podium,
+  metaballs, gyroid, Menger sponge, wave/ribbon surfaces, terrain,
+  desert arch, icebergs, volcano, tunnel rings, neon city, ring
+  sculpture
+
 ## Remaining phases
-- Phase 5: SDF ray marching, camera, materials, product backdrops
-  (50 designs)
 - Phase 6: complete 100-generator collection
 - Phase 7: benchmarks, optional wgpu backend, optional egui GUI,
   TIFF/EXR/16-bit export

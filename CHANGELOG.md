@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 — Phase 5
+
+- SDF ray-marching 3D engine with soft shadows, AO, fresnel, fog
+- Twenty 3D generators (50 total): architecture, product backdrops,
+  sculpture, terrain and futuristic scenes
+
 ## 0.4.0 — Phase 4
 
 - Twenty new generators (30 total): particle galaxy/cluster/flow/smoke,
