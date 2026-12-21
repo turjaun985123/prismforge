@@ -96,7 +96,12 @@ fn handle(mut stream: std::net::TcpStream) {
         None => (path.clone(), String::new()),
     };
     if route == "/" {
-        respond(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes());
+        respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            PAGE.as_bytes(),
+        );
     } else if route == "/api/designs" {
         respond(
             &mut stream,

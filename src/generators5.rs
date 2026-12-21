@@ -1619,10 +1619,7 @@ particle_generator!(
         let r = ((u - 0.5) * aspect).hypot(v - 0.5);
         let d = density.sample(u, v);
         let mut color = ctx.gradient(0.08);
-        color = color.lerp(
-            ctx.gradient(clamp01(0.30 + r * 1.15)),
-            clamp01(d * 1.8),
-        );
+        color = color.lerp(ctx.gradient(clamp01(0.30 + r * 1.15)), clamp01(d * 1.8));
         color
     }
 );
