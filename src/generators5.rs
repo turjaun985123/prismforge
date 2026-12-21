@@ -6,8 +6,8 @@ use crate::generators::star_field;
 use crate::generators3::{Grid, grid_size, voronoi_cell};
 use crate::noise::{clamp01, curl, fbm, hash01, ridged, smoothstep, value_noise};
 use crate::sdf::{
-    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, sd_box, sd_capsule,
-    sd_cylinder, sd_round_box, sd_sphere, sd_torus, smooth_union, union,
+    Hit, Material, SdfSceneDef, Vec3, render, rotate_x, rotate_y, sd_box, sd_capsule, sd_cylinder,
+    sd_round_box, sd_sphere, sd_torus, smooth_union, union,
 };
 
 macro_rules! simple_generator {
