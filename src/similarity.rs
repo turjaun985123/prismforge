@@ -22,7 +22,7 @@ fn luminance_grid(fb: &Framebuffer, gw: usize, gh: usize) -> Vec<f32> {
             let y0 = gy * h / gh;
             let y1 = ((gy + 1) * h / gh).max(y0 + 1).min(h);
             let mut sum = 0.0;
-            let mut n = 0.0;
+            let mut n = 0.0f32;
             for y in y0..y1 {
                 for x in x0..x1 {
                     sum += fb.pixels[y * w + x].luminance();
