@@ -78,7 +78,9 @@ pub fn validate(fb: &Framebuffer) -> QualityReport {
     let mut warnings = Vec::new();
     let mut score = 100.0f32;
     if finite_pct < 100.0 {
-        warnings.push(format!("non-finite pixels present ({finite_pct:.2}% finite)"));
+        warnings.push(format!(
+            "non-finite pixels present ({finite_pct:.2}% finite)"
+        ));
         score -= 40.0;
     }
     if highlight_pct > 4.0 {

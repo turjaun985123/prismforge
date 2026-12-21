@@ -366,8 +366,8 @@ fn resolve_settings(args: &RenderArgs) -> Result<ResolvedRender> {
     settings.quiet = args.quiet;
     settings.validate()?;
 
-    let design = design
-        .ok_or_else(|| anyhow::anyhow!("--design is required (see `prismforge list`)"))?;
+    let design =
+        design.ok_or_else(|| anyhow::anyhow!("--design is required (see `prismforge list`)"))?;
     let output = output.unwrap_or_else(|| PathBuf::from("output"));
     Ok((design, settings, output, format, jpeg_quality, overwrite))
 }

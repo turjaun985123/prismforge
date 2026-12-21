@@ -75,22 +75,12 @@ pub fn save_image(
         match format {
             ImageFormat::Png => {
                 let encoder = image::codecs::png::PngEncoder::new(&mut writer);
-                encoder.write_image(
-                    img.as_raw(),
-                    fb.width,
-                    fb.height,
-                    ExtendedColorType::Rgb8,
-                )?;
+                encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
             }
             ImageFormat::Jpeg => {
                 let encoder =
                     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, jpeg_quality);
-                encoder.write_image(
-                    img.as_raw(),
-                    fb.width,
-                    fb.height,
-                    ExtendedColorType::Rgb8,
-                )?;
+                encoder.write_image(img.as_raw(), fb.width, fb.height, ExtendedColorType::Rgb8)?;
             }
         }
         writer.flush()?;

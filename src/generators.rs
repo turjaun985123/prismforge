@@ -58,10 +58,28 @@ impl Generator for ObsidianGold {
             default_palette: "obsidian-gold",
             title: "Luxury Black Marble with Flowing Golden Mineral Veins",
             keywords: &[
-                "black marble", "gold", "luxury", "texture", "background", "marble",
-                "golden", "stone", "elegant", "veins", "dark", "abstract", "metallic",
-                "premium", "polished", "mineral", "decorative", "sophisticated",
-                "branding", "packaging", "design", "obsidian",
+                "black marble",
+                "gold",
+                "luxury",
+                "texture",
+                "background",
+                "marble",
+                "golden",
+                "stone",
+                "elegant",
+                "veins",
+                "dark",
+                "abstract",
+                "metallic",
+                "premium",
+                "polished",
+                "mineral",
+                "decorative",
+                "sophisticated",
+                "branding",
+                "packaging",
+                "design",
+                "obsidian",
             ],
         }
     }
@@ -110,8 +128,7 @@ impl PreparedScene for ObsidianScene {
         let (hxv, hyv, hzv) = (lx * 0.5, ly * 0.5, lz * 0.5 + 0.5);
         let hlen = (hxv * hxv + hyv * hyv + hzv * hzv).sqrt();
         let ndoth = ((nx * hxv + ny * hyv + nz * hzv) * inv_len / hlen).max(0.0);
-        let spec = ndoth.powf(90.0) * (0.10 + 0.85 * gold_amount)
-            + ndoth.powf(14.0) * 0.05;
+        let spec = ndoth.powf(90.0) * (0.10 + 0.85 * gold_amount) + ndoth.powf(14.0) * 0.05;
         color = color + ctx.gradient(0.92) * spec;
 
         // Mineral sparkle inside the veins.
@@ -150,10 +167,26 @@ impl Generator for EmeraldAurora {
             default_palette: "aurora-borealis",
             title: "Emerald Aurora Borealis Curtains over Mountain Lake at Night",
             keywords: &[
-                "aurora", "borealis", "northern lights", "emerald", "night sky",
-                "mountains", "lake", "reflection", "stars", "cosmic", "background",
-                "nature", "green", "curtain", "arctic", "serene", "wallpaper",
-                "landscape", "glow", "atmosphere",
+                "aurora",
+                "borealis",
+                "northern lights",
+                "emerald",
+                "night sky",
+                "mountains",
+                "lake",
+                "reflection",
+                "stars",
+                "cosmic",
+                "background",
+                "nature",
+                "green",
+                "curtain",
+                "arctic",
+                "serene",
+                "wallpaper",
+                "landscape",
+                "glow",
+                "atmosphere",
             ],
         }
     }
@@ -207,11 +240,13 @@ impl PreparedScene for AuroraScene {
         color = color + aurora * (1.25 * (0.35 + 0.65 * complexity));
 
         // Mountain silhouette.
-        let ridge = 0.74 + (fbm(u * 3.4, 2.7, self.seed ^ 0x41D6, 5) - 0.5) * 0.16
+        let ridge = 0.74
+            + (fbm(u * 3.4, 2.7, self.seed ^ 0x41D6, 5) - 0.5) * 0.16
             + (fbm(u * 11.0, 8.1, self.seed ^ 0x41D7, 4) - 0.5) * 0.045;
         let mountain = smoothstep(ridge - 0.004, ridge + 0.004, v);
         let snow = smoothstep(0.035, 0.0, v - ridge) * smoothstep(0.62, 0.80, ridge);
-        let rock = LinearRgb::from_hex("#0B1D26").unwrap_or(LinearRgb::BLACK)
+        let rock = LinearRgb::from_hex("#0B1D26")
+            .unwrap_or(LinearRgb::BLACK)
             .lerp(
                 LinearRgb::from_hex("#33566B").unwrap_or(LinearRgb::BLACK),
                 snow * 0.8,
@@ -252,9 +287,25 @@ impl Generator for SunsetMountains {
             default_palette: "sunset-coral",
             title: "Layered Mountain Ridges at Sunset with Warm Coral Sky",
             keywords: &[
-                "sunset", "mountains", "layers", "landscape", "coral", "sky", "sun",
-                "ridges", "atmospheric", "nature", "background", "serene", "dusk",
-                "silhouette", "pine", "horizon", "wallpaper", "minimal", "warm",
+                "sunset",
+                "mountains",
+                "layers",
+                "landscape",
+                "coral",
+                "sky",
+                "sun",
+                "ridges",
+                "atmospheric",
+                "nature",
+                "background",
+                "serene",
+                "dusk",
+                "silhouette",
+                "pine",
+                "horizon",
+                "wallpaper",
+                "minimal",
+                "warm",
                 "gradient",
             ],
         }
@@ -302,9 +353,7 @@ impl PreparedScene for SunsetScene {
             let amp = 0.085 - fi * 0.008;
             let freq = 1.7 + fi * 0.85;
             let ridge = base
-                + (fbm(u * freq, fi * 13.7, self.seed ^ (0x41D6 + i as u64), 5) - 0.5)
-                    * 2.0
-                    * amp
+                + (fbm(u * freq, fi * 13.7, self.seed ^ (0x41D6 + i as u64), 5) - 0.5) * 2.0 * amp
                 + (fbm(u * freq * 4.0, fi * 7.9, self.seed ^ (0x51E7 + i as u64), 4) - 0.5)
                     * amp
                     * 0.5;
@@ -314,16 +363,12 @@ impl PreparedScene for SunsetScene {
             }
             let depth_t = fi / 4.0;
             // Far layers borrow the sky color; near layers go deep teal-violet.
-            let layer = ctx
-                .gradient(0.42 - depth_t * 0.18)
-                .lerp(
-                    LinearRgb::from_hex("#140E2A").unwrap_or(LinearRgb::BLACK),
-                    depth_t * depth_t * 0.85,
-                );
+            let layer = ctx.gradient(0.42 - depth_t * 0.18).lerp(
+                LinearRgb::from_hex("#140E2A").unwrap_or(LinearRgb::BLACK),
+                depth_t * depth_t * 0.85,
+            );
             // Warm rim light along the ridge crest.
-            let crest = smoothstep(0.016, 0.0, (v - ridge).abs())
-                * (1.0 - depth_t * 0.6)
-                * 0.5;
+            let crest = smoothstep(0.016, 0.0, (v - ridge).abs()) * (1.0 - depth_t * 0.6) * 0.5;
             let shaded = layer + ctx.gradient(0.9) * crest * cover;
             color = color.lerp(shaded, cover);
         }

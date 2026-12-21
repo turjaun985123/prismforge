@@ -332,8 +332,7 @@ fn render_scene(scene: &dyn PreparedScene, ctx: &RenderContext) -> Framebuffer {
         ProgressBar::hidden()
     } else {
         let bar = ProgressBar::new(h as u64);
-        if let Ok(style) =
-            ProgressStyle::with_template("{msg} [{bar:40}] {pos}/{len} rows ({eta})")
+        if let Ok(style) = ProgressStyle::with_template("{msg} [{bar:40}] {pos}/{len} rows ({eta})")
         {
             bar.set_style(style);
         }
@@ -356,16 +355,10 @@ fn render_scene(scene: &dyn PreparedScene, ctx: &RenderContext) -> Framebuffer {
                             let sx = (s % grid) as f32;
                             let sy = (s / grid) as f32;
                             // Deterministic jitter inside each sub-cell.
-                            let jx = hash01(
-                                x as i64 * 131 + i64::from(s),
-                                y as i64,
-                                ctx.geometry_seed,
-                            );
-                            let jy = hash01(
-                                x as i64,
-                                y as i64 * 137 + i64::from(s),
-                                ctx.material_seed,
-                            );
+                            let jx =
+                                hash01(x as i64 * 131 + i64::from(s), y as i64, ctx.geometry_seed);
+                            let jy =
+                                hash01(x as i64, y as i64 * 137 + i64::from(s), ctx.material_seed);
                             let u = (x as f32 + (sx + 0.15 + 0.7 * jx) / grid as f32) / w as f32;
                             let v = (y as f32 + (sy + 0.15 + 0.7 * jy) / grid as f32) / h as f32;
                             acc = acc + scene.shade(ctx, u, v).sanitized();
@@ -531,9 +524,8 @@ pub fn parse_resolution(spec: &str) -> Result<(u32, u32)> {
     let lower = spec.to_ascii_lowercase();
     let parts: Vec<&str> = lower.split('x').collect();
     if parts.len() == 2 {
-        let invalid = || {
-            anyhow::anyhow!("invalid resolution '{spec}' (expected e.g. 4800x2700 or 'stock')")
-        };
+        let invalid =
+            || anyhow::anyhow!("invalid resolution '{spec}' (expected e.g. 4800x2700 or 'stock')");
         let w: u32 = parts[0].trim().parse().map_err(|_| invalid())?;
         let h: u32 = parts[1].trim().parse().map_err(|_| invalid())?;
         if w == 0 || h == 0 {

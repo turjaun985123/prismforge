@@ -130,7 +130,10 @@ pub fn domain_warp(x: f32, y: f32, seed: u64, strength: f32) -> (f32, f32) {
         seed ^ 0x16_56_67_91,
         4,
     );
-    (x + strength * (rx - 0.5) * 2.0, y + strength * (ry - 0.5) * 2.0)
+    (
+        x + strength * (rx - 0.5) * 2.0,
+        y + strength * (ry - 0.5) * 2.0,
+    )
 }
 
 /// Curl of an fbm potential field: divergence-free flow direction.

@@ -198,8 +198,10 @@ pub fn find_palette(id: &str) -> Option<&'static Palette> {
 /// Resolve a palette id or a custom "#111111,#222222,..." list.
 pub fn resolve_palette(spec: &str) -> Result<(String, Vec<LinearRgb>)> {
     if spec.contains('#') || spec.contains(',') {
-        let colors: Result<Vec<LinearRgb>> =
-            spec.split(',').map(|h| LinearRgb::from_hex(h.trim())).collect();
+        let colors: Result<Vec<LinearRgb>> = spec
+            .split(',')
+            .map(|h| LinearRgb::from_hex(h.trim()))
+            .collect();
         let colors = colors?;
         if colors.len() < 2 {
             bail!("custom palette needs at least two colors");
