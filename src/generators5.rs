@@ -17,7 +17,7 @@ macro_rules! simple_generator {
             seed: u64,
         }
         impl Generator for $gen {
-fn info(&self) -> GeneratorInfo {
+            fn info(&self) -> GeneratorInfo {
                 $info
             }
             fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene> {
