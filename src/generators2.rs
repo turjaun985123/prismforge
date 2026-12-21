@@ -576,7 +576,7 @@ impl PreparedScene for JuliaScene {
         let angle = hash01(5, 9, self.seed) * std::f32::consts::TAU;
         let radius = 0.72 + 0.10 * hash01(6, 9, self.seed);
         let (cx, cy) = (radius * angle.cos() * 0.92, radius * angle.sin() * 0.42);
-        let zoom = 1.55;
+        let zoom = 1.32;
         let mut zx = (u - 0.5) * aspect * 2.0 * zoom;
         let mut zy = (v - 0.5) * 2.0 * zoom;
         let max_iter = 190;
@@ -596,13 +596,13 @@ impl PreparedScene for JuliaScene {
         if iter >= max_iter {
             // Interior: deep sapphire with a faint trap glow at the rim.
             let rim = smoothstep(0.30, 0.02, trap);
-            return ctx.gradient(0.06) + ctx.gradient(0.55) * rim * 0.35;
+            return ctx.gradient(0.16) + ctx.gradient(0.60) * rim * 0.55;
         }
         // Smooth escape count.
         let mag = (zx * zx + zy * zy).sqrt().max(1.000_1);
         let smooth = iter as f32 + 1.0 - mag.ln().log2().max(0.0);
-        let t = clamp01((smooth / 42.0).powf(0.62));
-        let mut color = ctx.gradient(0.04 + t * 0.78);
+        let t = clamp01((smooth / 30.0).powf(0.58));
+        let mut color = ctx.gradient(0.10 + t * 0.86) * 1.30;
         // Orbit-trap golden filaments.
         let filament = smoothstep(0.16, 0.015, trap) * complexity;
         color = color.lerp(ctx.gradient(0.93) * 1.3, filament * 0.8);
