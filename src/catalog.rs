@@ -871,7 +871,7 @@ fn shade(u: float, v: float) -> color {
         t += h.d * 0.92;
         if t > 40.0 { break; }
     }
-    return rgb(found, mat_t, t * 0.05);
+    return rgb(t * 0.1, mat_t, found);
 }
 scene "t" { resolution 320 x 180; layer m { color = shade(uv.x, uv.y); } }
 "#;
