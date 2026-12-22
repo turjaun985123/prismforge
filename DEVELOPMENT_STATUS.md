@@ -11,6 +11,35 @@ the V3 goal is >=2x median CPU VM throughput on representative
 2D scripts versus this baseline, same machine class, plus no
 per-pixel heap allocation in the VM hot path (PR2).
 
+### V2 VM baseline (PR1 CI, commit d1b3685, run 51017772029)
+`prismforge bench --resolution 256x144 --iterations 5 --warmup 1`
+-O2, AMD EPYC 9V74 80-Core Processor, linux x86_64, rustc 1.100.1 (20ddd0171 2026-11-25),
+threads=4, no optional features. Medians of 5.
+
+| entry | instrs | max regs | render median ms | p95 ms | px/s | pixel hash (16) |
+|---|---:|---:|---:|---:|---:|---|
+| tiny | 13 | 12 | 0.936 | 0.943 | 39386593 | `67e84bb4d8716a07` |
+| stress | 472 | 464 | 91.643 | 106.808 | 402255 | `565e29272c92f452` |
+| first | 16 | 15 | 1.440 | 1.564 | 25604854 | `50cd6ccbee6c81b5` |
+| energy | 23 | 22 | 2.041 | 2.068 | 18062133 | `918ee095677bbfc7` |
+| warp | 24 | 22 | 6.986 | 7.094 | 5276627 | `0572fee8005577f3` |
+| aurora | 71 | 49 | 12.007 | 12.241 | 3070245 | `bc081a924c9b949f` |
+| nebula | 37 | 19 | 13.197 | 13.207 | 2793333 | `4264ae0a45e6818f` |
+| marble | 21 | 20 | 3.155 | 3.164 | 11684233 | `2da4e7ca11ba8236` |
+| glass-sphere | 36 | 20 | 14.403 | 16.011 | 2559397 | `2627f9f2ad3de2da` |
+| textured-marble | 88 | 51 | 28.057 | 28.639 | 1313889 | `b1e206211468bafd` |
+
+JIT stages (ci-jit run 51017771902, 160x90, median of 3): compile
+0.219-6.555 ms by entry; JIT render faster than VM on every 2D
+entry (e.g. stress 34.561 vs 37.220 ms, aurora 4.540 vs 4.913 ms);
+3D entries unavailable (JIT rejects 3D scenes). GPU stages
+(ci-gpu run 51017771888, llvmpipe, 160x90): first call 29.9-57.3
+ms, repeat call ~29.6-31.4 ms for the 4 supported entries (tiny,
+first, energy, marble) because the runtime recreates instance/
+adapter/device/pipeline per call; other entries unavailable with
+named WGSL limits. These are CI-machine numbers, not a speed
+claim for any other machine.
+
 ## V1 (complete, CI-verified)
 100 procedural generators, 50 palettes, batch/resume/similarity,
 contact sheets, metadata, SDF ray marching, formats

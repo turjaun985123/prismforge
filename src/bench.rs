@@ -261,6 +261,7 @@ fn enabled_features() -> Vec<String> {
     features
 }
 
+#[cfg(any(feature = "jit", feature = "gpu"))]
 fn max_abs_diff(a: &crate::engine::Framebuffer, b: &crate::engine::Framebuffer) -> Option<f32> {
     if a.width != b.width || a.height != b.height || a.pixels.len() != b.pixels.len() {
         return None;
