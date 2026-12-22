@@ -122,6 +122,8 @@ scene "Warped Marble" {
 
 Expected: Domain-warped gold marble. Drag the strength slider in the playground.
 
+Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (`sin(uv)` and `clamp(x: 0.5, min: 0.0)` are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — `clamp(max: 1.0, x: v, min: 0.0)`, `gradient(t: 0.5, palette: ramp)` — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI `--param`, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take `#RRGGBB`, vec2/vec3 take `x,y` / `x,y,z`, bool takes `true`/`false`. `--param` with a `.pfc` file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.
+
 ### 6. Layers, blending, effects
 
 Layers composite bottom-to-top with blend modes (normal, additive, screen, multiply, overlay, soft_light, difference, lighten, darken) and opacity. `effects` post-process the finished image in source order.

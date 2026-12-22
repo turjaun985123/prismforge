@@ -498,60 +498,16 @@ fn location_json(uri: &str, line: u32, start_col: u32, end_col: u32) -> Value {
 // Builtin signatures
 // ---------------------------------------------------------------------------
 
-/// Curated parameter names for builtins; anything unlisted falls back
-/// to `arg1`, `arg2`, ... Optional parameters (past `min_args`) are
-/// shown in brackets.
-fn builtin_param_labels(name: &str, min_args: usize, max_args: usize) -> Vec<String> {
-    let named: &[&str] = match name {
-        "mix" | "lerp" => &["a", "b", "t"],
-        "clamp" => &["x", "min", "max"],
-        "smoothstep" => &["edge0", "edge1", "x"],
-        "vec2" => &["x", "y"],
-        "vec3" => &["x", "y", "z"],
-        "pow" => &["x", "y"],
-        "min" | "max" | "dot" | "distance" | "sdf_union" | "sdf_intersection"
-        | "sdf_difference" => &["a", "b"],
-        "atan2" => &["y", "x"],
-        "step" => &["edge", "x"],
-        "remap" => &["x", "in_min", "in_max", "out_min", "out_max"],
-        "rgb" | "hsv" => &["r", "g", "b"],
-        "rotate" => &["p", "angle"],
-        "random" => &["seed", "salt"],
-        "fbm" | "ridged" => &["p", "octaves"],
-        "noise" | "worley" | "curl" | "sample_field" => &["p"],
-        "length" | "normalize" => &["v"],
-        "luminance" => &["color"],
-        "glow" => &["d", "intensity"],
-        "sd_circle" => &["p", "radius"],
-        "sd_box" => &["p", "size"],
-        "sd_ring" => &["p", "radius", "width"],
-        "sd_segment" => &["p", "a", "b", "width"],
-        "sdf_smooth_union" => &["a", "b", "k"],
-        "gradient" | "palette" => &["palette", "t"],
-        "domain_warp" => &["p", "strength"],
-        _ => &[],
-    };
-    (0..max_args)
-        .map(|index| {
-            let label = if named.len() == max_args {
-                named[index].to_string()
-            } else {
-                format!("arg{}", index + 1)
-            };
-            if index >= min_args {
-                format!("[{label}]")
-            } else {
-                label
-            }
-        })
-        .collect()
+/// Parameter labels come from the centralized builtin signature
+/// table in `script` (V3 PR5) so LSP completion/hover/signature
+/// help can never drift from the typechecker. Optional
+/// parameters are shown in brackets, e.g. `fbm(p, [octaves])`.
+fn builtin_param_labels(name: &str) -> Vec<String> {
+    crate::script::builtin_param_labels(name)
 }
 
-fn builtin_signature(name: &str, min_args: usize, max_args: usize) -> String {
-    format!(
-        "{name}({})",
-        builtin_param_labels(name, min_args, max_args).join(", ")
-    )
+fn builtin_signature(name: &str) -> String {
+    format!("{name}({})", builtin_param_labels(name).join(", "))
 }
 
 fn builtin_lookup(name: &str) -> Option<(&'static str, usize, usize)> {
@@ -590,8 +546,8 @@ fn completion_items(source: &str) -> Value {
     for (name, detail) in BUILTIN_VARIABLES {
         push(&mut items, name, 6, detail);
     }
-    for (name, min_args, max_args) in crate::script::builtin_signatures() {
-        let signature = builtin_signature(name, min_args, max_args);
+    for (name, _, _) in crate::script::builtin_signatures() {
+        let signature = builtin_signature(name);
         push(&mut items, name, 3, &signature);
     }
     for keyword in KEYWORDS {
@@ -803,10 +759,10 @@ fn signature_help(source: &str, line: u32, character: u32) -> Value {
     {
         let label = decl.signature.unwrap_or(decl.detail);
         (label, decl.params)
-    } else if let Some((builtin, min_args, max_args)) = builtin_lookup(&name) {
+    } else if let Some((builtin, _, _)) = builtin_lookup(&name) {
         (
-            builtin_signature(builtin, min_args, max_args),
-            builtin_param_labels(builtin, min_args, max_args),
+            builtin_signature(builtin),
+            builtin_param_labels(builtin),
         )
     } else {
         return Value::Null;
@@ -851,7 +807,7 @@ fn hover(source: &str, line: u32, character: u32) -> Value {
             };
             return markdown(format!(
                 "```prismscript\n{}\n```\n\nBuiltin function ({arity}).",
-                builtin_signature(name, min_args, max_args)
+                builtin_signature(name)
             ));
         }
         if let Some((_, detail)) = BUILTIN_VARIABLES.iter().find(|(name, _)| *name == word) {

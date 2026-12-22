@@ -240,6 +240,7 @@ scene &quot;Warped Marble&quot; {
     export &quot;warp.png&quot;;
 }</pre></div>
 <p class="expected"><b>Expected:</b> Domain-warped gold marble. Drag the strength slider in the playground.</p>
+<p>Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (<code>sin(uv)</code> and <code>clamp(x: 0.5, min: 0.0)</code> are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — <code>clamp(max: 1.0, x: v, min: 0.0)</code>, <code>gradient(t: 0.5, palette: ramp)</code> — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI <code>--param</code>, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take <code>#RRGGBB</code>, vec2/vec3 take <code>x,y</code> / <code>x,y,z</code>, bool takes <code>true</code>/<code>false</code>. <code>--param</code> with a <code>.pfc</code> file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.</p>
 <p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
 </article>
 <article class="lesson" id="layers-effects">

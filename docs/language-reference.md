@@ -52,11 +52,23 @@ Member access: `.x/.y/.z`, `.r/.g/.b`. No implicit vec->scalar.
 `for i in a..b`, `return`, `color =`, `alpha =`. Recursion rejected.
 
 ## Standard library (all typed, CPU + most on GPU)
+Every builtin has a centralized signature (parameter names/types,
+optionality, return type) used by the typechecker and the LSP:
+wrong argument types/counts are E0402/E0601 compile errors naming
+the expected signature. Named arguments are validated and
+reordered for builtins, `gradient`/`palette` and user functions
+(`clamp(max: 1.0, x: v, min: 0.0)`, `fbm(p, octaves: 6)`);
+unknown/duplicate names and missing required arguments are E0601.
+An omitted optional parameter before a provided one is filled
+with 0.0. `mix`/`lerp` endpoints must be compatible (float
+promotes); `dot`/`distance` operands must be the same vector
+type. Parameter names: `random(p, [salt])`, `hsv(h, s, v)`,
+`sample_field(p)`.
 Math: sin cos tan atan2 abs exp log sqrt pow min max clamp saturate
 floor ceil round fract sign step smoothstep mix lerp remap
 Vector: length distance dot normalize rotate vec2 vec3
 Color: rgb hsv luminance gradient(palette, t)
-Noise: noise fbm ridged worley curl domain_warp random(cell, seed)
+Noise: noise fbm ridged worley curl domain_warp random(p, [salt])
 SDF: sd_circle sd_box sd_ring sd_segment sdf_union
 sdf_intersection sdf_difference sdf_smooth_union glow
 Field: sample_field(uv) for simulation declarations
@@ -107,7 +119,9 @@ exposure, contrast, saturation, vignette, bloom, grain — applied in
 source order after compositing.
 
 ## Commands
-check, compile (-O0..-O3), run (--param, --backend cpu|gpu|jit|auto),
+check, compile (-O0..-O3), run (--param, --backend cpu|gpu|jit|auto;
+--param overrides are enforced against declared type/range/finite
+and rejected for .pfc inputs, duplicate --param is an error),
 render (.pf/.pfc), ir [--optimized] [-O0..-O3], optimize-report
 [-O0..-O3] (per-pass stats: O1 copy-prop/fold/simplify/branch-simplify,
 O2 + SCCP/unreachable/CSE/CFG-DCE incl. texture programs, O3 + small

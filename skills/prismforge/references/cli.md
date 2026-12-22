@@ -38,7 +38,7 @@ Config precedence: defaults < profile < TOML config < CLI.
 |---|---|
 | `check file.pf` | lex/parse/typecheck, diagnostics with codes |
 | `compile file.pf -o file.pfc` | bytecode; `-O0..-O3` optimizer |
-| `run file.pf` | compile + render; `--param k=v`, `--backend cpu\|gpu\|jit\|auto`, `-o out.png`, `--overwrite` |
+| `run file.pf` | compile + render; `--param k=v` (enforced vs declared type/range; error on `.pfc`), `--backend cpu\|gpu\|jit\|auto`, `-o out.png`, `--overwrite` |
 | `render file.pf\|file.pfc` | positional file form |
 | `ir file.pf [--optimized] [-O0..-O3]` | typed register IR |
 | `optimize-report file.pf [-O0..-O3]` | per-pass optimizer stats (O1 fold/simplify/copy-prop, O2 +SCCP/CSE/CFG-DCE, O3 +unroll/register compaction) |

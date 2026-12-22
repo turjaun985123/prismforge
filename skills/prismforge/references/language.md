@@ -56,7 +56,11 @@ scene "Name" {
 `for i in a..b`; `return` (functions); `color = …;` `alpha = …;`
 in layers. Comparisons `< <= > >= == !=`, logic `&& || !`.
 Functions are typed, inlined, recursion (direct/indirect) rejected.
-Named arguments: `fbm(p, octaves: 6)`. Every layer must assign
+Named arguments: `fbm(p, octaves: 6)` — validated and reordered
+for builtins, gradient/palette and user functions; unknown,
+duplicate or missing-required arguments are E0601. Builtin calls
+are type-checked against centralized signatures (E0402 on wrong
+types, e.g. `sin(uv)`). Every layer must assign
 `color` a color value.
 
 ## Standard library
@@ -68,7 +72,7 @@ Named arguments: `fbm(p, octaves: 6)`. Every layer must assign
 - Vector: length distance dot normalize rotate
 - Color: rgb hsv luminance gradient(palette, t)
 - Noise: noise fbm(p, octaves) ridged worley curl domain_warp
-  random(cell, seed) — deterministic, thread-independent.
+  random(p, [salt]) — deterministic, thread-independent.
 - SDF: sd_circle sd_box sd_ring sd_segment sdf_union
   sdf_intersection sdf_difference sdf_smooth_union(a,b,k) glow(d,w)
 - Simulation: sample_field(uv)
@@ -124,7 +128,10 @@ scene "Studio" {
 ## Parameters, imports, projects
 
 - `param` + range; override `--param scale=6.0`; reflect with
-  `prismforge params`; vary with `sweep`.
+  `prismforge params`; vary with `sweep`. Overrides are enforced
+  (declared type, range, finite; color `#RRGGBB`, vec2 `x,y`,
+  vec3 `x,y,z`, bool `true|false`); unknown/out-of-range values
+  and `--param` on `.pfc` are errors.
 - `import "path.pf";` brings functions/consts/params; cycles rejected.
 - `Prism.toml` project: `init/build/clean/package`.
 

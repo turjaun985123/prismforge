@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — V3 sprint PR5: typed frontend contracts
+
+- Centralized builtin signatures (parameter names/types/optionality/
+  return type for all 53 builtins) now drive the typechecker and
+  the LSP (completion/hover/signature help read the same table).
+  Wrong argument types are compile errors (`sin(uv)`,
+  `dot(uv, vec3(1.0))`, incompatible `mix` endpoints); every
+  builtin has valid+invalid type-check tests with coverage
+  asserted against the table. `random` parameters are named
+  `(p, [salt])` and `hsv` is `(h, s, v)` (previously the LSP
+  showed `seed` and `r, g, b`).
+- Named arguments are validated and reordered for builtins,
+  `gradient`/`palette` and user functions; unknown names,
+  duplicates, missing required arguments and too many positional
+  arguments are E0601 diagnostics naming the expected signature.
+  An omitted optional parameter before a provided one is 0.0.
+- Parameter overrides are enforced in `compile_with` (CLI
+  `--param`, Studio, playground, serve, wasm): unknown names,
+  wrong types, non-finite and out-of-range values fail clearly;
+  color `#RRGGBB`, vec2 `x,y`, vec3 `x,y,z`, bool `true|false`,
+  int must be integral. Duplicate params/functions, unknown
+  declared types, inverted ranges and default/type mismatches
+  are errors. Duplicate `--param` and `--param` on `.pfc` are
+  CLI errors instead of being silently ignored.
+- `SourceMap` precomputes line starts (binary-search diagnostics,
+  no rescan per error); lexer and parser recover and report up
+  to 10 diagnostics at once. Function lookup is indexed by name;
+  function inlining and loop variables use scoped environments
+  instead of cloning the variable map (inner bindings shadow
+  without clobbering outer ones). `.pfc` v3 unchanged.
+
 ## Unreleased — V3 sprint PR4: CFG optimizer + distinct O-levels
 
 - CFG/basic-block optimizer over register IR with a pass verifier

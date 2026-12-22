@@ -19,30 +19,80 @@ pub struct Span {
     pub end: usize,
 }
 
-fn line_col(source: &str, offset: usize) -> (usize, usize) {
-    let mut line = 1;
-    let mut col = 1;
-    for (i, ch) in source.char_indices() {
-        if i >= offset {
-            break;
-        }
-        if ch == '\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-    (line, col)
+/// Precomputed line-start index for a source text (V3 PR5):
+/// diagnostics resolve line/column by binary search instead of
+/// rescanning the source for every error. One map is built per
+/// compile and shared by lexer, parser and typechecker.
+#[derive(Clone, Debug)]
+pub struct SourceMap {
+    line_starts: Vec<usize>,
 }
 
-pub fn diagnostic(source: &str, span: Span, code: &str, message: &str) -> anyhow::Error {
-    let (line, col) = line_col(source, span.start);
-    let text = source.lines().nth(line - 1).unwrap_or("");
+impl SourceMap {
+    pub fn new(source: &str) -> Self {
+        let mut line_starts = vec![0usize];
+        for (index, byte) in source.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(index + 1);
+            }
+        }
+        Self { line_starts }
+    }
+
+    /// 1-based (line, column in chars) for a byte offset.
+    pub fn line_col(&self, source: &str, offset: usize) -> (usize, usize) {
+        let offset = offset.min(source.len());
+        let line_index = self
+            .line_starts
+            .partition_point(|start| *start <= offset)
+            .saturating_sub(1);
+        let line_start = self.line_starts[line_index];
+        let col = source[line_start..offset].chars().count() + 1;
+        (line_index + 1, col)
+    }
+
+    pub fn line_text<'a>(&self, source: &'a str, line: usize) -> &'a str {
+        let Some(start) = self.line_starts.get(line.saturating_sub(1)) else {
+            return "";
+        };
+        let end = self
+            .line_starts
+            .get(line)
+            .copied()
+            .unwrap_or(source.len());
+        source[*start..end].trim_end_matches(['\n', '\r'])
+    }
+}
+
+pub fn diagnostic_with_map(
+    map: &SourceMap,
+    source: &str,
+    span: Span,
+    code: &str,
+    message: &str,
+) -> anyhow::Error {
+    let (line, col) = map.line_col(source, span.start);
+    let text = map.line_text(source, line);
     anyhow::anyhow!(
         "error[{code}]: {message}\n  --> {line}:{col}\n   |\n{line:>3} | {text}\n   | {}^",
         " ".repeat(col - 1)
     )
+}
+
+pub fn diagnostic(source: &str, span: Span, code: &str, message: &str) -> anyhow::Error {
+    diagnostic_with_map(&SourceMap::new(source), source, span, code, message)
+}
+
+/// Join collected diagnostics (lexer/parser recovery) into one
+/// error, capping the list so a broken file cannot flood output.
+fn join_diagnostics(errors: Vec<String>) -> anyhow::Error {
+    const MAX_SHOWN: usize = 10;
+    let total = errors.len();
+    let mut shown: Vec<String> = errors.into_iter().take(MAX_SHOWN).collect();
+    if total > MAX_SHOWN {
+        shown.push(format!("... and {} more errors", total - MAX_SHOWN));
+    }
+    anyhow::anyhow!(shown.join("\n"))
 }
 
 pub fn explain(code: &str) -> Option<&'static str> {
@@ -60,7 +110,9 @@ pub fn explain(code: &str) -> Option<&'static str> {
             "Type mismatch: operands or assignment have incompatible types (float, vec2, vec3, color, bool)."
         }
         "E0504" => "Immutable assignment: `let` bindings cannot be reassigned; use `var`.",
-        "E0601" => "Arity error: wrong number of arguments for a function call.",
+        "E0601" => {
+            "Arity/named-argument error: wrong number of arguments, unknown or duplicate argument name, or a missing required argument. Named arguments are validated against the callee signature and reordered."
+        }
         "E0701" => "Recursion is not allowed in PrismScript functions.",
         "E0801" => {
             "Resource limit exceeded: loops, particles, simulation steps, resolution or instructions are bounded."
@@ -99,6 +151,10 @@ fn lex(source: &str) -> Result<Vec<Token>> {
         bail!("error[E0801]: source file exceeds 1 MB limit");
     }
     let bytes = source.as_bytes();
+    let map = SourceMap::new(source);
+    // Lexer recovery (V3 PR5): collect every lexical error with
+    // its span instead of stopping at the first.
+    let mut errors: Vec<String> = Vec::new();
     let mut tokens = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -121,15 +177,21 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                     continue;
                 }
                 None => {
-                    return Err(diagnostic(
-                        source,
-                        Span {
-                            start,
-                            end: start + 2,
-                        },
-                        "E0101",
-                        "unterminated block comment",
-                    ));
+                    errors.push(
+                        diagnostic_with_map(
+                            &map,
+                            source,
+                            Span {
+                                start,
+                                end: start + 2,
+                            },
+                            "E0101",
+                            "unterminated block comment",
+                        )
+                        .to_string(),
+                    );
+                    i = bytes.len();
+                    continue;
                 }
             }
         }
@@ -162,15 +224,20 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             let mut text = String::new();
             loop {
                 if i >= bytes.len() {
-                    return Err(diagnostic(
-                        source,
-                        Span {
-                            start,
-                            end: start + 1,
-                        },
-                        "E0101",
-                        "unterminated string",
-                    ));
+                    errors.push(
+                        diagnostic_with_map(
+                            &map,
+                            source,
+                            Span {
+                                start,
+                                end: start + 1,
+                            },
+                            "E0101",
+                            "unterminated string",
+                        )
+                        .to_string(),
+                    );
+                    break;
                 }
                 match bytes[i] as char {
                     '"' => {
@@ -221,12 +288,17 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                     lin(pair(&hex[4..6])),
                 ],
                 _ => {
-                    return Err(diagnostic(
-                        source,
-                        Span { start, end: i },
-                        "E0101",
-                        "invalid hex color (expected #RGB, #RRGGBB or #RRGGBBAA)",
-                    ));
+                    errors.push(
+                        diagnostic_with_map(
+                            &map,
+                            source,
+                            Span { start, end: i },
+                            "E0101",
+                            "invalid hex color (expected #RGB, #RRGGBB or #RRGGBBAA)",
+                        )
+                        .to_string(),
+                    );
+                    [0.0; 3]
                 }
             };
             tokens.push(Token {
@@ -260,27 +332,43 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             }
             let text = &source[start..i];
             if seen_dot || seen_exp {
-                let value: f64 = text.parse().map_err(|_| {
-                    diagnostic(
-                        source,
-                        Span { start, end: i },
-                        "E0101",
-                        "invalid float literal",
-                    )
-                })?;
+                let value: f64 = match text.parse() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        errors.push(
+                            diagnostic_with_map(
+                                &map,
+                                source,
+                                Span { start, end: i },
+                                "E0101",
+                                "invalid float literal",
+                            )
+                            .to_string(),
+                        );
+                        0.0
+                    }
+                };
                 tokens.push(Token {
                     kind: TokenKind::Float(value),
                     span: Span { start, end: i },
                 });
             } else {
-                let value: i64 = text.parse().map_err(|_| {
-                    diagnostic(
-                        source,
-                        Span { start, end: i },
-                        "E0101",
-                        "invalid integer literal",
-                    )
-                })?;
+                let value: i64 = match text.parse() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        errors.push(
+                            diagnostic_with_map(
+                                &map,
+                                source,
+                                Span { start, end: i },
+                                "E0101",
+                                "invalid integer literal",
+                            )
+                            .to_string(),
+                        );
+                        0
+                    }
+                };
                 tokens.push(Token {
                     kind: TokenKind::Int(value),
                     span: Span { start, end: i },
@@ -314,15 +402,23 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             i += 1;
             continue;
         }
-        return Err(diagnostic(
-            source,
-            Span {
-                start,
-                end: start + 1,
-            },
-            "E0101",
-            &format!("unexpected character '{c}'"),
-        ));
+        errors.push(
+            diagnostic_with_map(
+                &map,
+                source,
+                Span {
+                    start,
+                    end: start + 1,
+                },
+                "E0101",
+                &format!("unexpected character '{c}'"),
+            )
+            .to_string(),
+        );
+        i += c.len_utf8().max(1);
+    }
+    if !errors.is_empty() {
+        return Err(join_diagnostics(errors));
     }
     tokens.push(Token {
         kind: TokenKind::Eof,
@@ -520,9 +616,12 @@ struct ProgramAst {
 // ---------------------------------------------------------------------------
 struct Parser<'a> {
     source: &'a str,
+    map: SourceMap,
     tokens: Vec<Token>,
     pos: usize,
     depth: usize,
+    /// Recovered statement-level errors (V3 PR5 multi-diagnostic).
+    errors: Vec<String>,
 }
 
 impl<'a> Parser<'a> {
@@ -540,7 +639,23 @@ impl<'a> Parser<'a> {
         token
     }
     fn error(&self, span: Span, message: &str) -> anyhow::Error {
-        diagnostic(self.source, span, "E0201", message)
+        diagnostic_with_map(&self.map, self.source, span, "E0201", message)
+    }
+    /// Synchronize after a statement error: skip to the next `;`
+    /// (consumed) or `}` (left for the enclosing block) or EOF.
+    fn synchronize(&mut self) {
+        loop {
+            match self.peek().kind {
+                TokenKind::Eof | TokenKind::Symbol('}') => break,
+                TokenKind::Symbol(';') => {
+                    self.next();
+                    break;
+                }
+                _ => {
+                    self.next();
+                }
+            }
+        }
     }
     fn expect_symbol(&mut self, symbol: char) -> Result<()> {
         let token = self.next();
@@ -699,6 +814,9 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if !self.errors.is_empty() {
+            return Err(join_diagnostics(std::mem::take(&mut self.errors)));
+        }
         Ok(ast)
     }
 
@@ -753,7 +871,19 @@ impl<'a> Parser<'a> {
             if self.peek().kind == TokenKind::Eof {
                 return Err(self.error(self.peek().span, "unterminated block"));
             }
-            statements.push(self.parse_statement()?);
+            // Statement-level recovery: record the error, skip to
+            // the next statement boundary, keep parsing so one bad
+            // statement does not hide later errors.
+            match self.parse_statement() {
+                Ok(stmt) => statements.push(stmt),
+                Err(error) => {
+                    self.errors.push(error.to_string());
+                    if self.errors.len() >= 10 {
+                        break;
+                    }
+                    self.synchronize();
+                }
+            }
         }
         Ok(statements)
     }
@@ -869,7 +999,13 @@ impl<'a> Parser<'a> {
                                 layer.opacity = self.parse_number()?;
                                 self.expect_symbol(';')?;
                             }
-                            _ => layer.statements.push(self.parse_statement()?),
+                            _ => match self.parse_statement() {
+                                Ok(stmt) => layer.statements.push(stmt),
+                                Err(error) => {
+                                    self.errors.push(error.to_string());
+                                    self.synchronize();
+                                }
+                            },
                         }
                     }
                     scene.layers.push(layer);
@@ -1529,9 +1665,11 @@ fn parse(source: &str) -> Result<ProgramAst> {
 fn parse_tokens(source: &str, tokens: Vec<Token>) -> Result<ProgramAst> {
     let mut parser = Parser {
         source,
+        map: SourceMap::new(source),
         tokens,
         pos: 0,
         depth: 0,
+        errors: Vec::new(),
     };
     parser.parse_program()
 }
@@ -1608,82 +1746,388 @@ pub(crate) enum Instr {
     LoadSurfaceNormal(u16),
 }
 
-/// Builtin table: (name, min_args, max_args). Order is part of the
-/// bytecode format; append only.
-const BUILTINS: &[(&str, usize, usize)] = &[
-    ("sin", 1, 1),
-    ("cos", 1, 1),
-    ("abs", 1, 1),
-    ("exp", 1, 1),
-    ("sqrt", 1, 1),
-    ("length", 1, 1),
-    ("mix", 3, 3),
-    ("clamp", 3, 3),
-    ("smoothstep", 3, 3),
-    ("vec2", 1, 2),
-    ("pow", 2, 2),
-    ("min", 2, 2),
-    ("max", 2, 2),
-    ("fract", 1, 1),
-    ("floor", 1, 1),
-    ("noise", 1, 1),
-    ("fbm", 1, 2),
-    ("tan", 1, 1),
-    ("atan2", 2, 2),
-    ("step", 2, 2),
-    ("lerp", 3, 3),
-    ("remap", 5, 5),
-    ("luminance", 1, 1),
-    ("rgb", 3, 3),
-    ("hsv", 3, 3),
-    ("vec3", 1, 3),
-    ("ceil", 1, 1),
-    ("round", 1, 1),
-    ("sign", 1, 1),
-    ("log", 1, 1),
-    ("saturate", 1, 1),
-    ("dot", 2, 2),
-    ("normalize", 1, 1),
-    ("distance", 2, 2),
-    ("rotate", 2, 2),
-    ("random", 1, 2),
-    ("worley", 1, 1),
-    ("ridged", 1, 2),
-    ("curl", 1, 1),
-    ("glow", 2, 2),
-    ("sd_circle", 2, 2),
-    ("sd_box", 2, 2),
-    ("sd_ring", 3, 3),
-    ("sd_segment", 4, 4),
-    ("sdf_union", 2, 2),
-    ("sdf_smooth_union", 3, 3),
-    ("sdf_intersection", 2, 2),
-    ("sdf_difference", 2, 2),
-    ("float", 1, 1),
-    ("gradient", 2, 2),
-    ("sample_field", 1, 1),
-    ("domain_warp", 2, 2),
-    ("palette", 2, 2),
+/// Centralized builtin signatures (V3 PR5): parameter names,
+/// types, optionality and return type for every builtin, used by
+/// the typechecker (argument validation + named-argument
+/// reordering), the LSP (completion/hover/signature help) and
+/// docs. Order is part of the bytecode format; append only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParamType {
+    Float,
+    Vec2,
+    Vec3,
+    Color,
+    /// vec2 or vec3 (length/dot/distance/normalize inputs).
+    Vec,
+    /// Any numeric/vector/color type (mix/lerp endpoints, checked
+    /// for mutual compatibility separately).
+    Any,
+    /// A palette name, not an expression value (gradient/palette).
+    Palette,
+}
+
+impl ParamType {
+    fn name(self) -> &'static str {
+        match self {
+            ParamType::Float => "float",
+            ParamType::Vec2 => "vec2",
+            ParamType::Vec3 => "vec3",
+            ParamType::Color => "color",
+            ParamType::Vec => "vec2|vec3",
+            ParamType::Any => "float|vec2|vec3|color",
+            ParamType::Palette => "palette",
+        }
+    }
+    fn accepts(self, ty: Type) -> bool {
+        match self {
+            ParamType::Float => matches!(ty, Type::Float | Type::Bool),
+            ParamType::Vec2 => ty == Type::Vec2,
+            ParamType::Vec3 => ty == Type::Vec3,
+            ParamType::Color => ty == Type::Color,
+            ParamType::Vec => matches!(ty, Type::Vec2 | Type::Vec3),
+            ParamType::Any => matches!(ty, Type::Float | Type::Vec2 | Type::Vec3 | Type::Color),
+            ParamType::Palette => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BuiltinParam {
+    name: &'static str,
+    ty: ParamType,
+    optional: bool,
+}
+
+const fn bp(name: &'static str, ty: ParamType) -> BuiltinParam {
+    BuiltinParam {
+        name,
+        ty,
+        optional: false,
+    }
+}
+const fn bpo(name: &'static str, ty: ParamType) -> BuiltinParam {
+    BuiltinParam {
+        name,
+        ty,
+        optional: true,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReturnType {
+    Float,
+    Vec2,
+    Vec3,
+    Color,
+    SameAsFirst,
+}
+
+impl ReturnType {
+    fn name(self) -> &'static str {
+        match self {
+            ReturnType::Float => "float",
+            ReturnType::Vec2 => "vec2",
+            ReturnType::Vec3 => "vec3",
+            ReturnType::Color => "color",
+            ReturnType::SameAsFirst => "same as first argument",
+        }
+    }
+    fn resolve(self, arg_types: &[Type]) -> Type {
+        match self {
+            ReturnType::Float => Type::Float,
+            ReturnType::Vec2 => Type::Vec2,
+            ReturnType::Vec3 => Type::Vec3,
+            ReturnType::Color => Type::Color,
+            ReturnType::SameAsFirst => arg_types.first().copied().unwrap_or(Type::Float),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BuiltinSig {
+    name: &'static str,
+    params: &'static [BuiltinParam],
+    ret: ReturnType,
+}
+
+impl BuiltinSig {
+    fn min_args(&self) -> usize {
+        self.params.iter().filter(|param| !param.optional).count()
+    }
+    fn max_args(&self) -> usize {
+        self.params.len()
+    }
+}
+
+use ParamType as PT;
+use ReturnType as RT;
+
+const BUILTIN_SIGS: &[BuiltinSig] = &[
+    BuiltinSig { name: "sin", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "cos", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "abs", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "exp", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "sqrt", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "length", params: &[bp("v", PT::Vec)], ret: RT::Float },
+    BuiltinSig {
+        name: "mix",
+        params: &[bp("a", PT::Any), bp("b", PT::Any), bp("t", PT::Float)],
+        ret: RT::SameAsFirst,
+    },
+    BuiltinSig {
+        name: "clamp",
+        params: &[bp("x", PT::Float), bp("min", PT::Float), bp("max", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "smoothstep",
+        params: &[bp("edge0", PT::Float), bp("edge1", PT::Float), bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "vec2",
+        params: &[bp("x", PT::Float), bpo("y", PT::Float)],
+        ret: RT::Vec2,
+    },
+    BuiltinSig {
+        name: "pow",
+        params: &[bp("x", PT::Float), bp("y", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "min",
+        params: &[bp("a", PT::Float), bp("b", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "max",
+        params: &[bp("a", PT::Float), bp("b", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig { name: "fract", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "floor", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "noise", params: &[bp("p", PT::Vec2)], ret: RT::Float },
+    BuiltinSig {
+        name: "fbm",
+        params: &[bp("p", PT::Vec2), bpo("octaves", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig { name: "tan", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig {
+        name: "atan2",
+        params: &[bp("y", PT::Float), bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "step",
+        params: &[bp("edge", PT::Float), bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "lerp",
+        params: &[bp("a", PT::Any), bp("b", PT::Any), bp("t", PT::Float)],
+        ret: RT::SameAsFirst,
+    },
+    BuiltinSig {
+        name: "remap",
+        params: &[
+            bp("x", PT::Float),
+            bp("in_min", PT::Float),
+            bp("in_max", PT::Float),
+            bp("out_min", PT::Float),
+            bp("out_max", PT::Float),
+        ],
+        ret: RT::Float,
+    },
+    BuiltinSig { name: "luminance", params: &[bp("color", PT::Color)], ret: RT::Float },
+    BuiltinSig {
+        name: "rgb",
+        params: &[bp("r", PT::Float), bp("g", PT::Float), bp("b", PT::Float)],
+        ret: RT::Color,
+    },
+    BuiltinSig {
+        name: "hsv",
+        params: &[bp("h", PT::Float), bp("s", PT::Float), bp("v", PT::Float)],
+        ret: RT::Color,
+    },
+    BuiltinSig {
+        name: "vec3",
+        params: &[bp("x", PT::Float), bpo("y", PT::Float), bpo("z", PT::Float)],
+        ret: RT::Vec3,
+    },
+    BuiltinSig { name: "ceil", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "round", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "sign", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "log", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig { name: "saturate", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig {
+        name: "dot",
+        params: &[bp("a", PT::Vec), bp("b", PT::Vec)],
+        ret: RT::Float,
+    },
+    BuiltinSig { name: "normalize", params: &[bp("v", PT::Vec)], ret: RT::SameAsFirst },
+    BuiltinSig {
+        name: "distance",
+        params: &[bp("a", PT::Vec), bp("b", PT::Vec)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "rotate",
+        params: &[bp("p", PT::Vec2), bp("angle", PT::Float)],
+        ret: RT::Vec2,
+    },
+    BuiltinSig {
+        name: "random",
+        params: &[bp("p", PT::Vec2), bpo("salt", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig { name: "worley", params: &[bp("p", PT::Vec2)], ret: RT::Float },
+    BuiltinSig {
+        name: "ridged",
+        params: &[bp("p", PT::Vec2), bpo("octaves", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig { name: "curl", params: &[bp("p", PT::Vec2)], ret: RT::Vec2 },
+    BuiltinSig {
+        name: "glow",
+        params: &[bp("d", PT::Float), bp("intensity", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sd_circle",
+        params: &[bp("p", PT::Vec2), bp("radius", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sd_box",
+        params: &[bp("p", PT::Vec2), bp("size", PT::Vec2)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sd_ring",
+        params: &[bp("p", PT::Vec2), bp("radius", PT::Float), bp("width", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sd_segment",
+        params: &[
+            bp("p", PT::Vec2),
+            bp("a", PT::Vec2),
+            bp("b", PT::Vec2),
+            bp("width", PT::Float),
+        ],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sdf_union",
+        params: &[bp("a", PT::Float), bp("b", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sdf_smooth_union",
+        params: &[bp("a", PT::Float), bp("b", PT::Float), bp("k", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sdf_intersection",
+        params: &[bp("a", PT::Float), bp("b", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sdf_difference",
+        params: &[bp("a", PT::Float), bp("b", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig { name: "float", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig {
+        name: "gradient",
+        params: &[bp("palette", PT::Palette), bp("t", PT::Float)],
+        ret: RT::Color,
+    },
+    BuiltinSig { name: "sample_field", params: &[bp("p", PT::Vec2)], ret: RT::Float },
+    BuiltinSig {
+        name: "domain_warp",
+        params: &[bp("p", PT::Vec2), bp("strength", PT::Float)],
+        ret: RT::Vec2,
+    },
+    BuiltinSig {
+        name: "palette",
+        params: &[bp("palette", PT::Palette), bp("t", PT::Float)],
+        ret: RT::Color,
+    },
 ];
 
+fn builtin_sig(name: &str) -> Option<(usize, &'static BuiltinSig)> {
+    BUILTIN_SIGS
+        .iter()
+        .enumerate()
+        .find(|(_, sig)| sig.name == name)
+}
+
 pub fn builtin_names() -> Vec<&'static str> {
-    BUILTINS.iter().map(|(name, _, _)| *name).collect()
+    BUILTIN_SIGS.iter().map(|sig| sig.name).collect()
 }
 
 /// Builtin signatures for tooling (LSP completion/hover/signature
 /// help): (name, min_args, max_args), in bytecode-table order.
 pub fn builtin_signatures() -> Vec<(&'static str, usize, usize)> {
-    BUILTINS.to_vec()
+    BUILTIN_SIGS
+        .iter()
+        .map(|sig| (sig.name, sig.min_args(), sig.max_args()))
+        .collect()
 }
 
-fn builtin_return_type(name: &str, arg_types: &[Type]) -> Type {
-    match name {
-        "vec2" | "rotate" | "curl" | "domain_warp" => Type::Vec2,
-        "vec3" => Type::Vec3,
-        "rgb" | "hsv" | "gradient" | "palette" => Type::Color,
-        "mix" | "lerp" => arg_types.first().copied().unwrap_or(Type::Float),
-        "normalize" => arg_types.first().copied().unwrap_or(Type::Vec2),
-        _ => Type::Float,
+/// One builtin parameter for tooling/docs.
+#[derive(Clone, Debug)]
+pub struct BuiltinParamInfo {
+    pub name: &'static str,
+    pub ty: &'static str,
+    pub optional: bool,
+}
+
+/// Full centralized builtin signature for tooling/docs.
+#[derive(Clone, Debug)]
+pub struct BuiltinSignatureInfo {
+    pub name: &'static str,
+    pub params: Vec<BuiltinParamInfo>,
+    pub return_type: &'static str,
+}
+
+pub fn builtin_signature_table() -> Vec<BuiltinSignatureInfo> {
+    BUILTIN_SIGS
+        .iter()
+        .map(|sig| BuiltinSignatureInfo {
+            name: sig.name,
+            params: sig
+                .params
+                .iter()
+                .map(|param| BuiltinParamInfo {
+                    name: param.name,
+                    ty: param.ty.name(),
+                    optional: param.optional,
+                })
+                .collect(),
+            return_type: sig.ret.name(),
+        })
+        .collect()
+}
+
+/// Parameter labels for LSP signature help, from the centralized
+/// table: `["p", "[octaves]"]` for fbm.
+pub fn builtin_param_labels(name: &str) -> Vec<String> {
+    match builtin_sig(name) {
+        Some((_, sig)) => sig
+            .params
+            .iter()
+            .map(|param| {
+                if param.optional {
+                    format!("[{}]", param.name)
+                } else {
+                    param.name.to_string()
+                }
+            })
+            .collect(),
+        None => Vec::new(),
     }
 }
 
@@ -1716,10 +2160,16 @@ pub struct Program {
 
 struct Compiler<'a> {
     source: &'a str,
+    map: SourceMap,
     instrs: Vec<Instr>,
-    vars: HashMap<String, (u16, Type, bool)>,
+    /// Lexical scope stack (V3 PR5): function inlining and loop
+    /// variables push a scope instead of cloning the whole
+    /// variable map. Inner declarations shadow outer ones.
+    scopes: Vec<HashMap<String, (u16, Type, bool)>>,
     next_reg: u16,
     functions: &'a [Function],
+    /// Name -> index into `functions` (no linear scan per call).
+    function_index: &'a HashMap<String, usize>,
     palettes: &'a [(String, Vec<[f32; 3]>)],
     call_stack: Vec<String>,
     return_slot: Option<(u16, Type)>,
@@ -1736,7 +2186,20 @@ impl<'a> Compiler<'a> {
         reg
     }
     fn error(&self, span: Span, code: &str, message: &str) -> anyhow::Error {
-        diagnostic(self.source, span, code, message)
+        diagnostic_with_map(&self.map, self.source, span, code, message)
+    }
+    fn lookup_var(&self, name: &str) -> Option<(u16, Type, bool)> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name).copied())
+    }
+    fn declare_var(&mut self, name: String, value: (u16, Type, bool)) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name, value);
+        }
+    }
+    fn in_current_scope(&self, name: &str) -> bool {
+        self.scopes
+            .last()
+            .is_some_and(|scope| scope.contains_key(name))
     }
 
     fn compile_stmts(&mut self, stmts: &[Stmt]) -> Result<Option<(u16, Type)>> {
@@ -1751,7 +2214,7 @@ impl<'a> Compiler<'a> {
     fn compile_stmt(&mut self, stmt: &Stmt) -> Result<Option<(u16, Type)>> {
         match stmt {
             Stmt::Let(name, mutable, expr, span) => {
-                if self.vars.contains_key(name) {
+                if self.in_current_scope(name) {
                     return Err(self.error(
                         *span,
                         "E0901",
@@ -1768,12 +2231,12 @@ impl<'a> Compiler<'a> {
                 } else {
                     reg
                 };
-                self.vars.insert(name.clone(), (reg, ty, *mutable));
+                self.declare_var(name.clone(), (reg, ty, *mutable));
                 self.declared.push((name.clone(), *span));
                 Ok(None)
             }
             Stmt::Assign(name, op, expr, span) => {
-                let Some(&(reg, ty, mutable)) = self.vars.get(name) else {
+                let Some((reg, ty, mutable)) = self.lookup_var(name) else {
                     return Err(self.error(*span, "E0301", &format!("unknown variable '{name}'")));
                 };
                 if !mutable {
@@ -1898,7 +2361,10 @@ impl<'a> Compiler<'a> {
                 let counter = self.alloc();
                 self.instrs.push(Instr::Move(counter, start_reg));
                 let (end_reg, _) = self.compile_expr(end)?;
-                let saved = self.vars.insert(name.clone(), (counter, Type::Float, true));
+                self.scopes.push(HashMap::from([(
+                    name.clone(),
+                    (counter, Type::Float, true),
+                )]));
                 let loop_start = self.instrs.len();
                 let cmp_reg = self.alloc();
                 self.instrs.push(Instr::Cmp(cmp_reg, 0, counter, end_reg));
@@ -1911,14 +2377,7 @@ impl<'a> Compiler<'a> {
                 self.instrs.push(Instr::Jump(loop_start as u32));
                 let target = self.instrs.len() as u32;
                 self.instrs[jump_false_at] = Instr::JumpIfFalse(cmp_reg, target);
-                match saved {
-                    Some(previous) => {
-                        self.vars.insert(name.clone(), previous);
-                    }
-                    None => {
-                        self.vars.remove(name);
-                    }
-                }
+                self.scopes.pop();
                 let _ = span;
                 Ok(None)
             }
@@ -1985,8 +2444,8 @@ impl<'a> Compiler<'a> {
                         .push(Instr::ConstFloat(reg, std::f32::consts::PI));
                     Ok((reg, Type::Float))
                 }
-                _ => match self.vars.get(name) {
-                    Some(&(reg, ty, _)) => {
+                _ => match self.lookup_var(name) {
+                    Some((reg, ty, _)) => {
                         self.used_vars.insert(name.clone());
                         Ok((reg, ty))
                     }
@@ -2100,62 +2559,169 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// Validate and reorder call arguments against a parameter
+    /// list `(name, optional)` (V3 PR5): positional arguments fill
+    /// the next unfilled parameter, named arguments fill by name.
+    /// Unknown names, duplicates, too many positional arguments
+    /// and missing required parameters are E0601 diagnostics
+    /// naming the expected signature. Returns one slot per
+    /// parameter; `None` only for omitted optional parameters.
+    fn reorder_args<'a>(
+        &self,
+        span: Span,
+        callee: &str,
+        params: &[(&str, bool)],
+        args: &'a [(Option<String>, Expr)],
+    ) -> Result<Vec<Option<&'a Expr>>> {
+        let signature = params
+            .iter()
+            .map(|(name, optional)| {
+                if *optional {
+                    format!("[{name}]")
+                } else {
+                    name.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut slots: Vec<Option<&Expr>> = vec![None; params.len()];
+        for (arg_name, expr) in args {
+            match arg_name {
+                Some(arg_name) => {
+                    let Some(index) = params.iter().position(|(name, _)| name == arg_name)
+                    else {
+                        return Err(self.error(
+                            expr.span,
+                            "E0601",
+                            &format!(
+                                "unknown argument '{arg_name}' for {callee}({signature})"
+                            ),
+                        ));
+                    };
+                    if slots[index].is_some() {
+                        return Err(self.error(
+                            expr.span,
+                            "E0601",
+                            &format!("duplicate argument '{arg_name}' for {callee}"),
+                        ));
+                    }
+                    slots[index] = Some(expr);
+                }
+                None => {
+                    let Some(index) = slots.iter().position(|slot| slot.is_none()) else {
+                        return Err(self.error(
+                            expr.span,
+                            "E0601",
+                            &format!(
+                                "too many arguments for {callee}({signature}): got {}",
+                                args.len()
+                            ),
+                        ));
+                    };
+                    slots[index] = Some(expr);
+                }
+            }
+        }
+        let missing: Vec<&str> = params
+            .iter()
+            .zip(slots.iter())
+            .filter(|((_, optional), slot)| !optional && slot.is_none())
+            .map(|((name, _), _)| *name)
+            .collect();
+        if !missing.is_empty() {
+            return Err(self.error(
+                span,
+                "E0601",
+                &format!(
+                    "missing required argument(s) {} for {callee}({signature})",
+                    missing
+                        .iter()
+                        .map(|name| format!("'{name}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+        Ok(slots)
+    }
+
     fn compile_call(
         &mut self,
         span: Span,
         name: &str,
         args: &[(Option<String>, Expr)],
     ) -> Result<(u16, Type)> {
-        // Palette sampling: gradient(palette_name, t)
+        // Palette sampling: gradient(palette_name, t). The palette
+        // parameter is a name, not a value; named arguments still
+        // reorder, e.g. gradient(t: 0.5, palette: ramp).
         if name == "gradient" || name == "palette" {
-            if args.len() != 2 {
-                return Err(self.error(span, "E0601", "gradient(palette, t) needs 2 arguments"));
-            }
-            let palette_name = match &args[0].1.kind {
+            let slots = self.reorder_args(span, name, &[("palette", false), ("t", false)], args)?;
+            let palette_expr = slots[0].expect("required argument checked");
+            let palette_name = match &palette_expr.kind {
                 ExprKind::Ident(n) => n.clone(),
                 _ => {
                     return Err(self.error(
-                        span,
+                        palette_expr.span,
                         "E0402",
-                        "first gradient argument must be a palette name",
+                        "argument 'palette' must be a palette name",
                     ));
                 }
             };
             let Some(index) = self.palettes.iter().position(|(n, _)| n == &palette_name) else {
                 return Err(self.error(
-                    span,
+                    palette_expr.span,
                     "E0301",
                     &format!("unknown palette '{palette_name}'"),
                 ));
             };
-            let (t_reg, _) = self.compile_expr(&args[1].1)?;
+            let t_expr = slots[1].expect("required argument checked");
+            let (t_reg, t_ty) = self.compile_expr(t_expr)?;
+            if !matches!(t_ty, Type::Float | Type::Bool) {
+                return Err(self.error(
+                    t_expr.span,
+                    "E0402",
+                    &format!(
+                        "{name} argument 't' expects float, got {}",
+                        t_ty.name()
+                    ),
+                ));
+            }
             let out = self.alloc();
             self.instrs
                 .push(Instr::PaletteSample(out, index as u8, t_reg));
             return Ok((out, Type::Color));
         }
         if name == "sample_field" {
-            if args.len() != 1 {
-                return Err(self.error(span, "E0601", "sample_field(uv) needs 1 argument"));
+            let slots = self.reorder_args(span, name, &[("p", false)], args)?;
+            let p_expr = slots[0].expect("required argument checked");
+            let (uv_reg, uv_ty) = self.compile_expr(p_expr)?;
+            if uv_ty != Type::Vec2 {
+                return Err(self.error(
+                    p_expr.span,
+                    "E0402",
+                    &format!(
+                        "sample_field argument 'p' expects vec2, got {}",
+                        uv_ty.name()
+                    ),
+                ));
             }
-            let (uv_reg, _) = self.compile_expr(&args[0].1)?;
             let out = self.alloc();
             self.instrs.push(Instr::SampleField(out, uv_reg));
             return Ok((out, Type::Float));
         }
-        // User function: inline with scoped bindings.
-        if let Some(function) = self.functions.iter().find(|f| f.name == name).cloned() {
-            if args.len() != function.params.len() {
-                return Err(self.error(
-                    span,
-                    "E0601",
-                    &format!(
-                        "{name} expects {} arguments, got {}",
-                        function.params.len(),
-                        args.len()
-                    ),
-                ));
-            }
+        // User function: indexed lookup, inline with a fresh scope
+        // (no cloning of the caller's variable map).
+        if let Some(function) = self
+            .function_index
+            .get(name)
+            .map(|index| self.functions[*index].clone())
+        {
+            let params: Vec<(&str, bool)> = function
+                .params
+                .iter()
+                .map(|(param_name, _)| (param_name.as_str(), false))
+                .collect();
+            let slots = self.reorder_args(span, name, &params, args)?;
             if self.call_stack.iter().any(|n| n == name) {
                 return Err(self.error(
                     span,
@@ -2164,33 +2730,32 @@ impl<'a> Compiler<'a> {
                 ));
             }
             let mut bindings = Vec::new();
-            for ((param_name, param_ty), (_, arg)) in function.params.iter().zip(args.iter()) {
+            for ((param_name, param_ty), slot) in function.params.iter().zip(slots.iter()) {
+                let arg = slot.expect("required argument checked");
                 let (reg, ty) = self.compile_expr(arg)?;
-                if let Some(expected) = Type::from_name(param_ty) {
-                    if ty != expected && !(expected == Type::Float && ty == Type::Bool) {
-                        return Err(self.error(
-                            arg.span,
-                            "E0402",
-                            &format!(
-                                "argument '{param_name}' expects {}, got {}",
-                                expected.name(),
-                                ty.name()
-                            ),
-                        ));
-                    }
+                if let Some(expected) = Type::from_name(param_ty)
+                    && ty != expected
+                    && !(expected == Type::Float && ty == Type::Bool)
+                {
+                    return Err(self.error(
+                        arg.span,
+                        "E0402",
+                        &format!(
+                            "argument '{param_name}' expects {}, got {}",
+                            expected.name(),
+                            ty.name()
+                        ),
+                    ));
                 }
-                bindings.push((param_name.clone(), reg, ty));
+                bindings.push((param_name.clone(), (reg, ty, false)));
             }
-            let saved_vars = self.vars.clone();
-            for (param_name, reg, ty) in bindings {
-                self.vars.insert(param_name, (reg, ty, false));
-            }
+            self.scopes.push(bindings.into_iter().collect());
             self.call_stack.push(name.to_string());
             let saved_slot = self.return_slot.take();
             let saved_jumps = std::mem::take(&mut self.return_jumps);
             let result = self.compile_stmts(&function.body);
             self.call_stack.pop();
-            self.vars = saved_vars;
+            self.scopes.pop();
             let end = self.instrs.len() as u32;
             for jump_at in std::mem::take(&mut self.return_jumps) {
                 self.instrs[jump_at] = Instr::Jump(end);
@@ -2206,46 +2771,107 @@ impl<'a> Compiler<'a> {
                     &format!("function '{name}' never returns a value"),
                 )
             })?;
-            if let Some(expected) = Type::from_name(&function.return_type) {
-                if ty != expected {
-                    return Err(self.error(
-                        span,
-                        "E0402",
-                        &format!(
-                            "function '{name}' returns {}, declared {}",
-                            ty.name(),
-                            expected.name()
-                        ),
-                    ));
-                }
+            if let Some(expected) = Type::from_name(&function.return_type)
+                && ty != expected
+            {
+                return Err(self.error(
+                    span,
+                    "E0402",
+                    &format!(
+                        "function '{name}' returns {}, declared {}",
+                        ty.name(),
+                        expected.name()
+                    ),
+                ));
             }
             return Ok((reg, ty));
         }
-        // Builtin.
-        let Some((index, &(_, min_args, max_args))) = BUILTINS
-            .iter()
-            .enumerate()
-            .find(|(_, (n, _, _))| n == &name)
-        else {
+        // Builtin: centralized signature drives arity, named
+        // argument reordering and argument type checking.
+        let Some((index, sig)) = builtin_sig(name) else {
             return Err(self.error(span, "E0301", &format!("unknown function '{name}'")));
         };
-        if args.len() < min_args || args.len() > max_args {
+        let params: Vec<(&str, bool)> = sig
+            .params
+            .iter()
+            .map(|param| (param.name, param.optional))
+            .collect();
+        let slots = self.reorder_args(span, name, &params, args)?;
+        // Trailing omitted optional parameters are not passed
+        // (the VM/JIT/WGSL defaults apply); an omitted optional
+        // parameter before a provided one is filled with 0.0.
+        let argc = slots
+            .iter()
+            .rposition(|slot| slot.is_some())
+            .map_or(0, |last| last + 1);
+        let mut regs: Vec<u16> = Vec::new();
+        let mut types: Vec<Type> = Vec::new();
+        for (param, slot) in sig.params.iter().zip(slots.iter()).take(argc) {
+            match slot {
+                Some(arg) => {
+                    let (reg, ty) = self.compile_expr(arg)?;
+                    if !param.ty.accepts(ty) {
+                        return Err(self.error(
+                            arg.span,
+                            "E0402",
+                            &format!(
+                                "{name} argument '{}' expects {}, got {}",
+                                param.name,
+                                param.ty.name(),
+                                ty.name()
+                            ),
+                        ));
+                    }
+                    regs.push(reg);
+                    types.push(ty);
+                }
+                None => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::ConstFloat(reg, 0.0));
+                    regs.push(reg);
+                    types.push(Type::Float);
+                }
+            }
+        }
+        // Cross-argument type rules the per-parameter table cannot
+        // express: mix/lerp endpoints must be compatible (float
+        // promotes to the other endpoint's type), dot/distance
+        // operands must be the same vector type.
+        let return_type = if name == "mix" || name == "lerp" {
+            let (a, b) = (types[0], types[1]);
+            if a == b {
+                a
+            } else if matches!(a, Type::Float | Type::Bool) {
+                b
+            } else if matches!(b, Type::Float | Type::Bool) {
+                a
+            } else {
+                return Err(self.error(
+                    span,
+                    "E0402",
+                    &format!(
+                        "{name} arguments 'a' and 'b' must have compatible types, got {} and {}",
+                        a.name(),
+                        b.name()
+                    ),
+                ));
+            }
+        } else if (name == "dot" || name == "distance") && types[0] != types[1] {
             return Err(self.error(
                 span,
-                "E0601",
+                "E0402",
                 &format!(
-                    "{name} expects {min_args}..{max_args} arguments, got {}",
-                    args.len()
+                    "{name} arguments 'a' and 'b' must be the same vector type, got {} and {}",
+                    types[0].name(),
+                    types[1].name()
                 ),
             ));
-        }
+        } else {
+            sig.ret.resolve(&types)
+        };
         // remap has 5 args; register file holds 4, so fold: remap(x,a,b,c,d)
         // is compiled as mix(c, d, (x-a)/(b-a)) via arithmetic instrs.
         if name == "remap" {
-            let mut regs = Vec::new();
-            for (_, arg) in args {
-                regs.push(self.compile_expr(arg)?.0);
-            }
             let span_reg = self.alloc();
             self.instrs.push(Instr::Sub(span_reg, regs[2], regs[1]));
             let offset = self.alloc();
@@ -2260,17 +2886,12 @@ impl<'a> Compiler<'a> {
             self.instrs.push(Instr::Add(out, regs[3], scaled));
             return Ok((out, Type::Float));
         }
-        let mut regs = [0u16; 4];
-        let mut types = Vec::new();
-        for (i, (_, arg)) in args.iter().enumerate() {
-            let (reg, ty) = self.compile_expr(arg)?;
-            regs[i] = reg;
-            types.push(ty);
-        }
+        let mut arg_regs = [0u16; 4];
+        arg_regs[..regs.len()].copy_from_slice(&regs);
         let out = self.alloc();
         self.instrs
-            .push(Instr::CallBuiltin(out, index as u8, regs, args.len() as u8));
-        Ok((out, builtin_return_type(name, &types)))
+            .push(Instr::CallBuiltin(out, index as u8, arg_regs, argc as u8));
+        Ok((out, return_type))
     }
 }
 
@@ -2391,6 +3012,320 @@ pub fn program_ir_hash(program: &Program) -> String {
     blake3::hash(&encode(program)).to_hex().to_string()
 }
 
+/// A parameter override after validation against the declared
+/// type/range (V3 PR5). CLI `--param`, Studio and playground all
+/// funnel through `compile_with`, so enforcement here covers
+/// every entry point.
+#[derive(Clone, Copy, Debug)]
+enum ParamOverride {
+    Float(f32),
+    Color([f32; 3]),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
+    Bool(bool),
+}
+
+impl ParamOverride {
+    fn emit(&self, compiler: &mut Compiler) -> (u16, Type) {
+        match *self {
+            ParamOverride::Float(value) => {
+                let reg = compiler.alloc();
+                compiler.instrs.push(Instr::ConstFloat(reg, value));
+                (reg, Type::Float)
+            }
+            ParamOverride::Bool(value) => {
+                let reg = compiler.alloc();
+                compiler
+                    .instrs
+                    .push(Instr::ConstFloat(reg, if value { 1.0 } else { 0.0 }));
+                (reg, Type::Bool)
+            }
+            ParamOverride::Color(color) => {
+                let reg = compiler.alloc();
+                compiler.instrs.push(Instr::ConstColor(reg, color));
+                (reg, Type::Color)
+            }
+            ParamOverride::Vec2(values) => {
+                let mut regs = [0u16; 4];
+                for (index, value) in values.iter().enumerate() {
+                    let reg = compiler.alloc();
+                    compiler.instrs.push(Instr::ConstFloat(reg, *value));
+                    regs[index] = reg;
+                }
+                let out = compiler.alloc();
+                let id = builtin_sig("vec2").map_or(9, |(index, _)| index) as u8;
+                compiler
+                    .instrs
+                    .push(Instr::CallBuiltin(out, id, regs, 2));
+                (out, Type::Vec2)
+            }
+            ParamOverride::Vec3(values) => {
+                let mut regs = [0u16; 4];
+                for (index, value) in values.iter().enumerate() {
+                    let reg = compiler.alloc();
+                    compiler.instrs.push(Instr::ConstFloat(reg, *value));
+                    regs[index] = reg;
+                }
+                let out = compiler.alloc();
+                let id = builtin_sig("vec3").map_or(25, |(index, _)| index) as u8;
+                compiler
+                    .instrs
+                    .push(Instr::CallBuiltin(out, id, regs, 3));
+                (out, Type::Vec3)
+            }
+        }
+    }
+}
+
+/// Index user functions by name once per compile; duplicate
+/// function names are an error instead of silently shadowing.
+fn build_function_index(ast: &ProgramAst) -> Result<HashMap<String, usize>> {
+    let mut index = HashMap::new();
+    for (position, function) in ast.functions.iter().enumerate() {
+        if index.insert(function.name.clone(), position).is_some() {
+            bail!(
+                "error[E0901]: duplicate function name '{}'",
+                function.name
+            );
+        }
+    }
+    Ok(index)
+}
+
+fn param_range_text(info: &ParamInfo) -> String {
+    match (info.min, info.max) {
+        (Some(min), Some(max)) => format!(" in range({min}, {max})"),
+        (Some(min), None) => format!(" >= {min}"),
+        (None, Some(max)) => format!(" <= {max}"),
+        (None, None) => String::new(),
+    }
+}
+
+fn check_param_range(info: &ParamInfo, what: &str, value: f32) -> Result<()> {
+    if !value.is_finite() {
+        bail!(
+            "error[E0402]: {what} for param '{}' must be finite, got {value}",
+            info.name
+        );
+    }
+    if info.min.is_some_and(|min| value < min) || info.max.is_some_and(|max| value > max) {
+        bail!(
+            "error[E0402]: {what} {value} for param '{}' is outside declared range{}",
+            info.name,
+            param_range_text(info)
+        );
+    }
+    Ok(())
+}
+
+/// Validate parameter declarations and overrides once per compile
+/// (V3 PR5): duplicate names, unknown declared types, inverted or
+/// non-finite ranges, literal defaults outside their range, and
+/// overrides that are unknown, wrongly typed, non-finite or out
+/// of range all fail with clear errors before any layer compiles.
+fn validate_params(
+    ast: &ProgramAst,
+    overrides: &HashMap<String, String>,
+) -> Result<HashMap<String, ParamOverride>> {
+    let mut seen = HashSet::new();
+    for (info, default) in &ast.params {
+        if !seen.insert(info.name.clone()) {
+            bail!("error[E0901]: duplicate param name '{}'", info.name);
+        }
+        let Some(declared) = Type::from_name(&info.ty) else {
+            bail!(
+                "error[E0402]: param '{}' has unknown type '{}' (expected float, int, vec2, vec3, color or bool)",
+                info.name,
+                info.ty
+            );
+        };
+        if let (Some(min), Some(max)) = (info.min, info.max)
+            && (!min.is_finite() || !max.is_finite() || min > max)
+        {
+            bail!(
+                "error[E0402]: param '{}' has invalid range({min}, {max})",
+                info.name
+            );
+        }
+        if (info.min.is_some() || info.max.is_some()) && declared != Type::Float {
+            bail!(
+                "error[E0402]: param '{}' of type {} cannot declare a range (ranges are for float/int params)",
+                info.name,
+                info.ty
+            );
+        }
+        // Literal defaults are checked here; expression defaults
+        // are type-checked when the prelude compiles them.
+        let literal_number = match &default.kind {
+            ExprKind::Float(value) => Some(*value as f32),
+            ExprKind::Int(value) => Some(*value as f32),
+            ExprKind::Unary("-", inner) => match &inner.kind {
+                ExprKind::Float(value) => Some(-(*value as f32)),
+                ExprKind::Int(value) => Some(-(*value as f32)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(value) = literal_number {
+            if declared != Type::Float {
+                bail!(
+                    "error[E0402]: param '{}' declared {} but its default is a number",
+                    info.name,
+                    info.ty
+                );
+            }
+            if info.ty == "int" && value.fract() != 0.0 {
+                bail!(
+                    "error[E0402]: param '{}' declared int but its default {value} is not an integer",
+                    info.name
+                );
+            }
+            check_param_range(info, "default", value)?;
+        }
+        match (&default.kind, declared) {
+            (ExprKind::Color(_), ty) if ty != Type::Color => {
+                bail!(
+                    "error[E0402]: param '{}' declared {} but its default is a color",
+                    info.name,
+                    info.ty
+                );
+            }
+            (ExprKind::Bool(_), ty) if ty != Type::Bool && ty != Type::Float => {
+                bail!(
+                    "error[E0402]: param '{}' declared {} but its default is a bool",
+                    info.name,
+                    info.ty
+                );
+            }
+            _ => {}
+        }
+    }
+    let known: Vec<&str> = ast.params.iter().map(|(info, _)| info.name.as_str()).collect();
+    for name in overrides.keys() {
+        if !known.contains(&name.as_str()) {
+            bail!(
+                "error[E0301]: unknown param override '{name}' (declared params: {})",
+                if known.is_empty() {
+                    "none".to_string()
+                } else {
+                    known.join(", ")
+                }
+            );
+        }
+    }
+    let mut validated = HashMap::new();
+    for (info, _) in &ast.params {
+        let Some(value) = overrides.get(&info.name) else {
+            continue;
+        };
+        let declared = Type::from_name(&info.ty).expect("validated above");
+        let parsed = match declared {
+            Type::Float => {
+                let number: f32 = value.trim().parse().map_err(|_| {
+                    anyhow::anyhow!(
+                        "error[E0402]: invalid value '{value}' for param '{}': expected {} {}",
+                        info.name,
+                        info.ty,
+                        param_range_text(info)
+                    )
+                })?;
+                if info.ty == "int" && number.fract() != 0.0 {
+                    bail!(
+                        "error[E0402]: value '{value}' for param '{}' is not an integer",
+                        info.name
+                    );
+                }
+                check_param_range(info, "value", number)?;
+                ParamOverride::Float(number)
+            }
+            Type::Color => {
+                let color = LinearRgb::from_hex(value.trim()).map_err(|_| {
+                    anyhow::anyhow!(
+                        "error[E0402]: invalid value '{value}' for param '{}': expected a hex color like #FF8800",
+                        info.name
+                    )
+                })?;
+                ParamOverride::Color([color.r, color.g, color.b])
+            }
+            Type::Vec2 | Type::Vec3 => {
+                let want = if declared == Type::Vec2 { 2 } else { 3 };
+                let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+                if parts.len() != want {
+                    bail!(
+                        "error[E0402]: invalid value '{value}' for param '{}': expected {} comma-separated numbers",
+                        info.name,
+                        want
+                    );
+                }
+                let mut numbers = [0.0f32; 3];
+                for (index, part) in parts.iter().enumerate() {
+                    let number: f32 = part.parse().map_err(|_| {
+                        anyhow::anyhow!(
+                            "error[E0402]: invalid component '{part}' in value '{value}' for param '{}'",
+                            info.name
+                        )
+                    })?;
+                    if !number.is_finite() {
+                        bail!(
+                            "error[E0402]: component '{part}' for param '{}' must be finite",
+                            info.name
+                        );
+                    }
+                    numbers[index] = number;
+                }
+                if declared == Type::Vec2 {
+                    ParamOverride::Vec2([numbers[0], numbers[1]])
+                } else {
+                    ParamOverride::Vec3(numbers)
+                }
+            }
+            Type::Bool => match value.trim() {
+                "true" => ParamOverride::Bool(true),
+                "false" => ParamOverride::Bool(false),
+                _ => bail!(
+                    "error[E0402]: invalid value '{value}' for param '{}': expected true or false",
+                    info.name
+                ),
+            },
+        };
+        validated.insert(info.name.clone(), parsed);
+    }
+    Ok(validated)
+}
+
+/// Compile consts and params into a layer/texture compiler as
+/// prelude bindings. Default expressions are always compiled and
+/// type-checked against the declared type, even when an override
+/// replaces the value (the override binding wins).
+fn compile_prelude(
+    compiler: &mut Compiler,
+    ast: &ProgramAst,
+    overrides: &HashMap<String, ParamOverride>,
+) -> Result<()> {
+    for (name, expr) in &ast.consts {
+        let (reg, ty) = compiler.compile_expr(expr)?;
+        compiler.declare_var(name.clone(), (reg, ty, false));
+    }
+    for (info, default) in &ast.params {
+        let (default_reg, default_ty) = compiler.compile_expr(default)?;
+        let declared = Type::from_name(&info.ty).expect("validated before prelude");
+        if default_ty != declared && !(declared == Type::Float && default_ty == Type::Bool) {
+            bail!(
+                "error[E0402]: param '{}' declared {} but its default has type {}",
+                info.name,
+                info.ty,
+                default_ty.name()
+            );
+        }
+        let (reg, ty) = match overrides.get(&info.name) {
+            Some(override_value) => override_value.emit(compiler),
+            None => (default_reg, default_ty),
+        };
+        compiler.declare_var(info.name.clone(), (reg, ty, false));
+    }
+    Ok(())
+}
+
 fn compile_ast(
     source: &str,
     ast: &ProgramAst,
@@ -2407,6 +3342,9 @@ fn compile_ast(
     if scene.layers.len() > 64 {
         bail!("error[E0801]: too many layers (max 64)");
     }
+    let map = SourceMap::new(source);
+    let function_index = build_function_index(ast)?;
+    let validated_overrides = validate_params(ast, overrides)?;
     let mut seen_layers = HashSet::new();
     for layer in &scene.layers {
         if !seen_layers.insert(layer.name.clone()) {
@@ -2417,10 +3355,12 @@ fn compile_ast(
     for layer_ast in &scene.layers {
         let mut compiler = Compiler {
             source,
+            map: map.clone(),
             instrs: Vec::new(),
-            vars: HashMap::new(),
+            scopes: vec![HashMap::new()],
             next_reg: 0,
             functions: &ast.functions,
+            function_index: &function_index,
             palettes: &scene.palettes,
             call_stack: Vec::new(),
             return_slot: None,
@@ -2430,32 +3370,7 @@ fn compile_ast(
             declared: Vec::new(),
         };
         // Constants and params become prelude bindings in every layer.
-        for (name, expr) in &ast.consts {
-            let (reg, ty) = compiler.compile_expr(expr)?;
-            compiler.vars.insert(name.clone(), (reg, ty, false));
-        }
-        for (info, default) in &ast.params {
-            let (reg, ty) = if let Some(value) = overrides.get(&info.name) {
-                if let Some(hex) = value.strip_prefix('#') {
-                    let color = LinearRgb::from_hex(&format!("#{hex}"))?;
-                    let reg = compiler.alloc();
-                    compiler
-                        .instrs
-                        .push(Instr::ConstColor(reg, [color.r, color.g, color.b]));
-                    (reg, Type::Color)
-                } else {
-                    let parsed: f32 = value.parse().map_err(|_| {
-                        anyhow::anyhow!("invalid --param value for {}: {value}", info.name)
-                    })?;
-                    let reg = compiler.alloc();
-                    compiler.instrs.push(Instr::ConstFloat(reg, parsed));
-                    (reg, Type::Float)
-                }
-            } else {
-                compiler.compile_expr(default)?
-            };
-            compiler.vars.insert(info.name.clone(), (reg, ty, false));
-        }
+        compile_prelude(&mut compiler, ast, &validated_overrides)?;
         compiler.compile_stmts(&layer_ast.statements)?;
         if !compiler
             .instrs
@@ -2491,10 +3406,12 @@ fn compile_ast(
             }
             let mut compiler = Compiler {
                 source,
+                map: map.clone(),
                 instrs: Vec::new(),
-                vars: HashMap::new(),
+                scopes: vec![HashMap::new()],
                 next_reg: 0,
                 functions: &ast.functions,
+                function_index: &function_index,
                 palettes: &scene.palettes,
                 call_stack: Vec::new(),
                 return_slot: None,
@@ -2503,32 +3420,7 @@ fn compile_ast(
                 used_vars: HashSet::new(),
                 declared: Vec::new(),
             };
-            for (name, expr) in &ast.consts {
-                let (reg, ty) = compiler.compile_expr(expr)?;
-                compiler.vars.insert(name.clone(), (reg, ty, false));
-            }
-            for (info, default) in &ast.params {
-                let (reg, ty) = if let Some(value) = overrides.get(&info.name) {
-                    if let Some(hex) = value.strip_prefix('#') {
-                        let color = LinearRgb::from_hex(&format!("#{hex}"))?;
-                        let reg = compiler.alloc();
-                        compiler
-                            .instrs
-                            .push(Instr::ConstColor(reg, [color.r, color.g, color.b]));
-                        (reg, Type::Color)
-                    } else {
-                        let parsed: f32 = value.parse().map_err(|_| {
-                            anyhow::anyhow!("invalid --param value for {}: {value}", info.name)
-                        })?;
-                        let reg = compiler.alloc();
-                        compiler.instrs.push(Instr::ConstFloat(reg, parsed));
-                        (reg, Type::Float)
-                    }
-                } else {
-                    compiler.compile_expr(default)?
-                };
-                compiler.vars.insert(info.name.clone(), (reg, ty, false));
-            }
+            compile_prelude(&mut compiler, ast, &validated_overrides)?;
             compiler.compile_stmts(&material.texture_stmts)?;
             let has_output = compiler
                 .instrs
@@ -2626,14 +3518,19 @@ pub fn print_ir(program: &Program) -> String {
 
 pub fn lint(source: &str) -> Result<Vec<String>> {
     let ast = parse(source)?;
+    let map = SourceMap::new(source);
+    let function_index = build_function_index(&ast)?;
+    validate_params(&ast, &HashMap::new())?;
     let mut warnings = Vec::new();
     for layer in &ast.scene.layers {
         let mut compiler = Compiler {
             source,
+            map: map.clone(),
             instrs: Vec::new(),
-            vars: HashMap::new(),
+            scopes: vec![HashMap::new()],
             next_reg: 0,
             functions: &ast.functions,
+            function_index: &function_index,
             palettes: &ast.scene.palettes,
             call_stack: Vec::new(),
             return_slot: None,
@@ -2642,14 +3539,11 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             used_vars: HashSet::new(),
             declared: Vec::new(),
         };
-        for (info, default) in &ast.params {
-            let (reg, ty) = compiler.compile_expr(default)?;
-            compiler.vars.insert(info.name.clone(), (reg, ty, false));
-        }
+        compile_prelude(&mut compiler, &ast, &HashMap::new())?;
         compiler.compile_stmts(&layer.statements)?;
         for (name, span) in &compiler.declared {
             if !compiler.used_vars.contains(name) {
-                let (line, col) = line_col(source, span.start);
+                let (line, col) = map.line_col(source, span.start);
                 warnings.push(format!(
                     "warning: unused variable '{name}' in layer '{}' at {line}:{col}",
                     layer.name
@@ -3360,9 +4254,9 @@ fn sccp_states(instrs: &[Instr], registers: u16, seed: u64) -> Vec<Option<Vec<La
         }
         let block = &blocks[block_index];
         let mut state = entry[block_index].clone();
-        for pc in block.start..block.end {
-            if let Some(result) = eval_const(instrs[pc], &state, seed)
-                && let Some(dest) = instr_dest(instrs[pc])
+        for instr in &instrs[block.start..block.end] {
+            if let Some(result) = eval_const(*instr, &state, seed)
+                && let Some(dest) = instr_dest(*instr)
                 && (dest as usize) < width
             {
                 state[dest as usize] = result;
@@ -3416,10 +4310,10 @@ fn sccp_states(instrs: &[Instr], registers: u16, seed: u64) -> Vec<Option<Vec<La
             continue;
         }
         let mut state = entry[index].clone();
-        for pc in block.start..block.end {
-            per_pc[pc] = Some(state.clone());
-            if let Some(result) = eval_const(instrs[pc], &state, seed)
-                && let Some(dest) = instr_dest(instrs[pc])
+        for (offset, instr) in instrs[block.start..block.end].iter().enumerate() {
+            per_pc[block.start + offset] = Some(state.clone());
+            if let Some(result) = eval_const(*instr, &state, seed)
+                && let Some(dest) = instr_dest(*instr)
                 && (dest as usize) < width
             {
                 state[dest as usize] = result;
@@ -3492,8 +4386,8 @@ fn pass_unreachable(instrs: &mut Vec<Instr>) -> usize {
     let mut keep = vec![false; instrs.len()];
     let mut removed = 0usize;
     for (index, block) in blocks.iter().enumerate() {
-        for pc in block.start..block.end {
-            keep[pc] = reachable[index];
+        for slot in &mut keep[block.start..block.end] {
+            *slot = reachable[index];
             if !reachable[index] {
                 removed += 1;
             }
@@ -4648,7 +5542,7 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
             let builtin = r.u8()?;
             let argc = r.u8()?;
             let args = [r.u16()?, r.u16()?, r.u16()?, r.u16()?];
-            if builtin as usize >= BUILTINS.len() {
+            if builtin as usize >= BUILTIN_SIGS.len() {
                 bail!("invalid builtin index in .pfc: {builtin}");
             }
             Instr::CallBuiltin(out, builtin, args, argc)
@@ -5219,7 +6113,7 @@ pub(crate) fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
 }
 
 /// Builtin evaluation dispatched by bytecode builtin id (index
-/// into `BUILTINS`; ids are part of the .pfc format, append-only).
+/// into `BUILTIN_SIGS`; ids are part of the .pfc format, append-only).
 /// Arguments are a fixed-size stack array plus `argc`: no heap
 /// allocation, no name string match in the pixel loop. Ids 21
 /// (remap), 49 (gradient), 50 (sample_field) and 52 (palette) are
@@ -5392,7 +6286,7 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
 /// by bytecode builtin id.
 #[cfg(feature = "jit")]
 pub(crate) fn builtin_value(id: usize, seed: u64, args: &[[f32; 4]; 4], argc: usize) -> [f32; 4] {
-    if id < BUILTINS.len() {
+    if id < BUILTIN_SIGS.len() {
         call_builtin_id(seed, id as u8, args, argc).v
     } else {
         [0.0; 4]
@@ -6400,7 +7294,7 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
                 ));
             }
             Instr::CallBuiltin(out, builtin, args, argc) => {
-                let name = BUILTINS[builtin as usize].0;
+                let name = BUILTIN_SIGS[builtin as usize].name;
                 let a = reg(args[0]);
                 let b = reg(args[1]);
                 let c = reg(args[2]);
@@ -7239,14 +8133,14 @@ scene "LoopPalette" {
 
     #[test]
     fn builtin_id_dispatch_matches_table() {
-        // Spot-check ids against BUILTINS order (bytecode format).
+        // Spot-check ids against BUILTIN_SIGS order (bytecode format).
         let args = [
             [0.5f32, 0.25, 0.0, 0.0],
             [2.0, 0.0, 0.0, 0.0],
             [0.75, 0.0, 0.0, 0.0],
             [0.0; 4],
         ];
-        let id_of = |name: &str| BUILTINS.iter().position(|(n, _, _)| *n == name).unwrap() as u8;
+        let id_of = |name: &str| BUILTIN_SIGS.iter().position(|sig| sig.name == name).unwrap() as u8;
         assert_eq!(
             call_builtin_id(1, id_of("sin"), &args, 1).v[0],
             0.5f32.sin()
@@ -7323,5 +8217,344 @@ scene "LoopPalette" {
         for level in &levels {
             assert_eq!(level.1, levels[0].1, "stale-constant fold changed pixels");
         }
+    }
+    #[test]
+    fn builtin_signatures_typecheck_every_builtin() {
+        // V3 PR5: every builtin in the centralized table has a
+        // valid call that compiles and an invalid call the
+        // typechecker rejects. Coverage is asserted against the
+        // table itself so a new builtin cannot skip this test.
+        let valid: &[(&str, &str)] = &[
+            ("sin", "sin(0.5)"),
+            ("cos", "cos(0.5)"),
+            ("abs", "abs(0.5)"),
+            ("exp", "exp(0.5)"),
+            ("sqrt", "sqrt(0.5)"),
+            ("length", "length(uv)"),
+            ("mix", "mix(0.0, 1.0, 0.5)"),
+            ("clamp", "clamp(0.5, 0.0, 1.0)"),
+            ("smoothstep", "smoothstep(0.0, 1.0, 0.5)"),
+            ("vec2", "vec2(0.5)"),
+            ("pow", "pow(2.0, 3.0)"),
+            ("min", "min(1.0, 2.0)"),
+            ("max", "max(1.0, 2.0)"),
+            ("fract", "fract(0.5)"),
+            ("floor", "floor(0.5)"),
+            ("noise", "noise(uv)"),
+            ("fbm", "fbm(uv)"),
+            ("tan", "tan(0.5)"),
+            ("atan2", "atan2(1.0, 2.0)"),
+            ("step", "step(0.5, 0.6)"),
+            ("lerp", "lerp(0.0, 1.0, 0.5)"),
+            ("remap", "remap(0.5, 0.0, 1.0, 0.0, 2.0)"),
+            ("luminance", "luminance(#FF0000)"),
+            ("rgb", "rgb(1.0, 0.0, 0.0)"),
+            ("hsv", "hsv(0.5, 1.0, 1.0)"),
+            ("vec3", "vec3(0.5)"),
+            ("ceil", "ceil(0.5)"),
+            ("round", "round(0.5)"),
+            ("sign", "sign(0.5)"),
+            ("log", "log(0.5)"),
+            ("saturate", "saturate(0.5)"),
+            ("dot", "dot(uv, uv)"),
+            ("normalize", "normalize(uv)"),
+            ("distance", "distance(uv, uv)"),
+            ("rotate", "rotate(uv, 0.5)"),
+            ("random", "random(uv)"),
+            ("worley", "worley(uv)"),
+            ("ridged", "ridged(uv)"),
+            ("curl", "curl(uv)"),
+            ("glow", "glow(0.5, 1.0)"),
+            ("sd_circle", "sd_circle(uv, 0.5)"),
+            ("sd_box", "sd_box(uv, vec2(0.5))"),
+            ("sd_ring", "sd_ring(uv, 0.5, 0.1)"),
+            ("sd_segment", "sd_segment(uv, uv, uv, 0.1)"),
+            ("sdf_union", "sdf_union(0.1, 0.2)"),
+            ("sdf_smooth_union", "sdf_smooth_union(0.1, 0.2, 0.3)"),
+            ("sdf_intersection", "sdf_intersection(0.1, 0.2)"),
+            ("sdf_difference", "sdf_difference(0.1, 0.2)"),
+            ("float", "float(1)"),
+            ("gradient", "gradient(ramp, 0.5)"),
+            ("sample_field", "sample_field(uv)"),
+            ("domain_warp", "domain_warp(uv, 1.0)"),
+            ("palette", "palette(ramp, 0.5)"),
+        ];
+        let invalid: &[(&str, &str)] = &[
+            ("sin", "sin(uv)"),
+            ("cos", "cos(uv)"),
+            ("abs", "abs(#FF0000)"),
+            ("exp", "exp(uv)"),
+            ("sqrt", "sqrt(uv)"),
+            ("length", "length(0.5)"),
+            ("mix", "mix(uv, #FF0000, 0.5)"),
+            ("clamp", "clamp(uv, 0.0, 1.0)"),
+            ("smoothstep", "smoothstep(0.0, 1.0, uv)"),
+            ("vec2", "vec2(uv)"),
+            ("pow", "pow(uv, 2.0)"),
+            ("min", "min(uv, 1.0)"),
+            ("max", "max(1.0, uv)"),
+            ("fract", "fract(uv)"),
+            ("floor", "floor(uv)"),
+            ("noise", "noise(0.5)"),
+            ("fbm", "fbm(0.5)"),
+            ("tan", "tan(uv)"),
+            ("atan2", "atan2(uv, 1.0)"),
+            ("step", "step(uv, 0.5)"),
+            ("lerp", "lerp(#FF0000, uv, 0.5)"),
+            ("remap", "remap(uv, 0.0, 1.0, 0.0, 1.0)"),
+            ("luminance", "luminance(0.5)"),
+            ("rgb", "rgb(uv, 0.0, 0.0)"),
+            ("hsv", "hsv(0.5, uv, 1.0)"),
+            ("vec3", "vec3(uv)"),
+            ("ceil", "ceil(uv)"),
+            ("round", "round(uv)"),
+            ("sign", "sign(uv)"),
+            ("log", "log(uv)"),
+            ("saturate", "saturate(uv)"),
+            ("dot", "dot(uv, vec3(1.0))"),
+            ("normalize", "normalize(0.5)"),
+            ("distance", "distance(uv, vec3(1.0))"),
+            ("rotate", "rotate(0.5, 1.0)"),
+            ("random", "random(0.5)"),
+            ("worley", "worley(0.5)"),
+            ("ridged", "ridged(0.5)"),
+            ("curl", "curl(0.5)"),
+            ("glow", "glow(uv, 1.0)"),
+            ("sd_circle", "sd_circle(0.5, 1.0)"),
+            ("sd_box", "sd_box(uv, 0.5)"),
+            ("sd_ring", "sd_ring(uv, 0.5, uv)"),
+            ("sd_segment", "sd_segment(uv, uv, 0.5, 0.1)"),
+            ("sdf_union", "sdf_union(uv, 1.0)"),
+            ("sdf_smooth_union", "sdf_smooth_union(0.1, 0.2, uv)"),
+            ("sdf_intersection", "sdf_intersection(uv, 1.0)"),
+            ("sdf_difference", "sdf_difference(0.1, uv)"),
+            ("float", "float(uv)"),
+            ("gradient", "gradient(ramp, uv)"),
+            ("sample_field", "sample_field(0.5)"),
+            ("domain_warp", "domain_warp(0.5, 1.0)"),
+            ("palette", "palette(ramp, uv)"),
+        ];
+        let table_names = builtin_names();
+        assert_eq!(
+            valid.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            table_names,
+            "valid-call table must cover every builtin in table order"
+        );
+        assert_eq!(
+            invalid.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            table_names,
+            "invalid-call table must cover every builtin in table order"
+        );
+        let wrap = |expr: &str| {
+            format!(
+                "scene \"t\" {{ resolution 8 x 8; seed 1; \
+                 palette ramp {{ #000000, #FFFFFF }} \
+                 layer m {{ let v = {expr}; color = rgb(0.1, 0.2, 0.3); }} }}"
+            )
+        };
+        for (name, expr) in valid {
+            compile(&wrap(expr)).unwrap_or_else(|error| {
+                panic!("valid {name} call {expr} rejected: {error}")
+            });
+        }
+        for (name, expr) in invalid {
+            let error = compile(&wrap(expr))
+                .err()
+                .unwrap_or_else(|| panic!("invalid {name} call {expr} compiled"));
+            let text = error.to_string();
+            assert!(
+                text.contains("E0402") || text.contains("E0601"),
+                "invalid {name} call {expr} error lacks type/arity code: {text}"
+            );
+        }
+        // Signature table sanity: labels the LSP shows.
+        assert_eq!(builtin_param_labels("fbm"), vec!["p", "[octaves]"]);
+        assert_eq!(builtin_param_labels("random"), vec!["p", "[salt]"]);
+        assert_eq!(builtin_param_labels("hsv"), vec!["h", "s", "v"]);
+    }
+
+    #[test]
+    fn named_arguments_reorder_and_validate() {
+        let wrap = |body: &str| {
+            format!(
+                "fn add(a: float, b: float) -> float {{ return a - b; }} \
+                 scene \"t\" {{ resolution 8 x 8; seed 1; \
+                 palette ramp {{ #000000, #FFFFFF }} \
+                 layer m {{ {body} }} }}"
+            )
+        };
+        // Reordered named args for builtin, palette sampling and
+        // user functions; omitted optional before a provided one.
+        compile(&wrap(
+            "let v = clamp(max: 1.0, x: 0.5, min: 0.0); \
+             let c = gradient(t: 0.5, palette: ramp); \
+             let d = add(b: 2.0, a: 5.0); \
+             let w = vec3(x: 1.0, z: 3.0); \
+             color = c * v * d * w.z;",
+        ))
+        .expect("reordered named arguments compile");
+        for (body, needle) in [
+            (
+                "let v = clamp(x: 0.5, x: 0.6, min: 0.0, max: 1.0); color = rgb(v, v, v);",
+                "duplicate argument 'x'",
+            ),
+            (
+                "let v = clamp(x: 0.5, min: 0.0, max: 1.0, foo: 2.0); color = rgb(v, v, v);",
+                "unknown argument 'foo'",
+            ),
+            (
+                "let v = clamp(x: 0.5, min: 0.0); color = rgb(v, v, v);",
+                "missing required argument(s) 'max'",
+            ),
+            ("let v = sin(0.5, 0.6); color = rgb(v, v, v);", "too many arguments"),
+            (
+                "let v = add(a: 1.0); color = rgb(v, v, v);",
+                "missing required argument(s) 'b'",
+            ),
+        ] {
+            let error = compile(&wrap(body)).err().expect("invalid call compiles");
+            assert!(
+                error.to_string().contains(needle),
+                "expected {needle:?} in: {error}"
+            );
+            assert!(error.to_string().contains("E0601"), "{error}");
+        }
+    }
+
+    #[test]
+    fn param_overrides_are_enforced() {
+        let source = "param scale: float = 1.0 range(0.0, 4.0); \
+            param tint: color = #FF0000; \
+            param offset: vec2 = vec2(0.1, 0.2); \
+            param enabled: bool = true; \
+            param count: int = 3 range(1.0, 8.0); \
+            scene \"t\" { resolution 8 x 8; seed 1; layer m { \
+            color = tint * scale * offset.x; } }";
+        let ok: HashMap<String, String> = [
+            ("scale", "2.5"),
+            ("tint", "#00FF88"),
+            ("offset", "0.5, -0.25"),
+            ("enabled", "false"),
+            ("count", "4"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        compile_with(source, &ok).expect("valid overrides compile");
+        for (name, value, needle) in [
+            ("nope", "1.0", "unknown param override 'nope'"),
+            ("scale", "9.0", "outside declared range"),
+            ("scale", "inf", "must be finite"),
+            ("scale", "NaN", "must be finite"),
+            ("scale", "abc", "invalid value 'abc'"),
+            ("tint", "red", "expected a hex color"),
+            ("offset", "0.5", "comma-separated"),
+            ("offset", "0.5, inf", "must be finite"),
+            ("enabled", "yes", "expected true or false"),
+            ("count", "1.5", "not an integer"),
+        ] {
+            let overrides = HashMap::from([(name.to_string(), value.to_string())]);
+            let error = compile_with(source, &overrides)
+                .err()
+                .unwrap_or_else(|| panic!("override {name}={value} compiled"));
+            assert!(
+                error.to_string().contains(needle),
+                "override {name}={value}: expected {needle:?} in: {error}"
+            );
+        }
+        // Declaration-side enforcement.
+        for (bad, needle) in [
+            (
+                "param a: float = 1.0; param a: float = 2.0; \
+                 scene \"t\" { resolution 8 x 8; layer m { color = rgb(a, a, a); } }",
+                "duplicate param name 'a'",
+            ),
+            (
+                "param a: color = 0.5; \
+                 scene \"t\" { resolution 8 x 8; layer m { color = a; } }",
+                "declared color but its default is a number",
+            ),
+            (
+                "param a: float = 9.0 range(0.0, 4.0); \
+                 scene \"t\" { resolution 8 x 8; layer m { color = rgb(a, a, a); } }",
+                "outside declared range",
+            ),
+            (
+                "param a: float = 1.0 range(4.0, 0.0); \
+                 scene \"t\" { resolution 8 x 8; layer m { color = rgb(a, a, a); } }",
+                "invalid range",
+            ),
+            (
+                "fn f(x: float) -> float { return x; } \
+                 fn f(x: float) -> float { return x; } \
+                 scene \"t\" { resolution 8 x 8; layer m { color = rgb(f(1.0), 0.0, 0.0); } }",
+                "duplicate function name 'f'",
+            ),
+        ] {
+            let error = compile(bad).err().expect("bad declaration compiles");
+            assert!(
+                error.to_string().contains(needle),
+                "expected {needle:?} in: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn lexer_and_parser_report_multiple_diagnostics() {
+        let lex_error = compile(
+            "scene \"t\" { resolution 8 x 8; layer m { \
+             let a = @; let b = $; color = rgb(1.0, 0.0, 0.0); } }",
+        )
+        .err()
+        .expect("bad characters compile")
+        .to_string();
+        assert!(
+            lex_error.matches("error[E0101]").count() >= 2,
+            "lexer should report both bad characters: {lex_error}"
+        );
+        let parse_error = compile(
+            "scene \"t\" { resolution 8 x 8; layer m { \
+             let a = ; let b = ; color = rgb(1.0, 0.0, 0.0); } }",
+        )
+        .err()
+        .expect("bad statements compile")
+        .to_string();
+        assert!(
+            parse_error.matches("error[E0201]").count() >= 2,
+            "parser should recover and report both statements: {parse_error}"
+        );
+    }
+
+    #[test]
+    fn source_map_resolves_lines_and_columns() {
+        let source = "one\ntwo\nthree";
+        let map = SourceMap::new(source);
+        assert_eq!(map.line_col(source, 0), (1, 1));
+        assert_eq!(map.line_col(source, 5), (2, 2));
+        assert_eq!(map.line_col(source, 8), (3, 1));
+        assert_eq!(map.line_text(source, 2), "two");
+        assert_eq!(map.line_text(source, 3), "three");
+        assert_eq!(map.line_text(source, 9), "");
+    }
+
+    #[test]
+    fn scoped_environments_shadow_without_clobbering() {
+        // Function parameters/locals and loop variables live in
+        // pushed scopes: outer bindings survive the call/loop.
+        let source = "fn bump(x: float) -> float { let y = x + 1.0; return y; } \
+            scene \"t\" { resolution 8 x 8; seed 1; layer m { \
+            let x = 10.0; let a = bump(1.0); \
+            let i = 5.0; var total = 0.0; \
+            for i in 0..3 { total += 1.0; } \
+            color = rgb(x * 0.01, a * 0.1, i * 0.1 + total * 0.01); } }";
+        let program = compile(source).expect("scoped program compiles");
+        let fb = render_scaled(&program, 8, 8);
+        let pixel = fb.pixels[0];
+        assert!((pixel.r - 0.1).abs() < 0.01, "outer x clobbered: {pixel:?}");
+        assert!((pixel.g - 0.2).abs() < 0.01, "bump result wrong: {pixel:?}");
+        assert!(
+            (pixel.b - 0.53).abs() < 0.01,
+            "outer i clobbered or loop wrong: {pixel:?}"
+        );
     }
 }

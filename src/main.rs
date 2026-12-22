@@ -1408,7 +1408,9 @@ fn parse_param_overrides(params: &[String]) -> Result<std::collections::HashMap<
         let Some((name, value)) = param.split_once('=') else {
             anyhow::bail!("--param expects name=value, got {param}");
         };
-        map.insert(name.to_string(), value.to_string());
+        if map.insert(name.to_string(), value.to_string()).is_some() {
+            anyhow::bail!("duplicate --param for '{name}'");
+        }
     }
     Ok(map)
 }
@@ -1700,6 +1702,11 @@ fn script_run_backend(
 ) -> Result<()> {
     let overrides = parse_param_overrides(params)?;
     let program = if file.extension().is_some_and(|e| e == "pfc") {
+        if !overrides.is_empty() {
+            anyhow::bail!(
+                "--param overrides need the .pf source (parameters are baked into .pfc bytecode); recompile from source with the new values"
+            );
+        }
         prismforge::script::decode(&std::fs::read(file)?)?
     } else {
         let source = load_script_source(file)?;

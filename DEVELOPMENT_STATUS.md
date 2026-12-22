@@ -142,6 +142,22 @@ superinstructions, register liveness allocation, SIMD), not
 more folding. Optimize cost is small except stress (SCCP/CSE
 over 472 instrs).
 
+### PR5 typed frontend contracts
+Centralized builtin signature table (53 builtins: param names,
+types, optionality, return) drives typechecker + LSP; valid and
+invalid call tests cover every builtin with table-coverage
+assertions. Named arguments validated/reordered (builtins,
+gradient/palette, user functions; E0601 on unknown/duplicate/
+missing/too-many). Param overrides enforced in compile_with for
+CLI/Studio/playground/serve/wasm (type/range/finite, color/vec/
+bool/int formats; duplicate --param and --param on .pfc are CLI
+errors). SourceMap binary-search diagnostics; lexer/parser
+multi-error recovery (<=10). Indexed function lookup; scoped
+environments replace var-map cloning on inline (shadowing tested).
+Breaking by design: previously-accepted wrong-type builtin calls
+now fail; random param renamed seed->p, hsv params h/s/v.
+Type errors remain single-diagnostic (recovery is lexer/parser).
+
 ## V1 (complete, CI-verified)
 100 procedural generators, 50 palettes, batch/resume/similarity,
 contact sheets, metadata, SDF ray marching, formats
