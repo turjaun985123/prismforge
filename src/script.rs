@@ -11333,7 +11333,7 @@ scene "LoopPalette" {
              var t = T { pos: vec2(0.25, 0.5), rot: 0.75 }; \
              t.rot += 0.25; t.pos.x = 0.5; \
              let colors = [#FF0000, #00FF00, #0000FF]; \
-             let picked = colors[9]; \
+             let idx = 9; let picked = colors[idx]; \
              color = rgb(t.pos.x, t.pos.y, picked.b * t.rot); } }",
             (0.5, 0.5, 1.0),
         );
