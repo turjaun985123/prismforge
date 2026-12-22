@@ -3783,13 +3783,12 @@ impl<'a> Compiler<'a> {
                 }
                 self.assign_lanes(span, reg, ty, field, op, value_reg, value_ty)
             }
-            (Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color, CompiledSeg::Index(index_reg, constant)) => {
+            (
+                Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color,
+                CompiledSeg::Index(index_reg, constant),
+            ) => {
                 if !rest.is_empty() {
-                    return Err(self.error(
-                        span,
-                        "E0402",
-                        "cannot assign through a vector lane",
-                    ));
+                    return Err(self.error(span, "E0402", "cannot assign through a vector lane"));
                 }
                 let lanes = ty.lanes() as u16;
                 if let Some(constant) = constant {
@@ -11319,7 +11318,7 @@ scene "LoopPalette" {
              let colors = [#FF0000, #00FF00, #0000FF]; \
              let picked = colors[9]; \
              color = rgb(t.pos.x, t.pos.y, picked.b * t.rot); } }",
-            [0.5, 0.5, 1.0],
+            (0.5, 0.5, 1.0),
         );
         // Array of structs, struct with array field, .len, fn
         // param/return of struct type, nested path assignment.
@@ -11332,7 +11331,7 @@ scene "LoopPalette" {
              rig.points[1].y = 0.25; \
              let n = rig.points.len; \
              color = rgb(rig.points[0].x, rig.points[1].y, float(n) * rig.gain); } }",
-            [0.25, 0.25, 1.0],
+            (0.25, 0.25, 1.0),
         );
         // Dynamic index assignment + lane assignment.
         assert_pixel(
@@ -11341,7 +11340,7 @@ scene "LoopPalette" {
              let i = 1; values[i] = 0.6; values[0] += 0.4; \
              var v = vec3(0.0, 0.5, 0.25); v.x = values[1]; v.zy = vec2(0.75, 0.5); \
              color = rgb(v.x, v.y, v.z); } }",
-            [0.6, 0.5, 0.75],
+            (0.6, 0.5, 0.75),
         );
         // Value semantics: copying a struct does not alias.
         assert_pixel(
@@ -11349,7 +11348,7 @@ scene "LoopPalette" {
              scene \"t\" { resolution 1 x 1; layer m { \
              var a = T { x: 0.25 }; let b = a; a.x = 1.0; \
              color = rgb(b.x, a.x, 0.0); } }",
-            [0.25, 1.0, 0.0],
+            (0.25, 1.0, 0.0),
         );
         // Invalid programs.
         for source in [
