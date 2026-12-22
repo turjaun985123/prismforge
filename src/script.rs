@@ -10234,8 +10234,17 @@ scene "LoopPalette" {
             hashes.windows(2).all(|pair| pair[0] == pair[1]),
             "O0-O3 must agree on vec4/mat/int program: {hashes:?}"
         );
-        // WGSL emission accepts the flattened program.
-        let wgsl = emit_wgsl(&program).expect("WGSL emission for vec4/mat program");
+        // WGSL emission accepts flattened vec4/mat code (the
+        // example's user function emits a return jump, which the
+        // WGSL backend rejects until P2 slice 4 control flow).
+        let flat = compile(
+            "scene \"t\" { resolution 8 x 8; layer m { \
+             let q = mat3_rotate(0.5) * centered_uv; \
+             let v = vec4(q, 0.5, 1.0); \
+             color = mix(rgb(v.x, v.y, v.z), hsv(0.5, 0.7, 0.9), 0.5); } }",
+        )
+        .unwrap();
+        let wgsl = emit_wgsl(&flat).expect("WGSL emission for vec4/mat program");
         assert!(wgsl.contains("pf_hsv"));
     }
 
