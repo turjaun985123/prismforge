@@ -354,8 +354,8 @@ fn verify_stream(
             changed = false;
             for block in &cfg.blocks {
                 let mut defined = in_sets[block.id].clone();
-                for index in block.start..block.end {
-                    if let Some(register) = dest(instrs[index]) {
+                for instr in &instrs[block.start..block.end] {
+                    if let Some(register) = dest(*instr) {
                         defined.insert(register);
                     }
                 }
@@ -377,13 +377,13 @@ fn verify_stream(
                 continue;
             }
             let mut defined = in_sets[block.id].clone();
-            for index in block.start..block.end {
-                for source in sources(instrs[index]) {
+            for instr in &instrs[block.start..block.end] {
+                for source in sources(*instr) {
                     if !defined.contains(&source) {
                         report.possibly_undefined += 1;
                     }
                 }
-                if let Some(register) = dest(instrs[index]) {
+                if let Some(register) = dest(*instr) {
                     defined.insert(register);
                 }
             }

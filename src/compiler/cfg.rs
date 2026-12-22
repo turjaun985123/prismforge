@@ -70,8 +70,8 @@ pub(crate) fn build_cfg(instrs: &[Instr]) -> Cfg {
             Some(block_of[instruction])
         }
     };
-    for id in 0..blocks.len() {
-        let last = blocks[id].end - 1;
+    for block in blocks.iter_mut() {
+        let last = block.end - 1;
         let mut successors = Vec::new();
         match instrs[last] {
             Instr::Jump(target) => {
@@ -95,10 +95,13 @@ pub(crate) fn build_cfg(instrs: &[Instr]) -> Cfg {
         }
         successors.sort_unstable();
         successors.dedup();
-        blocks[id].successors = successors;
+        block.successors = successors;
     }
-    for id in 0..blocks.len() {
-        let successors = blocks[id].successors.clone();
+    let edges: Vec<(usize, Vec<usize>)> = blocks
+        .iter()
+        .map(|block| (block.id, block.successors.clone()))
+        .collect();
+    for (id, successors) in edges {
         for successor in successors {
             blocks[successor].predecessors.push(id);
         }
