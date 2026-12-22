@@ -1,0 +1,43 @@
+program        = { import | function | param | const | material } scene ;
+import         = "import" string ";" ;
+function       = "fn" ident "(" [ param { "," param } ] ")" [ "->" type ] block ;
+param          = ident ":" type ;
+param_decl     = "param" ident ":" type "=" expr [ "range" "(" number "," number ")" ] ";" ;
+const_decl     = "const" ident [ ":" type ] "=" expr ";" ;
+material       = "material" ident "{" { material_prop } "}" ;
+scene          = "scene" string "{" { scene_item } "}" ;
+scene_item     = resolution | seed | background | palette | layer | shape
+               | effects | export | metadata | particles | simulation
+               | camera | environment | object3d | light | material ;
+resolution     = "resolution" int "x" int ";" ;
+seed           = "seed" int ";" ;
+background     = "background" color ";" ;
+palette        = "palette" ident "{" color { "," color } [ "," ] "}" ;
+layer          = "layer" ident "{" { "blend" ident ";" | "opacity" number ";" | statement } "}" ;
+shape          = ("circle"|"rectangle"|"ring"|"line") [ ident ] "{" { ident expr ";" } "}" ;
+effects        = "effects" "{" { ident "(" [ args ] ")" ";" } "}" ;
+export         = "export" string ( ";" | block ) ;
+metadata       = "metadata" "{" { ident ( string | "[" { string } "]" | ident ) ";" } "}" ;
+particles      = "particles" ident "{" { ident ( number | color ) ";" } "}" ;
+simulation     = "simulation" ident "{" { sim_prop } "}" ;
+statement      = let | var | assignment | color_assign | alpha_assign
+               | if_stmt | for_stmt | return_stmt ;
+let            = "let" ident [ ":" type ] "=" expr ";" ;
+var            = "var" ident [ ":" type ] "=" expr ";" ;
+assignment     = ident ("="|"+="|"-="|"*="|"/=") expr ";" ;
+if_stmt        = "if" expr block [ "else" ( block | if_stmt ) ] ;
+for_stmt       = "for" ident "in" expr ".." expr block ;
+return_stmt    = "return" expr ";" ;
+block          = "{" { statement } "}" ;
+expr           = or_expr ;
+or_expr        = and_expr { "||" and_expr } ;
+and_expr       = cmp_expr { "&&" cmp_expr } ;
+cmp_expr       = add_expr { ("<"|">"|"<="|">="|"=="|"!=") add_expr } ;
+add_expr       = mul_expr { ("+"|"-") mul_expr } ;
+mul_expr       = unary { ("*"|"/"|"%") unary } ;
+unary          = ("-"|"!") unary | postfix ;
+postfix        = primary { "." ident } ;
+primary        = number | color | "true" | "false" | ident
+               | ident "(" [ arg { "," arg } ] ")" | "(" expr ")" ;
+arg            = [ ident ":" ] expr ;
+type           = "float" | "int" | "bool" | "vec2" | "vec3" | "color" ;

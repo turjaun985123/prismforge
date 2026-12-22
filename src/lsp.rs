@@ -163,7 +163,10 @@ mod tests {
     fn extracts_fields() {
         let json = r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"uri":"file:///a.pf","text":"scene \"x\" {}"}}"#;
         assert_eq!(extract_id(json).as_deref(), Some("7"));
-        assert_eq!(extract_string(json, "method").as_deref(), Some("initialize"));
+        assert_eq!(
+            extract_string(json, "method").as_deref(),
+            Some("initialize")
+        );
         assert_eq!(extract_string(json, "uri").as_deref(), Some("file:///a.pf"));
     }
 }

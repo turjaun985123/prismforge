@@ -49,6 +49,78 @@ q.oninput=draw;cat.onchange=draw;go.onclick=draw;
 load();
 </script></body></html>"#;
 
+
+const STUDIO_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
+<title>PrismForge Studio</title><style>
+body{background:#101014;color:#eee;font-family:system-ui;margin:20px}
+h1{font-weight:600} textarea{width:100%;height:340px;background:#17171d;color:#d6f5d6;
+border:1px solid #333;border-radius:10px;padding:12px;font-family:ui-monospace,monospace}
+button,select{background:#23232c;color:#eee;border:1px solid #444;border-radius:8px;padding:8px 14px}
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+img{width:100%;border-radius:10px;background:#222}
+#diag{white-space:pre-wrap;color:#ff9c9c;font-family:ui-monospace,monospace}
+label{display:block;margin:6px 0}
+</style></head><body>
+<h1>PrismForge Studio — PrismScript</h1>
+<p><select id="examples"></select> <button id="run">Compile &amp; Render</button></p>
+<div class="layout">
+<div><textarea id="code" spellcheck="false"></textarea>
+<div id="params"></div><div id="diag"></div></div>
+<div><img id="preview" alt="preview"></div>
+</div>
+<script>
+const code=document.getElementById('code'), diag=document.getElementById('diag'),
+preview=document.getElementById('preview'), paramsEl=document.getElementById('params');
+let paramValues={};
+async function loadExamples(){
+  const list=await (await fetch('/api/examples')).json();
+  const sel=document.getElementById('examples');
+  for(const name of list){const o=document.createElement('option');o.value=name;o.textContent=name;sel.appendChild(o);}
+  sel.onchange=async()=>{code.value=await (await fetch('/api/example/'+sel.value)).text();refreshParams();render();};
+  code.value=await (await fetch('/api/example/first')).text();
+  refreshParams();render();
+}
+async function refreshParams(){
+  const res=await fetch('/api/params',{method:'POST',body:code.value});
+  const data=await res.json();
+  paramsEl.innerHTML='';paramValues={};
+  for(const p of (data.parameters||[])){
+    if(p.type!=='float')continue;
+    const label=document.createElement('label');
+    const min=p.min??0,max=p.max??10,val=parseFloat(p.default)||0;
+    label.textContent=p.name+' ';
+    const slider=document.createElement('input');
+    slider.type='range';slider.min=min;slider.max=max;slider.step=(max-min)/100;slider.value=val;
+    paramValues[p.name]=val;
+    slider.oninput=()=>{paramValues[p.name]=slider.value;render();};
+    label.appendChild(slider);paramsEl.appendChild(label);
+  }
+}
+async function render(){
+  const query=Object.entries(paramValues).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');
+  const res=await fetch('/api/run'+(query?'?'+query:''),{method:'POST',body:code.value});
+  if(res.ok){diag.textContent='';preview.src=URL.createObjectURL(await res.blob());}
+  else{const data=await res.json();diag.textContent=data.error||'compile error';}
+}
+document.getElementById('run').onclick=()=>{refreshParams();render();};
+loadExamples();
+</script></body></html>"#;
+
+const STUDIO_EXAMPLES: &[(&str, &str)] = &[
+    ("first", include_str!("../examples/first.pf")),
+    ("warp", include_str!("../examples/warp.pf")),
+    ("nebula", include_str!("../examples/nebula.pf")),
+    ("aurora", include_str!("../examples/aurora.pf")),
+    ("liquid", include_str!("../examples/liquid.pf")),
+    ("studio-gold", include_str!("../examples/studio-gold.pf")),
+];
+
+fn json_escape(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
 fn designs_json() -> String {
     let items: Vec<String> = generator_infos()
         .iter()
@@ -79,11 +151,27 @@ fn respond(stream: &mut std::net::TcpStream, status: &str, content_type: &str, b
 }
 
 fn handle(mut stream: std::net::TcpStream) {
-    let mut buf = [0u8; 4096];
-    let n = match stream.read(&mut buf) {
+    let mut buf = vec![0u8; 65536];
+    let mut n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,
         _ => return,
     };
+    // Read the full body when Content-Length exceeds the first chunk.
+    let header_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+    if let Some(length) = header_text.lines().find_map(|line| {
+        line.to_lowercase()
+            .strip_prefix("content-length:")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+    }) {
+        let header_end = header_text.find("\r\n\r\n").map_or(n, |pos| pos + 4);
+        while n - header_end.min(n) < length && n < buf.len() {
+            match stream.read(&mut buf[n..]) {
+                Ok(0) => break,
+                Ok(read) => n += read,
+                Err(_) => break,
+            }
+        }
+    }
     let request = String::from_utf8_lossy(&buf[..n]);
     let path = request
         .lines()
@@ -95,7 +183,80 @@ fn handle(mut stream: std::net::TcpStream) {
         Some((r, q)) => (r.to_string(), q.to_string()),
         None => (path.clone(), String::new()),
     };
-    if route == "/" {
+    let method = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or("GET")
+        .to_string();
+    let body = request
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
+    if route == "/studio" {
+        respond(&mut stream, "200 OK", "text/html; charset=utf-8", STUDIO_PAGE.as_bytes());
+    } else if route == "/api/examples" {
+        let names: Vec<String> = STUDIO_EXAMPLES
+            .iter()
+            .map(|(name, _)| format!("\"{name}\""))
+            .collect();
+        respond(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            format!("[{}]", names.join(",")).as_bytes(),
+        );
+    } else if let Some(name) = route.strip_prefix("/api/example/") {
+        match STUDIO_EXAMPLES.iter().find(|(n, _)| n == &name) {
+            Some((_, source)) => {
+                respond(&mut stream, "200 OK", "text/plain; charset=utf-8", source.as_bytes())
+            }
+            None => respond(&mut stream, "404 Not Found", "text/plain", b"unknown example"),
+        }
+    } else if route == "/api/params" && method == "POST" {
+        match crate::script::compile(&body) {
+            Ok(program) => respond(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                crate::script::params_json(&program).as_bytes(),
+            ),
+            Err(error) => respond(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                format!("{{\"parameters\": [], \"error\": \"{}\"}}", json_escape(&error.to_string()))
+                    .as_bytes(),
+            ),
+        }
+    } else if route == "/api/run" && method == "POST" {
+        let mut overrides = std::collections::HashMap::new();
+        for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            if let Some((key, value)) = pair.split_once('=') {
+                overrides.insert(key.to_string(), value.to_string());
+            }
+        }
+        match crate::script::compile_with(&body, &overrides) {
+            Ok(program) => {
+                let fb = crate::script::render_scaled(&program, 960, 540);
+                match encode_bytes(&fb, ImageFormat::Png, 95) {
+                    Ok(bytes) => respond(&mut stream, "200 OK", "image/png", &bytes),
+                    Err(error) => respond(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json",
+                        format!("{{\"error\": \"{}\"}}", json_escape(&error.to_string())).as_bytes(),
+                    ),
+                }
+            }
+            Err(error) => respond(
+                &mut stream,
+                "422 Unprocessable Entity",
+                "application/json",
+                format!("{{\"error\": \"{}\"}}", json_escape(&error.to_string())).as_bytes(),
+            ),
+        }
+    } else if route == "/" {
         respond(
             &mut stream,
             "200 OK",

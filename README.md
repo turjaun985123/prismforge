@@ -11,6 +11,26 @@ the same image, on any thread count and any tile size.
 
 ## Status
 
+**V2 PrismScript is complete (Milestones 1-9, v1.0.0):** write `.pf`
+programs, compile to `.pfc` bytecode, render on CPU VM or GPU (WGSL).
+See `docs/language-reference.md`, `examples/` (50 programs), and
+`DEVELOPMENT_STATUS.md` for the honest feature matrix.
+
+```prismscript
+scene "First Image" {
+    resolution 1280 x 720;
+    layer main {
+        let wave = sin(uv.x * 12.0) + cos(uv.y * 9.0);
+        color = mix(#041122, #00DDEE, wave * 0.25 + 0.5);
+    }
+    export "first.png";
+}
+```
+
+    prismforge run first.pf
+    prismforge compile first.pf -o first.pfc && prismforge render first.pfc
+    prismforge serve   # gallery at /, Studio editor at /studio
+
 Phases 1-7 are implemented (100 generators, SDF 3D, web GUI):
 
 - CPU tile renderer with Rayon parallelism and deterministic seed hierarchy

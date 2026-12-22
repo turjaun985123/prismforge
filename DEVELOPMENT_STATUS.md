@@ -1,87 +1,35 @@
-# PrismForge development status
+# Development Status
 
-Verification policy: GitHub Actions CI only. Nothing is claimed working
-until CI is green on the exact commit and the rendered artifact has been
-inspected.
+## V1 (complete, CI-verified)
+100 procedural generators, 50 palettes, batch/resume/similarity,
+contact sheets, metadata, SDF ray marching, formats
+(JPEG/PNG/WebP/TIFF/BMP), local web GUI, wgpu GPU backend
+(6 design ports, llvmpipe-verified; real-GPU verdict is the user's).
 
-## Phase 1 — functional rendering foundation (CI green 2026-12-21)
+## V2 PrismScript (Milestones 1-9, CI-verified 2026-12-22)
+| Milestone | State |
+|---|---|
+| 1 Minimum compiler | Done: lexer/parser/AST/typecheck/IR/.pfc+verifier/VM |
+| 2 Procedural art language | Done: fn/var/if/for/params/palettes/effects, 10 examples |
+| 3 Toolchain | Done: optimizer, disassemble, inspect, params, explain, fmt, lint, debug, profile, tokens, ast |
+| 4 Layers & geometry | Done: 9 blend modes, alpha, SDF lib, shapes, 25 examples |
+| 5 Simulations & materials | Done: particles, Gray-Scott, materials |
+| 6 3D scene compiler | Done: camera/lights/objects, ray-marched SDF, 50 examples |
+| 7 Productivity | Done: watch, Prism.toml projects, imports, sweep, compile-dir, metadata sidecars, VS Code files, LSP |
+| 8 Advanced backends | Done: WGSL generation + GPU script execution (llvmpipe), measured scalar-vs-batched VM |
+| 9 Studio | Done: /studio editor, /api/run, param sliders, example browser |
 
-- Cargo project, Rust 2024 edition, stable toolchain
-- CLI: `list`, `palettes`, `info`, `render`, `preview`, `benchmark`, `doctor`
-- TOML configuration with defaults < config < CLI precedence
-- Deterministic seed hierarchy (geometry / material / lighting / particle)
-- Linear-RGB framebuffer, tile-band renderer, Rayon parallelism
-- Multisampling with deterministic jitter (quality presets + `--samples`)
-- Procedural noise library: value noise, fbm, ridged multifractal,
-  domain warping, curl, Worley
-- 50 palettes + custom hex palettes, smooth gradient sampling
-- Multi-scale bloom, neutral/Reinhard/ACES tone mapping, grading, vignette
-- Copy-space complexity control (left/right/center/top/bottom)
-- JPEG/PNG atomic export, overwrite protection, dithering
-- JSON manifest with BLAKE3 checksum; stock metadata CSV
-- Technical quality validation (heuristic score + warnings)
-- Contact sheet from previews
-- Generators: obsidian-gold, emerald-aurora, sunset-mountains
-- Tests: per-generator render, determinism across threads/tiles, seed
-  variation, export round trip, aspect ratios, palette validity
-
-## Phase 2 — core visual quality (CI green 2026-12-21)
-
-- 7 more generators (10 total): rose-gold-silk, violet-nebula,
-  cyberpunk-horizon, desert-dunes, liquid-chrome, golden-guilloche,
-  julia-sapphire
-- 18 rule-based art-director profiles (`--profile`, config
-  `composition.profile`); explicit settings override profile defaults
-- Visual fixes from Phase 1 inspection: sunset layer texture and wider
-  pines, aurora curtain width variation
-
-## Phase 3 — commercial workflow (CI green 2026-12-21)
-
-- `batch` (all/category/designs x variations), durable `batch.json`
-  manifest written after every item, per-item failure isolation
-- `resume` with checksum-verified skipping; `random` deterministic picks
-- Similarity fingerprints (aHash + dHash + histogram), `--reject-similar`
-  sends near-duplicates to `review/`; `compare` pairwise report
-- `validate` decoded-image quality report; `metadata` aggregate CSV;
-  `contact-sheet` with optional offline HTML gallery
-- CI-verified: batch 10/10, resume skipped 10 verified, validate
-  0 problems, metadata 10 rows, random 4/4
-
-## Phase 4 — advanced algorithms (CI green 2026-12-21)
-
-- 20 more generators (30 total) across luxury, cosmic, technology,
-  nature, abstract, geometric, optical and particles
-- Simulation scenes: galaxy/cluster particle accumulation, curl-noise
-  smoke and flow-field streamlines, Gray-Scott reaction diffusion
-  (900 steps) — all prepared once into grids, shading stays pure
-- Fractals: Mandelbrot escape-time with orbit trap; kaleidoscope
-  folded-noise mandala; hex lattice, circuit routing, voronoi glass
-
-## Phase 5 — 3D rendering (CI green 2026-12-21)
-
-- SDF ray-marching engine: primitives, CSG/smooth-union, domain
-  repetition, soft shadows, ambient occlusion, fresnel reflection,
-  emissive materials, fog, per-scene cameras
-- 20 more generators (50 total): studio podium, colonnade, towers,
-  corridor, chrome orbs, gold torus, crystals, perfume podium,
-  metaballs, gyroid, Menger sponge, wave/ribbon surfaces, terrain,
-  desert arch, icebergs, volcano, tunnel rings, neon city, ring
-  sculpture
-
-## Phase 6 — complete collection (CI green 2026-12-22)
-
-- 50 more generators (100 total) across luxury, cosmic, technology,
-  nature, abstract, geometric, optical, particles and architecture
-- New techniques: particle streaks/trails, phyllotaxis, multigrid
-  tiling, caustics iteration, neural graph, hologram globe
-
-## Remaining phases
-- Phase 7: benchmarks, optional wgpu backend, optional egui GUI,
-  TIFF/EXR/16-bit export
-
-## Known limitations
-
-- JPEG/PNG 8-bit only; no TIFF/EXR/16-bit yet
-- CPU backend only; `--backend` arrives with the GPU phase
-- Contact sheet has no text labels yet
-- Quality score is a technical heuristic, not an artistic judgement
+## Honest limits
+- GPU script backend supports a subset (single layer, no
+  if/for/palette/simulation yet) with clear errors, no silent fallback
+  in explicit GPU mode; auto mode falls back with a message.
+- Functions are inlined; recursion rejected; return inside nested
+  blocks works via return slot.
+- Material texture blocks are parsed but not yet shaded; materials
+  shade via base_color/metallic/roughness/emissive.
+- 3D is ray-marched SDF (no triangle meshes, no refraction/DOF).
+- LSP is minimal (diagnostics + hover), not full-featured.
+- Studio is a web page served by `prismforge serve`, not a desktop app.
+- JIT backend not implemented; VM + GPU are the backends.
+- Real-GPU (Vega 7) speed/appearance verdict remains the user's;
+  CI GPU proof is llvmpipe software Vulkan.

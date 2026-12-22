@@ -391,14 +391,21 @@ fn main() -> Result<()> {
         Command::Debug { file, pixel } => script_debug(&file, &pixel),
         Command::Profile { file } => script_profile(&file),
         Command::EmitWgsl { file } => script_emit_wgsl(&file),
-        Command::Watch { file, resolution, debounce_ms, max_renders } => {
-            script_watch(&file, &resolution, debounce_ms, max_renders)
-        }
+        Command::Watch {
+            file,
+            resolution,
+            debounce_ms,
+            max_renders,
+        } => script_watch(&file, &resolution, debounce_ms, max_renders),
         Command::Init { name } => script_init(&name),
         Command::Build => script_build(),
         Command::Clean => script_clean(),
         Command::Package => script_package(),
-        Command::Sweep { file, params, dry_run } => script_sweep(&file, &params, dry_run),
+        Command::Sweep {
+            file,
+            params,
+            dry_run,
+        } => script_sweep(&file, &params, dry_run),
         Command::CompileDir { dir, output } => script_compile_dir(&dir, &output),
         Command::Lsp => prismforge::lsp::serve_lsp(),
         Command::Serve { port } => prismforge::serve::serve(port),
@@ -1675,7 +1682,12 @@ fn script_build() -> Result<()> {
         let fb = prismforge::script::render(&program);
         let image = PathBuf::from("output").join(file.with_extension("png").file_name().unwrap());
         export::save_image(&fb, &image, export::ImageFormat::Png, 95, true)?;
-        println!("built {} -> {}, {}", file.display(), pfc.display(), image.display());
+        println!(
+            "built {} -> {}, {}",
+            file.display(),
+            pfc.display(),
+            image.display()
+        );
     }
     Ok(())
 }
@@ -1744,8 +1756,7 @@ fn script_sweep(file: &std::path::Path, params: &[String], dry_run: bool) -> Res
         if !dry_run {
             let overrides: std::collections::HashMap<String, String> =
                 combo.iter().cloned().collect();
-            let program =
-                prismforge::script::compile_with(&load_script_source(file)?, &overrides)?;
+            let program = prismforge::script::compile_with(&load_script_source(file)?, &overrides)?;
             let fb = prismforge::script::render_scaled(&program, 640, 360);
             let out = PathBuf::from(format!(
                 "sweep-{}-{index}.png",

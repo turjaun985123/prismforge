@@ -3906,12 +3906,21 @@ pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer 
             );
             for layer in &program.layers {
                 let (layer_color, layer_alpha) = execute_layer(&ctx, layer, u, v, aspect, None);
-                color = blend_pixel(color, layer_color, &layer.blend, layer.opacity * layer_alpha);
+                color = blend_pixel(
+                    color,
+                    layer_color,
+                    &layer.blend,
+                    layer.opacity * layer_alpha,
+                );
             }
             pixels.push(color);
         }
     }
-    Framebuffer { width, height, pixels }
+    Framebuffer {
+        width,
+        height,
+        pixels,
+    }
 }
 
 pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {

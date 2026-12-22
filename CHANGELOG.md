@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0 — PrismForge V2 Milestone 9 (Studio) + full V2 plan
+
+- PrismForge Studio at /studio: code editor, live compile/render
+  via POST /api/run (PNG preview or JSON diagnostics), parameter
+  sliders from reflection, example browser
+- Full V2 plan milestones 1-9 implemented and CI-verified;
+  see DEVELOPMENT_STATUS.md for the honest section matrix
+
 ## 0.16.0 — PrismForge V2 Milestone 8 (advanced backends)
 
 - WGSL code generation from IR (emit-wgsl) and GPU execution of

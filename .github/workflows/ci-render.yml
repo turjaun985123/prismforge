@@ -100,6 +100,12 @@ jobs:
           curl -sf http://127.0.0.1:7878/api/designs | head -c 200; echo
           curl -sf "http://127.0.0.1:7878/preview/obsidian-gold?w=320" -o /tmp/gui-preview.jpg
           file /tmp/gui-preview.jpg
+          curl -sf http://127.0.0.1:7878/studio | head -c 120; echo
+          curl -sf http://127.0.0.1:7878/api/examples; echo
+          curl -sf -X POST --data-binary @examples/warp.pf http://127.0.0.1:7878/api/params; echo
+          curl -sf -X POST --data-binary @examples/first.pf "http://127.0.0.1:7878/api/run" -o /tmp/studio-render.png
+          file /tmp/studio-render.png
+          curl -s -X POST --data-binary 'scene "x" { layer m { color = unknown_fn(1.0); } }' http://127.0.0.1:7878/api/run; echo
           kill $SERVER_PID
           for design in crystal-cluster terrain-peaks ribbon-wave phyllotaxis-spiral; do
             ./target/release/prismforge benchmark --design $design --resolution 1280x720

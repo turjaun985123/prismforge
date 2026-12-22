@@ -16,9 +16,9 @@ pub mod generators4;
 pub mod generators5;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod lsp;
 pub mod noise;
 pub mod quality;
-pub mod lsp;
 pub mod script;
 pub mod sdf;
 pub mod serve;
