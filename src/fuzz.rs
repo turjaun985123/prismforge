@@ -236,7 +236,9 @@ pub fn run_fuzz(iterations: usize, budget: Duration, seed: u64) -> Result<FuzzRe
         if iteration % 64 == 0 && started.elapsed() > budget {
             break;
         }
-        eprintln!("fuzz iter {iteration} target {}", iteration % 5);
+        if iteration % 250 == 0 {
+            eprintln!("fuzz progress: {iteration}/{iterations}");
+        }
         match iteration % 5 {
             0 => {
                 report.lexer += 1;

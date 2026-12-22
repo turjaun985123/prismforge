@@ -177,9 +177,14 @@ pub(crate) fn lex_recovering(source: &str) -> (Vec<Token>, Vec<String>) {
     let mut i = 0;
     while i < bytes.len() {
         let start = i;
-        let c = bytes[i] as char;
+        // Decode the real char: `bytes[i] as char` misreads a
+        // UTF-8 lead byte (e.g. 0xEF of U+FFFD) as an alphabetic
+        // Latin-1 letter, entering the identifier branch where
+        // the real char is not alphanumeric and never advancing
+        // (fuzz-found infinite token loop / OOM).
+        let c = source[i..].chars().next().unwrap_or('\0');
         if c.is_whitespace() {
-            i += 1;
+            i += c.len_utf8();
             continue;
         }
         if source[i..].starts_with("//") {
@@ -257,18 +262,20 @@ pub(crate) fn lex_recovering(source: &str) -> (Vec<Token>, Vec<String>) {
                     );
                     break;
                 }
-                match bytes[i] as char {
+                let ch = source[i..].chars().next().unwrap_or('\0');
+                match ch {
                     '"' => {
                         i += 1;
                         break;
                     }
                     '\\' if i + 1 < bytes.len() => {
-                        text.push(match bytes[i + 1] as char {
+                        let escaped = source[i + 1..].chars().next().unwrap_or('\0');
+                        text.push(match escaped {
                             'n' => '\n',
                             't' => '\t',
                             other => other,
                         });
-                        i += 2;
+                        i += 1 + escaped.len_utf8();
                     }
                     ch => {
                         text.push(ch);
@@ -426,7 +433,7 @@ pub(crate) fn lex_recovering(source: &str) -> (Vec<Token>, Vec<String>) {
                 source,
                 Span {
                     start,
-                    end: start + 1,
+                    end: start + c.len_utf8(),
                 },
                 "E0101",
                 &format!("unexpected character '{c}'"),
@@ -15415,6 +15422,23 @@ scene "LoopPalette" {
                 "expected {needle:?} in: {error}"
             );
         }
+    }
+
+    #[test]
+    fn lexer_non_ascii_never_stalls() {
+        // Fuzz-found (seed 42 iter 0): U+FFFD from lossy decoding
+        // of 0xFF bytes entered the identifier branch via its
+        // UTF-8 lead byte and looped forever pushing empty
+        // idents (24 GiB allocation). Must error and terminate.
+        let (tokens, errors) = lex_recovering("\u{fffd}\u{fffd} scene \"x\" {}");
+        assert!(!errors.is_empty(), "replacement chars are diagnostics");
+        assert!(tokens.iter().all(|t| t.span.end > t.span.start || matches!(t.kind, TokenKind::Eof)));
+        assert!(token_dump("\u{fffd}").is_err());
+        // Unicode identifiers and string contents lex cleanly.
+        let (tokens, errors) = lex_recovering("let \u{03b1}\u{03b2}\u{03b3} = \"\u{03b1}\u{03b2}\u{03b3}\";");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(matches!(&tokens[1].kind, TokenKind::Ident(name) if name.chars().count() == 3));
+        assert!(matches!(&tokens[3].kind, TokenKind::Str(text) if text.chars().count() == 3));
     }
 
     #[test]
