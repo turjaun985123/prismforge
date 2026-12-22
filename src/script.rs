@@ -1670,9 +1670,7 @@ impl<'a> Parser<'a> {
                 // aggregate: `t.position = p;`, `colors[i] += c;`
                 let mut path = Vec::new();
                 loop {
-                    if self.peek_symbol('.')
-                        && self.peek2().kind != TokenKind::Symbol('.')
-                    {
+                    if self.peek_symbol('.') && self.peek2().kind != TokenKind::Symbol('.') {
                         self.next();
                         let (field, _) = self.expect_ident()?;
                         path.push(PathSeg::Field(field));
@@ -2939,8 +2937,7 @@ impl<'a> Compiler<'a> {
         out
     }
     fn resolve_type(&self, span: Span, name: &str) -> Result<Type> {
-        resolve_type_name(self.structs, name)
-            .map_err(|message| self.error(span, "E0402", &message))
+        resolve_type_name(self.structs, name).map_err(|message| self.error(span, "E0402", &message))
     }
 
     fn type_name(&self, ty: Type) -> String {
@@ -3522,7 +3519,7 @@ impl<'a> Compiler<'a> {
                 Ok((out, elem_ty))
             }
             Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color => {
-                let lanes = ty.lanes();
+                let lanes = ty.lanes() as u16;
                 if let Some(constant) = const_index(index) {
                     if constant < 0 || constant >= i64::from(lanes) {
                         return Err(self.error(
@@ -3552,7 +3549,7 @@ impl<'a> Compiler<'a> {
                 Ok((out, Type::Float))
             }
             Type::Mat3 | Type::Mat4 => {
-                let dim = ty.mat_dim().expect("matrix");
+                let dim = ty.mat_dim().expect("matrix") as u16;
                 let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
                 if let Some(constant) = const_index(index) {
                     if constant < 0 || constant >= i64::from(dim) {
@@ -3592,17 +3589,15 @@ impl<'a> Compiler<'a> {
     fn clamp_index(&mut self, index_reg: u16, len: u16) -> u16 {
         let zero = self.const_float(0.0);
         let max = self.const_float(f32::from(len - 1));
-        let low = self.alloc();
-        self.instrs.push(Instr::Max(low, index_reg, zero));
-        let high = self.alloc();
-        self.instrs.push(Instr::Min(high, low, max));
+        let low = self.emit_builtin("max", &[index_reg, zero]);
+        let high = self.emit_builtin("min", &[low, max]);
         self.trunc_reg(high)
     }
 
     fn compare_const(&mut self, reg: u16, value: f32) -> u16 {
         let constant = self.const_float(value);
         let out = self.alloc();
-        self.instrs.push(Instr::CmpEq(out, reg, constant));
+        self.instrs.push(Instr::Cmp(out, 4, reg, constant));
         out
     }
 
@@ -3648,8 +3643,8 @@ impl<'a> Compiler<'a> {
                     "/=" => "/",
                     _ => unreachable!(),
                 };
-                let (result_reg, result_ty) =
-                    self.compile_binary_regs(span, binary_op, dst_reg, dst_ty, value_reg, value_ty)?;
+                let (result_reg, result_ty) = self
+                    .compile_binary_regs(span, binary_op, dst_reg, dst_ty, value_reg, value_ty)?;
                 self.check_assignable(span, dst_ty, result_ty, "assignment")?;
                 self.copy_regs(dst_reg, result_reg, dst_ty.width(self.structs));
             }
@@ -3730,7 +3725,7 @@ impl<'a> Compiler<'a> {
                 Ok(())
             }
             (Type::Mat3 | Type::Mat4, CompiledSeg::Field(field)) => {
-                let dim = ty.mat_dim().expect("matrix");
+                let dim = ty.mat_dim().expect("matrix") as u16;
                 let column = match field.as_str() {
                     "x" => 0,
                     "y" => 1,
@@ -3748,7 +3743,7 @@ impl<'a> Compiler<'a> {
                 self.assign_path(span, reg + column, column_ty, rest, op, value_reg, value_ty)
             }
             (Type::Mat3 | Type::Mat4, CompiledSeg::Index(index_reg, constant)) => {
-                let dim = ty.mat_dim().expect("matrix");
+                let dim = ty.mat_dim().expect("matrix") as u16;
                 let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
                 if let Some(constant) = constant {
                     if *constant < 0 || *constant >= i64::from(dim) {
@@ -3770,15 +3765,7 @@ impl<'a> Compiler<'a> {
                     let is_column = self.compare_const(clamped, f32::from(column));
                     let next = self.instrs.len();
                     self.instrs.push(Instr::JumpIfFalse(is_column, 0));
-                    self.assign_path(
-                        span,
-                        reg + column,
-                        column_ty,
-                        rest,
-                        op,
-                        value_reg,
-                        value_ty,
-                    )?;
+                    self.assign_path(span, reg + column, column_ty, rest, op, value_reg, value_ty)?;
                     end_jumps.push(self.instrs.len());
                     self.instrs.push(Instr::Jump(0));
                     let after = self.instrs.len();
@@ -3792,11 +3779,7 @@ impl<'a> Compiler<'a> {
             }
             (Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color, CompiledSeg::Field(field)) => {
                 if !rest.is_empty() {
-                    return Err(self.error(
-                        span,
-                        "E0402",
-                        "cannot assign through a vector lane",
-                    ));
+                    return Err(self.error(span, "E0402", "cannot assign through a vector lane"));
                 }
                 self.assign_lanes(span, reg, ty, field, op, value_reg, value_ty)
             }
@@ -3808,7 +3791,7 @@ impl<'a> Compiler<'a> {
                         "cannot assign through a vector lane",
                     ));
                 }
-                let lanes = ty.lanes();
+                let lanes = ty.lanes() as u16;
                 if let Some(constant) = constant {
                     if *constant < 0 || *constant >= i64::from(lanes) {
                         return Err(self.error(span, "E0801", "lane index out of bounds"));
@@ -3866,7 +3849,7 @@ impl<'a> Compiler<'a> {
         let lanes = parse_swizzle(field).ok_or_else(|| {
             self.error(span, "E0402", &format!("{} has no member '{field}'", ty.name()))
         })?;
-        if lanes.iter().any(|lane| *lane >= ty.lanes()) {
+        if lanes.iter().any(|lane| usize::from(*lane) >= ty.lanes()) {
             return Err(self.error(
                 span,
                 "E0402",
@@ -3900,7 +3883,10 @@ impl<'a> Compiler<'a> {
         let current = if lanes.len() == 1 {
             self.member_reg(reg, lanes[0])
         } else {
-            let regs: Vec<u16> = lanes.iter().map(|lane| self.member_reg(reg, *lane)).collect();
+            let regs: Vec<u16> = lanes
+                .iter()
+                .map(|lane| self.member_reg(reg, *lane))
+                .collect();
             self.make_vec(&regs)
         };
         let computed = match op {
@@ -3928,7 +3914,9 @@ impl<'a> Compiler<'a> {
                 result_reg
             }
         };
-        let mut lane_regs: Vec<u16> = (0..ty.lanes()).map(|lane| self.member_reg(reg, lane)).collect();
+        let mut lane_regs: Vec<u16> = (0..ty.lanes())
+            .map(|lane| self.member_reg(reg, lane as u8))
+            .collect();
         for (position, lane) in lanes.iter().enumerate() {
             lane_regs[*lane as usize] = if lanes.len() == 1 {
                 computed
@@ -3960,7 +3948,10 @@ impl<'a> Compiler<'a> {
             return Err(self.error(
                 span,
                 "E0402",
-                &format!("{} has no member '{member}' (only .len)", self.type_name(ty)),
+                &format!(
+                    "{} has no member '{member}' (only .len)",
+                    self.type_name(ty)
+                ),
             ));
         }
         if let Some(dim) = ty.mat_dim() {
@@ -5440,7 +5431,10 @@ fn validate_structs(ast: &ProgramAst) -> Result<()> {
                 );
             }
             resolve_type_name(&ast.structs, ty).map_err(|message| {
-                anyhow::anyhow!("error[E0402]: struct '{}' field '{field}': {message}", def.name)
+                anyhow::anyhow!(
+                    "error[E0402]: struct '{}' field '{field}': {message}",
+                    def.name
+                )
             })?;
         }
     }
@@ -5602,7 +5596,7 @@ fn validate_params(
         };
         let declared = Type::from_name(&info.ty).expect("validated above");
         let parsed = match declared {
-            Type::Mat3 | Type::Mat4 => {
+            Type::Mat3 | Type::Mat4 | Type::Struct(_) | Type::Array(_, _) => {
                 bail!(
                     "error[E0402]: param '{}' of type {} cannot be overridden                      (matrix params are not supported; use vec params)",
                     info.name,
@@ -5825,7 +5819,7 @@ pub(crate) fn compile_ast(
                 scopes: vec![HashMap::new()],
                 next_reg: 0,
                 functions: &ast.functions,
-            structs: &ast.structs,
+                structs: &ast.structs,
                 function_index: &function_index,
                 palettes: &scene.palettes,
                 call_stack: Vec::new(),
