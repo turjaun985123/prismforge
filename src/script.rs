@@ -3992,6 +3992,13 @@ impl<'a> Compiler<'a> {
                 }
                 let clamped = self.clamp_index(index_reg, len);
                 let out = self.alloc_n(width);
+                // Zero-init: the clamped index always selects an
+                // element, but the verifier's definite-init
+                // dataflow needs the fallthrough path defined.
+                for offset in 0..width {
+                    self.instrs
+                        .push(Instr::ConstColor(out + offset, [0.0, 0.0, 0.0]));
+                }
                 for element in 0..len {
                     let is_element = self.compare_const(clamped, f32::from(element));
                     let next = self.instrs.len();
@@ -4021,6 +4028,7 @@ impl<'a> Compiler<'a> {
                 }
                 let clamped = self.clamp_index(index_reg, lanes);
                 let out = self.alloc();
+                self.instrs.push(Instr::ConstFloat(out, 0.0));
                 for lane in 0..lanes {
                     let is_lane = self.compare_const(clamped, f32::from(lane));
                     let next = self.instrs.len();
@@ -4051,6 +4059,7 @@ impl<'a> Compiler<'a> {
                 }
                 let clamped = self.clamp_index(index_reg, dim);
                 let out = self.alloc();
+                self.instrs.push(Instr::ConstColor(out, [0.0, 0.0, 0.0]));
                 for column in 0..dim {
                     let is_column = self.compare_const(clamped, f32::from(column));
                     let next = self.instrs.len();
@@ -9239,7 +9248,7 @@ enum TypedConst {
 
 fn collect_constants(program: &Program) -> Vec<TypedConst> {
     let mut constants: Vec<TypedConst> = Vec::new();
-    let mut push = |c: TypedConst, constants: &mut Vec<TypedConst>| {
+    let push = |c: TypedConst, constants: &mut Vec<TypedConst>| {
         let key = match c {
             TypedConst::Float(v) => (1u8, [v.to_bits(), 0, 0]),
             TypedConst::Color(rgb) => (2u8, [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()]),
@@ -9256,7 +9265,7 @@ fn collect_constants(program: &Program) -> Vec<TypedConst> {
             constants.push(c);
         }
     };
-    let mut scan = |instrs: &[Instr], constants: &mut Vec<TypedConst>| {
+    let scan = |instrs: &[Instr], constants: &mut Vec<TypedConst>| {
         for instr in instrs {
             match *instr {
                 Instr::ConstFloat(_, v) => push(TypedConst::Float(v), constants),
@@ -9316,7 +9325,7 @@ fn encode_instr_v4(out: &mut BWriter, instr: &Instr, constants: &[TypedConst]) {
 pub fn encode_v4(program: &Program) -> Vec<u8> {
     // String table: intern every string the sections reference.
     let mut strings: Vec<String> = vec![String::new()];
-    let mut intern = |text: &str, strings: &mut Vec<String>| -> u32 {
+    let intern = |text: &str, strings: &mut Vec<String>| -> u32 {
         match strings.iter().position(|s| s == text) {
             Some(index) => index as u32,
             None => {
