@@ -641,6 +641,12 @@ impl<'a> Parser<'a> {
     /// (consumed) or `}` (left for the enclosing block) or EOF.
     fn synchronize(&mut self) {
         loop {
+            if matches!(
+                self.peek_ident(),
+                Some("let" | "var" | "if" | "for" | "return" | "color" | "alpha")
+            ) {
+                break;
+            }
             match self.peek().kind {
                 TokenKind::Eof | TokenKind::Symbol('}') => break,
                 TokenKind::Symbol(';') => {
@@ -3851,6 +3857,9 @@ fn build_cfg(instrs: &[Instr]) -> (Vec<CfgBlock>, Vec<usize>) {
             Instr::Jump(target) => {
                 if (target as usize) < instrs.len() {
                     leaders.insert(target as usize);
+                }
+                if pc + 1 < instrs.len() {
+                    leaders.insert(pc + 1);
                 }
             }
             Instr::JumpIfFalse(_, target) => {
@@ -8053,8 +8062,8 @@ scene "LoopPalette" {
             color = mix(#000000, #FFFFFF, t); } }";
         let levels = opt_counts_and_hashes(source);
         assert!(levels[2].0 < levels[0].0, "SCCP must shrink: {levels:?}");
-        for level in &levels {
-            assert_eq!(level.1, levels[0].1);
+        for (level, (_, hash)) in levels.iter().enumerate() {
+            assert_eq!(hash, &levels[0].1, "SCCP source -O{level} changed pixels");
         }
         // CSE + copy propagation + algebraic identities.
         let source = "scene \"s\" { resolution 64 x 36; layer m { \
@@ -8496,13 +8505,16 @@ scene "LoopPalette" {
                 "let v = clamp(x: 0.5, min: 0.0); color = rgb(v, v, v);",
                 "missing required argument(s) 'max'",
             ),
-            ("let v = sin(0.5, 0.6); color = rgb(v, v, v);", "too many arguments"),
+            (
+                "let v = sin(0.5, 0.6); color = rgb(v, v, v);",
+                "too many arguments",
+            ),
             (
                 "let v = add(a: 1.0); color = rgb(v, v, v);",
                 "missing required argument(s) 'b'",
             ),
         ] {
-            let error = compile(&wrap(body)).err().expect("invalid call compiles");
+            let error = compile(&wrap(body)).expect_err("invalid call compiles");
             assert!(
                 error.to_string().contains(needle),
                 "expected {needle:?} in: {error}"
@@ -8581,7 +8593,7 @@ scene "LoopPalette" {
                 "duplicate function name 'f'",
             ),
         ] {
-            let error = compile(bad).err().expect("bad declaration compiles");
+            let error = compile(bad).expect_err("bad declaration compiles");
             assert!(
                 error.to_string().contains(needle),
                 "expected {needle:?} in: {error}"
@@ -8595,8 +8607,7 @@ scene "LoopPalette" {
             "scene \"t\" { resolution 8 x 8; layer m { \
              let a = @; let b = $; color = rgb(1.0, 0.0, 0.0); } }",
         )
-        .err()
-        .expect("bad characters compile")
+        .expect_err("bad characters compile")
         .to_string();
         assert!(
             lex_error.matches("error[E0101]").count() >= 2,
@@ -8606,8 +8617,7 @@ scene "LoopPalette" {
             "scene \"t\" { resolution 8 x 8; layer m { \
              let a = ; let b = ; color = rgb(1.0, 0.0, 0.0); } }",
         )
-        .err()
-        .expect("bad statements compile")
+        .expect_err("bad statements compile")
         .to_string();
         assert!(
             parse_error.matches("error[E0201]").count() >= 2,
