@@ -1207,7 +1207,10 @@ pub fn load_script_source(file: &std::path::Path) -> Result<String> {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("import ") {
                 let path = rest.trim().trim_end_matches(';').trim_matches('"');
-                let imported = file.parent().unwrap_or(std::path::Path::new(".")).join(path);
+                let imported = file
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join(path);
                 combined.push_str(&load(&imported, seen, depth + 1)?);
                 combined.push('\n');
             } else {
