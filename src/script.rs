@@ -5839,11 +5839,18 @@ scene "LoopPalette" {
             [0.75, 0.0, 0.0, 0.0],
             [0.0; 4],
         ];
-        let id_of =
-            |name: &str| BUILTINS.iter().position(|(n, _, _)| *n == name).unwrap() as u8;
-        assert_eq!(call_builtin_id(1, id_of("sin"), &args, 1).v[0], 0.5f32.sin());
+        let id_of = |name: &str| BUILTINS.iter().position(|(n, _, _)| *n == name).unwrap() as u8;
+        assert_eq!(
+            call_builtin_id(1, id_of("sin"), &args, 1).v[0],
+            0.5f32.sin()
+        );
         assert_eq!(call_builtin_id(1, id_of("pow"), &args, 2).v[0], 0.25);
-        let clamp_args = [[2.0f32, 0.0, 0.0, 0.0], [0.0; 4], [0.75, 0.0, 0.0, 0.0], [0.0; 4]];
+        let clamp_args = [
+            [2.0f32, 0.0, 0.0, 0.0],
+            [0.0; 4],
+            [0.75, 0.0, 0.0, 0.0],
+            [0.0; 4],
+        ];
         assert_eq!(
             call_builtin_id(1, id_of("clamp"), &clamp_args, 3).v[0],
             0.75

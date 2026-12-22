@@ -44,8 +44,35 @@ claim for any other machine.
 Worker-local scratch + stack register buffer (<=64 registers,
 heap fallback), stack builtin arguments with id dispatch,
 backward-branch budget accounting, hoisted layer metadata.
-Before/after medians from the same CI bench workflow are
-recorded after the PR2 CI run below.
+Before/after (same-CPU pair, AMD EPYC 7763, 256x144, -O2,
+threads=4, median of 5; baseline ab0dbbe run 51021584330 vs
+PR2 ad55791 run 51021600826). Pixel hashes bit-identical on
+all 10 entries.
+
+| entry | baseline ms | PR2 ms | speedup |
+|---|---:|---:|---:|
+| tiny | 1.237 | 0.971 | 1.27x |
+| stress | 124.119 | 84.962 | 1.46x |
+| first | 1.838 | 1.357 | 1.35x |
+| energy | 2.594 | 1.835 | 1.41x |
+| warp | 8.655 | 7.961 | 1.09x |
+| aurora | 16.213 | 12.039 | 1.35x |
+| nebula | 16.664 | 15.234 | 1.09x |
+| marble | 4.012 | 3.304 | 1.21x |
+| glass-sphere | 17.777 | 17.514 | 1.02x |
+| textured-marble | 34.986 | 33.411 | 1.05x |
+
+Geomean 1.22x overall, 1.27x on the 2D entries. Honest read:
+allocation removal alone does not reach the V3 2x goal; the
+remaining gap is the P2 work (predecoded instructions,
+superinstructions, register liveness, SIMD) plus the PR4 CFG
+optimizer. 3D entries gain least because ray marching and
+texture evaluation dominate over VM allocation. CI runner CPUs
+vary between runs (EPYC 7763/9V45/9V74 observed), so only
+same-CPU pairs are compared; cross-CPU pairs are discarded.
+Allocation evidence is the counting-allocator test in
+`src/script.rs` (steady-state allocations independent of pixel
+count, stack and heap scratch paths).
 
 ## V1 (complete, CI-verified)
 100 procedural generators, 50 palettes, batch/resume/similarity,
