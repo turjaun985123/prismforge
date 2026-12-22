@@ -1,0 +1,55 @@
+// Render graph: base -> ping-pong blur (reusable template)
+// -> masked glow composite. Passes execute in declaration
+// order; dependencies are validated at compile time.
+scene "Render Graph Glow" {
+    resolution 1280 x 720;
+    seed 4242;
+    background #05070F;
+
+    render_target base;
+    render_target blur_a;
+    render_target blur_b;
+    render_target glow_mask;
+
+    pass_template blur_h(input) {
+        let step = vec2(0.006, 0.0);
+        color = (sample_target(input, uv - step * 2.0)
+            + sample_target(input, uv - step) * 2.0
+            + sample_target(input, uv) * 3.0
+            + sample_target(input, uv + step) * 2.0
+            + sample_target(input, uv + step * 2.0)) / 9.0;
+    }
+    pass_template blur_v(input) {
+        let step = vec2(0.0, 0.010);
+        color = (sample_target(input, uv - step * 2.0)
+            + sample_target(input, uv - step) * 2.0
+            + sample_target(input, uv) * 3.0
+            + sample_target(input, uv + step) * 2.0
+            + sample_target(input, uv + step * 2.0)) / 9.0;
+    }
+
+    pass draw -> base {
+        let p = centered_uv;
+        let ring = glow(abs(length(p) - 0.42), 0.03);
+        let core = glow(length(p - vec2(0.35, 0.12)), 0.08);
+        let waves = fbm(p * 3.0 + vec2(1.7, 0.0));
+        color = mix(#0B1E3A, #36F4D1, waves) * 0.35
+            + #FFCE62 * ring
+            + #FF5E8A * core;
+    }
+    pass mask_pass -> glow_mask {
+        depends base;
+        color = sample_target(base, uv);
+    }
+    pass blur1 -> blur_a = blur_h(base);
+    pass blur2 -> blur_b = blur_v(blur_a);
+    pass blur3 -> blur_a = blur_h(blur_b);
+    pass blur4 -> blur_b = blur_v(blur_a);
+    pass composite -> screen {
+        depends base, blur_b;
+        mask glow_mask;
+        color = sample_target(base, uv)
+            + sample_target(blur_b, uv) * 1.6;
+    }
+    export "render-graph.png";
+}

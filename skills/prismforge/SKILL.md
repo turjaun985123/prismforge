@@ -215,6 +215,13 @@ programs; they cover every feature and all render in CI.
   to entry file (no absolute/traversal, bounded); source-only
   compile rejects path textures. CPU/JIT exact, GPU explicit
   error. v4 embeds pixels. Example examples/textures.pf.
+- Render graph: `render_target name;`,
+  `pass name -> target|screen { depends a; mask m; .. }`,
+  `pass_template blur(input) {..}` + `pass h -> b = blur(a);`,
+  ping-pong targets, sample_target(name,uv)->color /
+  sample_target4->vec4. Deps must be earlier-written (cycles
+  rejected); CPU only, GPU/JIT explicit errors; v4 sections
+  17/18, v3 rejects. Example examples/render-graph.pf.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.

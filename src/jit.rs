@@ -366,6 +366,13 @@ fn layer_signature(module: &JITModule) -> cranelift_codegen::ir::Signature {
 /// backend. Trusted local programs only: see the module docs.
 pub fn compile_jit(program: &Program) -> Result<JitProgram> {
     crate::script::verify(program)?;
+    if !program.render_targets.is_empty()
+        || program.layers.iter().any(|l| l.target.is_some())
+    {
+        bail!(
+            "JIT backend does not support render graph/passes yet; use --backend cpu"
+        );
+    }
     if let Some(scene) = &program.scene3d
         && !scene.objects.is_empty()
     {
@@ -981,6 +988,10 @@ impl Emitter<'_, '_> {
                     "pf_sample_texture",
                     [out as i32, texture as i32, uv_reg as i32, 0, 0, 0, 0],
                 );
+            }
+            Instr::SampleTarget(..) => {
+                // Unreachable: compile_jit rejects render graphs.
+                self.call_host("pf_sample_field", [0, 0, 0, 0, 0, 0, 0]);
             }
             Instr::StoreColor(reg) => {
                 for lane in 0..3u16 {

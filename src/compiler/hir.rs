@@ -136,7 +136,8 @@ fn dest(instr: Instr) -> Option<u16> {
         | CallBuiltin(r, _, _, _)
         | PaletteSample(r, _, _)
         | SampleField(r, _)
-        | SampleTexture(r, ..) => Some(r),
+        | SampleTexture(r, ..)
+        | SampleTarget(r, ..) => Some(r),
         Jump(_) | JumpIfFalse(..) | StoreColor(_) | StoreAlpha(_) | StoreOutput(..) => None,
     }
 }
@@ -151,6 +152,7 @@ fn sources(instr: Instr) -> Vec<u16> {
         | PaletteSample(_, _, a)
         | SampleField(_, a)
         | SampleTexture(_, _, a, _)
+        | SampleTarget(_, _, a, _)
         | JumpIfFalse(a, _)
         | StoreColor(a)
         | StoreAlpha(a)
@@ -180,8 +182,10 @@ fn infer_type(instr: Instr, types: &[HirType]) -> Option<HirType> {
         ConstFloat(..) | LoadSeed(_) | Member(..) | SampleField(..) => HirType::Float,
         LoadTime(_, 1) => HirType::Int,
         LoadTime(..) => HirType::Float,
-        ConstColor(..) | PaletteSample(..) | SampleTexture(.., 0) => HirType::Color,
-        SampleTexture(..) => HirType::Vec4,
+        ConstColor(..) | PaletteSample(..) | SampleTexture(.., 0) | SampleTarget(.., 0) => {
+            HirType::Color
+        }
+        SampleTexture(..) | SampleTarget(..) => HirType::Vec4,
         LoadUv(_) | LoadCenteredUv(_) => HirType::Vec2,
         LoadSurfacePos(_) | LoadSurfaceNormal(_) => HirType::Vec3,
         Move(_, a) | Neg(_, a) => get(a),

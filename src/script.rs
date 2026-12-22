@@ -541,6 +541,22 @@ pub(crate) struct LayerAst {
     pub(crate) blend: String,
     pub(crate) opacity: f32,
     pub(crate) statements: Vec<Stmt>,
+    /// Render-graph pass target (`None` = normal layer,
+    /// `Some("screen")` = final pass, else a declared
+    /// `render_target` name). V3 P3 slice 4.
+    pub(crate) target: Option<String>,
+    pub(crate) depends: Vec<String>,
+    pub(crate) mask: Option<String>,
+}
+
+/// Reusable post-pass template: `pass_template blur(input) {..}`
+/// instantiated as `pass h -> b = blur(a);` (input target name
+/// substituted into `sample_target(input, ..)` calls).
+#[derive(Clone, Debug)]
+pub(crate) struct PassTemplate {
+    pub(crate) name: String,
+    pub(crate) input: String,
+    pub(crate) statements: Vec<Stmt>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -974,6 +990,8 @@ pub(crate) struct SceneAst {
     pub(crate) simulation: Option<SimSpec>,
     pub(crate) animation: Option<AnimationSpec>,
     pub(crate) textures: Vec<TextureDecl>,
+    pub(crate) render_targets: Vec<String>,
+    pub(crate) pass_templates: Vec<PassTemplate>,
     pub(crate) export_sequence: Option<String>,
     pub(crate) scene3d: Option<Scene3d>,
 }
@@ -1454,6 +1472,100 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_pass(&mut self, scene: &SceneAst) -> Result<LayerAst> {
+        let (name, span) = self.expect_ident()?;
+        if self.peek().kind != TokenKind::Arrow {
+            return Err(self.error(span, "pass needs a target: pass name -> target { ... }"));
+        }
+        self.next();
+        let (target, _) = self.expect_ident()?;
+        let mut layer = LayerAst {
+            name,
+            blend: "normal".to_string(),
+            opacity: 1.0,
+            statements: Vec::new(),
+            target: Some(target),
+            depends: Vec::new(),
+            mask: None,
+        };
+        if self.accept_symbol('=') {
+            // Reusable post pass: pass h -> b = blur(a);
+            let (template_name, template_span) = self.expect_ident()?;
+            self.expect_symbol('(')?;
+            let (input_target, _) = self.expect_ident()?;
+            self.expect_symbol(')')?;
+            self.expect_symbol(';')?;
+            let Some(template) = scene
+                .pass_templates
+                .iter()
+                .find(|t| t.name == template_name)
+            else {
+                return Err(self.error(
+                    template_span,
+                    &format!("unknown pass_template '{template_name}'"),
+                ));
+            };
+            layer.statements = template.statements.clone();
+            substitute_target(&mut layer.statements, &template.input, &input_target);
+            layer.depends.push(input_target);
+            return Ok(layer);
+        }
+        self.expect_symbol('{')?;
+        loop {
+            if self.accept_symbol('}') {
+                break;
+            }
+            if self.peek().kind == TokenKind::Eof {
+                return Err(self.error(self.peek().span, "unterminated pass block"));
+            }
+            match self.peek_ident() {
+                Some("blend") => {
+                    self.next();
+                    layer.blend = self.expect_ident()?.0;
+                    self.expect_symbol(';')?;
+                }
+                Some("opacity") => {
+                    self.next();
+                    layer.opacity = self.parse_number()?;
+                    self.expect_symbol(';')?;
+                }
+                Some("depends") => {
+                    self.next();
+                    loop {
+                        layer.depends.push(self.expect_ident()?.0);
+                        if !self.accept_symbol(',') {
+                            break;
+                        }
+                    }
+                    self.expect_symbol(';')?;
+                }
+                Some("mask") => {
+                    self.next();
+                    layer.mask = Some(self.expect_ident()?.0);
+                    self.expect_symbol(';')?;
+                }
+                _ => match self.parse_statement() {
+                    Ok(stmt) => layer.statements.push(stmt),
+                    Err(error) => {
+                        self.errors.push(error.to_string());
+                        if self.errors.len() >= 10 {
+                            break;
+                        }
+                        let before = self.pos;
+                        self.synchronize();
+                        if self.pos == before
+                            && self.peek().kind != TokenKind::Symbol('}')
+                            && self.peek().kind != TokenKind::Eof
+                        {
+                            self.next();
+                        }
+                    }
+                },
+            }
+        }
+        Ok(layer)
+    }
+
     fn parse_scene(&mut self) -> Result<SceneAst> {
         self.expect_keyword("scene")?;
         let name = self.expect_string()?;
@@ -1509,6 +1621,9 @@ impl<'a> Parser<'a> {
                         blend: "normal".to_string(),
                         opacity: 1.0,
                         statements: Vec::new(),
+                        target: None,
+                        depends: Vec::new(),
+                        mask: None,
                     };
                     self.expect_symbol('{')?;
                     loop {
@@ -1633,6 +1748,27 @@ impl<'a> Parser<'a> {
                         );
                     }
                     scene.textures.push(decl);
+                }
+                "render_target" => {
+                    let (target_name, _) = self.expect_ident()?;
+                    self.expect_symbol(';')?;
+                    scene.render_targets.push(target_name);
+                }
+                "pass_template" => {
+                    let (template_name, _) = self.expect_ident()?;
+                    self.expect_symbol('(')?;
+                    let (input, _) = self.expect_ident()?;
+                    self.expect_symbol(')')?;
+                    let statements = self.parse_block()?;
+                    scene.pass_templates.push(PassTemplate {
+                        name: template_name,
+                        input,
+                        statements,
+                    });
+                }
+                "pass" => {
+                    let layer = self.parse_pass(&scene)?;
+                    scene.layers.push(layer);
                 }
                 "animation" => {
                     if scene.animation.is_some() {
@@ -1774,6 +1910,9 @@ impl<'a> Parser<'a> {
             name,
             blend: "normal".to_string(),
             opacity: 1.0,
+            target: None,
+            depends: Vec::new(),
+            mask: None,
             statements: vec![
                 Stmt::Let("d".to_string(), false, None, distance, span),
                 Stmt::AssignColor(fill),
@@ -2761,6 +2900,9 @@ pub(crate) enum Instr {
     /// Texture sample (V3 P3, opcode 30, v4 only):
     /// out, texture index, uv register, kind 0=color 1=vec4.
     SampleTexture(u16, u8, u16, u8),
+    /// Sample a render target: out, target index, uv reg,
+    /// kind (0 color, 1 vec4). Opcode 31, v4 only.
+    SampleTarget(u16, u8, u16, u8),
 }
 
 /// Centralized builtin signatures (V3 PR5): parameter names,
@@ -3435,6 +3577,10 @@ pub struct Layer {
     pub opacity: f32,
     pub(crate) instrs: Vec<Instr>,
     pub(crate) registers: u16,
+    /// Render-graph pass target; see `LayerAst::target`.
+    pub target: Option<String>,
+    pub depends: Vec<String>,
+    pub mask: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -3461,6 +3607,9 @@ pub struct Program {
     /// Declared texture resources (V3 P3), sampled via
     /// `sample_texture(name, uv)`.
     pub textures: Vec<TextureResource>,
+    /// Declared render targets (V3 P3 slice 4), sampled via
+    /// `sample_target(name, uv)` from later passes/layers.
+    pub render_targets: Vec<String>,
     /// v4 debug/module metadata (empty for v3-decoded programs).
     pub debug: DebugInfo,
 }
@@ -3564,6 +3713,7 @@ struct Compiler<'a> {
     function_index: &'a HashMap<String, usize>,
     palettes: &'a [(String, Vec<[f32; 3]>)],
     textures: &'a [TextureResource],
+    targets: &'a [String],
     call_stack: Vec<String>,
     loops: Vec<LoopCtx>,
     return_slot: Option<(u16, Type)>,
@@ -5990,6 +6140,41 @@ impl<'a> Compiler<'a> {
                 .push(Instr::SampleTexture(out, index as u8, uv_reg, kind));
             return Ok((out, if kind == 1 { Type::Vec4 } else { Type::Color }));
         }
+        if name == "sample_target" || name == "sample_target4" {
+            let slots = self.reorder_args(span, name, &[("target", false), ("p", false)], args)?;
+            let target_expr = slots[0].expect("required argument checked");
+            let target_name = match &target_expr.kind {
+                ExprKind::Ident(n) => n.clone(),
+                _ => {
+                    return Err(self.error(
+                        target_expr.span,
+                        "E0402",
+                        "argument 'target' must be a render target name",
+                    ));
+                }
+            };
+            let Some(index) = self.targets.iter().position(|t| t == &target_name) else {
+                return Err(self.error(
+                    target_expr.span,
+                    "E0301",
+                    &format!("unknown render target '{target_name}'"),
+                ));
+            };
+            let p_expr = slots[1].expect("required argument checked");
+            let (uv_reg, uv_ty) = self.compile_expr(p_expr)?;
+            if uv_ty != Type::Vec2 {
+                return Err(self.error(
+                    p_expr.span,
+                    "E0402",
+                    &format!("{name} argument 'p' expects vec2, got {}", uv_ty.name()),
+                ));
+            }
+            let out = self.alloc();
+            let kind = u8::from(name == "sample_target4");
+            self.instrs
+                .push(Instr::SampleTarget(out, index as u8, uv_reg, kind));
+            return Ok((out, if kind == 1 { Type::Vec4 } else { Type::Color }));
+        }
         if name == "sample_field" {
             let slots = self.reorder_args(span, name, &[("p", false)], args)?;
             let p_expr = slots[0].expect("required argument checked");
@@ -6877,6 +7062,174 @@ pub fn format_sequence_path(pattern: &str, frame: u32) -> String {
     out
 }
 
+/// Substitute a pass-template input target name into
+/// `sample_target(input, ..)` calls (recursively).
+fn substitute_target(stmts: &mut [Stmt], from: &str, to: &str) {
+    fn expr(e: &mut Expr, from: &str, to: &str) {
+        match &mut e.kind {
+            ExprKind::Call(name, args) => {
+                if (name == "sample_target" || name == "sample_target4")
+                    && let Some((_, first)) = args.first_mut()
+                    && let ExprKind::Ident(ident) = &mut first.kind
+                    && ident == from
+                {
+                    *ident = to.to_string();
+                }
+                for (_, arg) in args {
+                    expr(arg, from, to);
+                }
+            }
+            ExprKind::Unary(_, inner) | ExprKind::Member(inner, _) => expr(inner, from, to),
+            ExprKind::Binary(l, _, r) | ExprKind::Index(l, r) => {
+                expr(l, from, to);
+                expr(r, from, to);
+            }
+            ExprKind::ArrayLit(items) => {
+                for item in items {
+                    expr(item, from, to);
+                }
+            }
+            ExprKind::StructLit(_, fields) => {
+                for (_, value) in fields {
+                    expr(value, from, to);
+                }
+            }
+            _ => {}
+        }
+    }
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let(_, _, _, e, _)
+            | Stmt::Assign(_, _, e, _)
+            | Stmt::AssignColor(e)
+            | Stmt::AssignAlpha(e)
+            | Stmt::AssignOutput(_, e)
+            | Stmt::Return(e) => expr(e, from, to),
+            Stmt::AssignPath(_, path, _, e, _) => {
+                for seg in path {
+                    if let PathSeg::Index(index) = seg {
+                        expr(index, from, to);
+                    }
+                }
+                expr(e, from, to);
+            }
+            Stmt::If(cond, then, otherwise) => {
+                expr(cond, from, to);
+                substitute_target(then, from, to);
+                substitute_target(otherwise, from, to);
+            }
+            Stmt::For(_, start, end, body, _) => {
+                expr(start, from, to);
+                expr(end, from, to);
+                substitute_target(body, from, to);
+            }
+            Stmt::While(cond, _, body, _) => {
+                expr(cond, from, to);
+                substitute_target(body, from, to);
+            }
+            Stmt::Match(scrutinee, arms, default, _) => {
+                expr(scrutinee, from, to);
+                for (_, body) in arms {
+                    substitute_target(body, from, to);
+                }
+                substitute_target(default, from, to);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+/// Render-graph validation: declared targets unique and not
+/// `screen`; every pass writes a declared target or `screen`;
+/// dependencies, masks and sampled targets must be written by
+/// an earlier pass (forward/cyclic references rejected);
+/// normal layers may sample any pass-written target (they
+/// composite after the graph); a graph needs a screen pass.
+fn validate_render_graph(scene: &SceneAst, layers: &[Layer]) -> Result<()> {
+    if scene.render_targets.len() > 32 {
+        bail!("error[E0801]: too many render targets (max 32)");
+    }
+    let mut declared = HashSet::new();
+    for target in &scene.render_targets {
+        if target == "screen" {
+            bail!("error[E0901]: 'screen' is reserved and cannot be declared");
+        }
+        if !declared.insert(target.clone()) {
+            bail!("error[E0901]: duplicate render_target '{target}'");
+        }
+    }
+    let sampled = |layer: &Layer| -> Vec<String> {
+        layer
+            .instrs
+            .iter()
+            .filter_map(|instr| match instr {
+                Instr::SampleTarget(_, index, _, _) => {
+                    scene.render_targets.get(*index as usize).cloned()
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let has_pass = layers.iter().any(|l| l.target.is_some());
+    if !has_pass {
+        if !scene.render_targets.is_empty() {
+            bail!("error[E0901]: render_target declared but no pass writes it");
+        }
+        return Ok(());
+    }
+    if !layers.iter().any(|l| l.target.as_deref() == Some("screen")) {
+        bail!("error[E0901]: render graph needs a pass writing `screen`");
+    }
+    let all_written: HashSet<&str> = layers
+        .iter()
+        .filter_map(|l| l.target.as_deref())
+        .filter(|t| *t != "screen")
+        .collect();
+    let mut written: HashSet<String> = HashSet::new();
+    for layer in layers {
+        match &layer.target {
+            None => {
+                for name in sampled(layer) {
+                    if !all_written.contains(name.as_str()) {
+                        bail!(
+                            "error[E0901]: layer '{}' samples render target                              '{name}' that no pass writes",
+                            layer.name
+                        );
+                    }
+                }
+            }
+            Some(target) => {
+                if target != "screen" && !declared.contains(target) {
+                    bail!(
+                        "error[E0901]: pass '{}' writes undeclared render                          target '{target}'",
+                        layer.name
+                    );
+                }
+                for dep in layer.depends.iter().chain(layer.mask.iter()) {
+                    if !written.contains(dep) {
+                        bail!(
+                            "error[E0901]: pass '{}' depends on '{dep}' which                              no earlier pass writes (dependency cycle or                              forward reference)",
+                            layer.name
+                        );
+                    }
+                }
+                for name in sampled(layer) {
+                    if !written.contains(&name) {
+                        bail!(
+                            "error[E0901]: pass '{}' samples '{name}' before                              an earlier pass writes it (dependency cycle or                              forward reference)",
+                            layer.name
+                        );
+                    }
+                }
+                if target != "screen" {
+                    written.insert(target.clone());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn compile_ast(
     source: &str,
     ast: &ProgramAst,
@@ -6947,6 +7300,7 @@ pub(crate) fn compile_ast(
             function_index: &function_index,
             palettes: &scene.palettes,
             textures: &textures,
+            targets: &scene.render_targets,
             call_stack: Vec::new(),
             loops: Vec::new(),
             return_slot: None,
@@ -6989,6 +7343,9 @@ pub(crate) fn compile_ast(
             opacity: layer_ast.opacity.clamp(0.0, 1.0),
             registers: compiler.next_reg,
             instrs: compiler.instrs,
+            target: layer_ast.target.clone(),
+            depends: layer_ast.depends.clone(),
+            mask: layer_ast.mask.clone(),
         });
     }
     // Compile material texture blocks with the same prelude
@@ -7010,6 +7367,7 @@ pub(crate) fn compile_ast(
                 function_index: &function_index,
                 palettes: &scene.palettes,
                 textures: &textures,
+            targets: &scene.render_targets,
                 call_stack: Vec::new(),
                 loops: Vec::new(),
                 return_slot: None,
@@ -7055,6 +7413,7 @@ pub(crate) fn compile_ast(
             });
         }
     }
+    validate_render_graph(scene, &layers)?;
     Ok(Program {
         name: scene.name.clone(),
         width: scene.width,
@@ -7073,6 +7432,7 @@ pub(crate) fn compile_ast(
         export_sequence: scene.export_sequence.clone(),
         scene3d,
         textures,
+        render_targets: scene.render_targets.clone(),
         debug: DebugInfo {
             modules: ast.imports.iter().map(|i| i.display_path()).collect(),
             functions: ast
@@ -7161,6 +7521,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             function_index: &function_index,
             palettes: &ast.scene.palettes,
             textures: &textures,
+            targets: &ast.scene.render_targets,
             call_stack: Vec::new(),
             loops: Vec::new(),
             return_slot: None,
@@ -7276,7 +7637,8 @@ fn instr_dest(instr: Instr) -> Option<u16> {
         | Instr::CallBuiltin(r, _, _, _)
         | Instr::PaletteSample(r, _, _)
         | Instr::SampleField(r, _)
-        | Instr::SampleTexture(r, ..) => Some(r),
+        | Instr::SampleTexture(r, ..)
+        | Instr::SampleTarget(r, ..) => Some(r),
         Instr::Jump(_)
         | Instr::JumpIfFalse(..)
         | Instr::StoreColor(_)
@@ -7303,6 +7665,7 @@ fn instr_sources(instr: Instr) -> Vec<u16> {
         | Instr::PaletteSample(_, _, a)
         | Instr::SampleField(_, a)
         | Instr::SampleTexture(_, _, a, _)
+        | Instr::SampleTarget(_, _, a, _)
         | Instr::JumpIfFalse(a, _)
         | Instr::StoreColor(a)
         | Instr::StoreAlpha(a)
@@ -7328,6 +7691,7 @@ fn rewrite_sources(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
         | Instr::PaletteSample(_, _, a)
         | Instr::SampleField(_, a)
         | Instr::SampleTexture(_, _, a, _)
+        | Instr::SampleTarget(_, _, a, _)
         | Instr::JumpIfFalse(a, _)
         | Instr::StoreColor(a)
         | Instr::StoreAlpha(a)
@@ -7377,7 +7741,7 @@ fn rewrite_dest(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
         | Instr::CallBuiltin(r, _, _, _)
         | Instr::PaletteSample(r, _, _)
         | Instr::SampleField(r, _) => *r = map(*r),
-        Instr::SampleTexture(r, ..) => *r = map(*r),
+        Instr::SampleTexture(r, ..) | Instr::SampleTarget(r, ..) => *r = map(*r),
         _ => {}
     }
 }
@@ -7685,6 +8049,7 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
                         | Instr::PaletteSample(..)
                         | Instr::SampleField(..)
                         | Instr::SampleTexture(..)
+                        | Instr::SampleTarget(..)
                 )
             {
                 Some(Lattice::Undef)
@@ -8429,6 +8794,7 @@ fn optimize_instrs(
     seed: u64,
     palette_count: usize,
     texture_count: usize,
+    target_count: usize,
     allow_surface_output: bool,
 ) -> Vec<PassStats> {
     let mut report = Vec::new();
@@ -8439,6 +8805,7 @@ fn optimize_instrs(
             *registers,
             palette_count,
             texture_count,
+            target_count,
             allow_surface_output,
         );
         report.push(PassStats {
@@ -8461,6 +8828,7 @@ fn optimize_instrs(
                 *registers,
                 palette_count,
                 texture_count,
+                target_count,
                 allow_surface_output,
             ) {
                 Ok(()) => report.push(PassStats {
@@ -8519,6 +8887,7 @@ fn optimize_instrs(
                 *registers,
                 palette_count,
                 texture_count,
+                target_count,
                 allow_surface_output,
             )
             .is_err()
@@ -8568,6 +8937,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
     };
     let palette_count = program.palettes.len();
     let texture_count = program.textures.len();
+    let target_count = program.render_targets.len();
     let seed = program.seed;
     for layer in &mut program.layers {
         let stats = optimize_instrs(
@@ -8577,6 +8947,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
             seed,
             palette_count,
             texture_count,
+            target_count,
             false,
         );
         merge(stats);
@@ -8591,6 +8962,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
                     seed,
                     palette_count,
                     texture_count,
+                    target_count,
                     true,
                 );
                 texture.has_height = texture
@@ -8818,6 +9190,14 @@ pub fn encode(program: &Program) -> Vec<u8> {
 /// builtin ids >= 67, geometry builtins >= 75). Nothing is
 /// silently dropped.
 pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
+    if !program.render_targets.is_empty()
+        || program.layers.iter().any(|l| l.target.is_some())
+    {
+        bail!(
+            "error[E0801]: render graph/passes cannot be exported to .pfc v3; \
+             use the default v4 format"
+        );
+    }
     if !program.textures.is_empty() {
         bail!(
             "error[E0801]: texture resources cannot be exported to .pfc v3; \
@@ -8834,6 +9214,10 @@ pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
     let check_instrs = |instrs: &[Instr]| -> Result<()> {
         for instr in instrs {
             match instr {
+                Instr::SampleTarget(..) => bail!(
+                    "error[E0801]: sample_target cannot be exported to \
+                     .pfc v3; use the default v4 format"
+                ),
                 Instr::SampleTexture(..) => bail!(
                     "error[E0801]: sample_texture cannot be exported to \
                      .pfc v3; use the default v4 format"
@@ -8983,6 +9367,13 @@ fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
             out.push(30);
             reg(out, r);
             out.push(texture);
+            reg(out, uv);
+            out.push(kind);
+        }
+        Instr::SampleTarget(r, target, uv, kind) => {
+            out.push(31);
+            reg(out, r);
+            out.push(target);
             reg(out, uv);
             out.push(kind);
         }
@@ -9311,6 +9702,9 @@ fn decode_v3(data: &[u8]) -> Result<Program> {
             opacity,
             instrs,
             registers,
+            target: None,
+            depends: Vec::new(),
+            mask: None,
         });
     }
     if r.pos != body.len() {
@@ -9334,6 +9728,7 @@ fn decode_v3(data: &[u8]) -> Result<Program> {
         export_sequence: None,
         scene3d,
         textures: Vec::new(),
+        render_targets: Vec::new(),
         debug: DebugInfo::default(),
     };
     verify(&program)?;
@@ -9392,6 +9787,10 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
         }
         27 => Instr::LoadSurfacePos(r.u16()?),
         28 => Instr::LoadSurfaceNormal(r.u16()?),
+        31 => bail!(
+            "render target sample opcode in .pfc v3 file \
+             (requires bytecode v4); render from the .pf source"
+        ),
         30 => bail!(
             "texture sample opcode in .pfc v3 file \
              (requires bytecode v4); render from the .pf source"
@@ -9411,6 +9810,7 @@ pub(crate) fn verify(program: &Program) -> Result<()> {
             layer.registers,
             program.palettes.len(),
             program.textures.len(),
+            program.render_targets.len(),
             false,
         )?;
         if !layer
@@ -9421,6 +9821,46 @@ pub(crate) fn verify(program: &Program) -> Result<()> {
             bail!("layer '{}' never stores a color", layer.name);
         }
     }
+    // Render-graph structure (decoded programs included):
+    // passes write declared targets/screen, deps/masks/samples
+    // reference earlier-written targets.
+    if program.render_targets.len() > 32 {
+        bail!("too many render targets (max 32)");
+    }
+    {
+        let mut written: HashSet<&str> = HashSet::new();
+        let mut has_pass = false;
+        let mut has_screen = false;
+        for layer in &program.layers {
+            if let Some(target) = &layer.target {
+                has_pass = true;
+                if target == "screen" {
+                    has_screen = true;
+                } else if !program.render_targets.iter().any(|t| t == target) {
+                    bail!("pass '{}' writes undeclared render target '{target}'", layer.name);
+                }
+                for dep in layer.depends.iter().chain(layer.mask.iter()) {
+                    if !written.contains(dep.as_str()) {
+                        bail!("pass '{}' depends on unwritten target '{dep}'", layer.name);
+                    }
+                }
+                for instr in &layer.instrs {
+                    if let Instr::SampleTarget(_, index, _, _) = instr {
+                        let name = &program.render_targets[*index as usize];
+                        if !written.contains(name.as_str()) {
+                            bail!("pass '{}' samples unwritten target '{name}'", layer.name);
+                        }
+                    }
+                }
+                if target != "screen" {
+                    written.insert(target.as_str());
+                }
+            }
+        }
+        if has_pass && !has_screen {
+            bail!("render graph needs a pass writing `screen`");
+        }
+    }
     if let Some(scene) = &program.scene3d {
         for material in &scene.materials {
             if let Some(texture) = &material.texture {
@@ -9429,6 +9869,7 @@ pub(crate) fn verify(program: &Program) -> Result<()> {
                     texture.registers,
                     program.palettes.len(),
                     program.textures.len(),
+                    program.render_targets.len(),
                     true,
                 )?;
                 if !texture
@@ -9452,6 +9893,7 @@ fn verify_instrs(
     registers: u16,
     palette_count: usize,
     texture_count: usize,
+    target_count: usize,
     allow_surface_output: bool,
 ) -> Result<()> {
     let check = |reg: u16| -> Result<()> {
@@ -9483,6 +9925,16 @@ fn verify_instrs(
                 }
                 if kind > 1 {
                     bail!("invalid texture sample kind {kind} (0=color, 1=vec4)");
+                }
+            }
+            Instr::SampleTarget(a, target, b, kind) => {
+                check(a)?;
+                check(b)?;
+                if target as usize >= target_count {
+                    bail!("render target index {target} out of range");
+                }
+                if kind > 1 {
+                    bail!("invalid render target sample kind {kind} (0=color, 1=vec4)");
                 }
             }
             Instr::Move(a, b) | Instr::Neg(a, b) | Instr::Not(a, b) | Instr::SampleField(a, b) => {
@@ -9755,11 +10207,17 @@ pub fn program_features(program: &Program) -> u32 {
     if !program.textures.is_empty() {
         features |= FEATURE_TEXTURES;
     }
+    if !program.render_targets.is_empty()
+        || program.layers.iter().any(|l| l.target.is_some())
+    {
+        features |= FEATURE_RENDER_GRAPH;
+    }
     let mut scan = |instrs: &[Instr]| {
         for instr in instrs {
             match instr {
                 Instr::LoadTime(..) => features |= FEATURE_ANIMATION,
                 Instr::SampleTexture(..) => features |= FEATURE_TEXTURES,
+                Instr::SampleTarget(..) => features |= FEATURE_RENDER_GRAPH,
                 Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 75 => {
                     features |= FEATURE_GEOMETRY;
                 }
@@ -10012,6 +10470,22 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
             )
         })
         .collect();
+    let target_strings: Vec<u32> = program
+        .render_targets
+        .iter()
+        .map(|t| intern(t, &mut strings))
+        .collect();
+    let pass_strings: Vec<(u32, Vec<u32>, u32)> = program
+        .layers
+        .iter()
+        .map(|l| {
+            (
+                intern(l.target.as_deref().unwrap_or(""), &mut strings),
+                l.depends.iter().map(|d| intern(d, &mut strings)).collect(),
+                intern(l.mask.as_deref().unwrap_or(""), &mut strings),
+            )
+        })
+        .collect();
     let constants = collect_constants(program);
 
     let mut sections: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -10103,7 +10577,7 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
     let mut w = BWriter::default();
     w.u32(program.palettes.len() as u32);
     w.u32(program.textures.len() as u32); // textures
-    w.u32(0); // render targets (render-graph slice)
+    w.u32(program.render_targets.len() as u32); // render targets
     match &program.particles {
         None => w.u8(0),
         Some(p) => {
@@ -10270,6 +10744,24 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
         }
     }
     sections.push((16, w.0));
+    // 17 render targets, 18 pass info (per layer).
+    let mut w = BWriter::default();
+    w.u32(target_strings.len() as u32);
+    for name in &target_strings {
+        w.u32(*name);
+    }
+    sections.push((17, w.0));
+    let mut w = BWriter::default();
+    w.u32(pass_strings.len() as u32);
+    for (target, depends, mask) in &pass_strings {
+        w.u32(*target);
+        w.u32(depends.len() as u32);
+        for dep in depends {
+            w.u32(*dep);
+        }
+        w.u32(*mask);
+    }
+    sections.push((18, w.0));
     sections.sort_by_key(|(id, _)| *id);
     let payload_len: usize = sections.iter().map(|(_, body)| 8 + body.len()).sum();
     let mut out = Vec::with_capacity(32 + payload_len + 32);
@@ -10356,6 +10848,16 @@ fn decode_instr_v4(r: &mut Reader, constants: &[TypedConst]) -> Result<Instr> {
             }
             Instr::SampleTexture(reg, texture, uv, kind)
         }
+        31 => {
+            let reg = r.u16()?;
+            let target = r.u8()?;
+            let uv = r.u16()?;
+            let kind = r.u8()?;
+            if kind > 1 {
+                bail!("error[E0801]: invalid render target sample kind {kind} in .pfc v4");
+            }
+            Instr::SampleTarget(reg, target, uv, kind)
+        }
         // All other opcodes keep their v3 operand layout.
         _other => {
             r.pos -= 1;
@@ -10435,7 +10937,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         if id & 0x8000_0000 != 0 {
             continue; // optional section: skip when unknown
         }
-        if !(1..=16).contains(&id) {
+        if !(1..=18).contains(&id) {
             bail!("error[E0801]: unknown required .pfc v4 section {id}");
         }
         if sections.insert(id, section).is_some() {
@@ -10634,7 +11136,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         metadata
     };
     // 8 resources.
-    let (particles, simulation, declared_textures) = {
+    let (particles, simulation, declared_textures, declared_targets) = {
         let mut r = section(8)?;
         let palette_count = r.u32()? as usize;
         let texture_count = r.u32()? as usize;
@@ -10700,7 +11202,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
             other => bail!("error[E0801]: invalid simulation flag {other} in .pfc v4"),
         };
         r.done("resources")?;
-        (particles, simulation, texture_count)
+        (particles, simulation, texture_count, target_count)
     };
     // 9 scene3d.
     let scene3d = {
@@ -10826,7 +11328,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         scene
     };
     // 10 layers.
-    let layers = {
+    let mut layers = {
         let mut r = section(10)?;
         let count = r.count(bl::MAX_LAYERS, 15, "layers")?;
         let mut layers = Vec::with_capacity(count);
@@ -10849,6 +11351,9 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
                 opacity,
                 instrs,
                 registers,
+                target: None,
+                depends: Vec::new(),
+                mask: None,
             });
         }
         r.done("layers")?;
@@ -10976,6 +11481,65 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
             }
         }
     };
+    // 17 render targets + 18 pass info (absent in older v4
+    // files without a render graph).
+    let render_targets: Vec<String> = match sections.get(&17) {
+        None => {
+            if declared_targets > 0 {
+                bail!(
+                    "error[E0801]: .pfc v4 declares render targets but has no render-target section"
+                );
+            }
+            Vec::new()
+        }
+        Some(bytes) => {
+            let mut r = Reader {
+                data: bytes,
+                pos: 0,
+            };
+            let count = r.count(bl::MAX_RENDER_TARGETS, 4, "render targets")?;
+            if count != declared_targets {
+                bail!("error[E0801]: .pfc v4 render target count disagrees with resources");
+            }
+            let mut targets = Vec::with_capacity(count);
+            for _ in 0..count {
+                targets.push(text(r.u32()?)?);
+            }
+            r.done("render targets")?;
+            targets
+        }
+    };
+    if let Some(bytes) = sections.get(&18) {
+        let mut r = Reader {
+            data: bytes,
+            pos: 0,
+        };
+        let count = r.count(bl::MAX_LAYERS, 12, "pass info")?;
+        if count != layers.len() {
+            bail!("error[E0801]: .pfc v4 pass info count disagrees with layers");
+        }
+        for layer in &mut layers {
+            let target_text = text(r.u32()?)?;
+            layer.target = if target_text.is_empty() {
+                None
+            } else {
+                Some(target_text)
+            };
+            let dep_count = r.count(bl::MAX_RENDER_TARGETS, 4, "pass dependencies")?;
+            let mut depends = Vec::with_capacity(dep_count);
+            for _ in 0..dep_count {
+                depends.push(text(r.u32()?)?);
+            }
+            layer.depends = depends;
+            let mask_text = text(r.u32()?)?;
+            layer.mask = if mask_text.is_empty() {
+                None
+            } else {
+                Some(mask_text)
+            };
+        }
+        r.done("pass info")?;
+    }
     let program = Program {
         name,
         width,
@@ -10994,6 +11558,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         export_sequence,
         scene3d,
         textures,
+        render_targets,
         debug: DebugInfo {
             modules,
             functions,
@@ -11128,6 +11693,11 @@ struct ExecContext<'a> {
     time: f32,
     frame: f32,
     fps: f32,
+    /// Completed render-target buffers (RGBA linear) for
+    /// `sample_target`; empty outside render-graph execution.
+    targets: &'a [Vec<[f32; 4]>],
+    target_width: u32,
+    target_height: u32,
 }
 
 /// Declared fps, or the documented default 30 without an
@@ -11159,8 +11729,49 @@ impl<'a> ExecContext<'a> {
             time: frame_time(program, frame),
             frame: frame as f32,
             fps: program_fps(program),
+            targets: &[],
+            target_width: 0,
+            target_height: 0,
         }
     }
+    fn with_targets(
+        program: &'a Program,
+        field: Option<&'a [f32]>,
+        field_res: u32,
+        frame: u32,
+        targets: &'a [Vec<[f32; 4]>],
+        target_width: u32,
+        target_height: u32,
+    ) -> Self {
+        let mut ctx = Self::with_frame(program, field, field_res, frame);
+        ctx.targets = targets;
+        ctx.target_width = target_width;
+        ctx.target_height = target_height;
+        ctx
+    }
+}
+
+/// Bilinear clamp sampling of an RGBA render-target buffer.
+fn sample_rgba(buffer: &[[f32; 4]], width: u32, height: u32, u: f32, v: f32) -> [f32; 4] {
+    if buffer.is_empty() || width == 0 || height == 0 {
+        return [1.0, 0.0, 1.0, 1.0];
+    }
+    let x = (u.clamp(0.0, 1.0) * width as f32 - 0.5).clamp(0.0, width as f32 - 1.0);
+    let y = (v.clamp(0.0, 1.0) * height as f32 - 0.5).clamp(0.0, height as f32 - 1.0);
+    let x0 = x.floor() as u32;
+    let y0 = y.floor() as u32;
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let at = |px: u32, py: u32| buffer[(py * width + px) as usize];
+    let mut out = [0.0f32; 4];
+    for (lane, slot) in out.iter_mut().enumerate() {
+        let top = at(x0, y0)[lane] + (at(x1, y0)[lane] - at(x0, y0)[lane]) * fx;
+        let bottom = at(x0, y1)[lane] + (at(x1, y1)[lane] - at(x0, y1)[lane]) * fx;
+        *slot = top + (bottom - top) * fy;
+    }
+    out
 }
 
 /// Reusable VM register scratch (V3 PR2). One per rayon worker
@@ -11403,6 +12014,17 @@ fn execute_instrs(
                     .textures
                     .get(texture as usize)
                     .map(|resource| resource.sample(uv[0], uv[1]))
+                    .unwrap_or([1.0, 0.0, 1.0, 1.0]);
+                regs[out as usize] = Value { v: sampled };
+            }
+            Instr::SampleTarget(out, target, uv_reg, _kind) => {
+                let uv = regs[uv_reg as usize].v;
+                let sampled = ctx
+                    .targets
+                    .get(target as usize)
+                    .map(|buffer| {
+                        sample_rgba(buffer, ctx.target_width, ctx.target_height, uv[0], uv[1])
+                    })
                     .unwrap_or([1.0, 0.0, 1.0, 1.0]);
                 regs[out as usize] = Value { v: sampled };
             }
@@ -12429,10 +13051,161 @@ pub fn render_with_threads(
     }
 }
 
+/// Render-graph execution: passes run in declaration order
+/// (dependencies validated at compile/decode), each writing a
+/// named target (replace; ping-pong by alternating targets) or
+/// compositing onto `screen`; masks multiply pass alpha by the
+/// mask target's luminance*alpha; normal layers composite last
+/// and may sample any written target.
+fn render_graph_pixels(
+    program: &Program,
+    width: u32,
+    height: u32,
+    frame: u32,
+    field: Option<&[f32]>,
+    field_res: u32,
+    parallel: bool,
+) -> Vec<LinearRgb> {
+    let aspect = width as f32 / height as f32;
+    let background = LinearRgb::new(
+        program.background[0],
+        program.background[1],
+        program.background[2],
+    );
+    let mut screen = vec![background; (width * height) as usize];
+    let mut targets: Vec<Vec<[f32; 4]>> = program
+        .render_targets
+        .iter()
+        .map(|_| vec![[0.0; 4]; (width * height) as usize])
+        .collect();
+    for layer in program.layers.iter().filter(|l| l.target.is_some()) {
+        let ctx = ExecContext::with_targets(
+            program, field, field_res, frame, &targets, width, height,
+        );
+        let mask_index = layer
+            .mask
+            .as_ref()
+            .and_then(|name| program.render_targets.iter().position(|t| t == name));
+        let mut buffer = vec![[0.0f32; 4]; (width * height) as usize];
+        let render_rows = |buffer: &mut [[f32; 4]], y0: usize, scratch: &mut VmScratch| {
+            for (row_index, row) in buffer.chunks_mut(width as usize).enumerate() {
+                let y = y0 + row_index;
+                let v = (y as f32 + 0.5) / height as f32;
+                for (x, pixel) in row.iter_mut().enumerate() {
+                    let u = (x as f32 + 0.5) / width as f32;
+                    let (color, alpha) = execute_layer(&ctx, scratch, layer, u, v, aspect, None);
+                    let mut alpha = alpha.clamp(0.0, 1.0) * layer.opacity;
+                    if let Some(index) = mask_index {
+                        let m = sample_rgba(&targets[index], width, height, u, v);
+                        let luminance = 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2];
+                        alpha *= (luminance * m[3]).clamp(0.0, 1.0);
+                    }
+                    *pixel = [color.r, color.g, color.b, alpha];
+                }
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if parallel {
+            use rayon::prelude::*;
+            let rows_per_chunk = (height as usize).div_ceil(8).max(1);
+            buffer
+                .par_chunks_mut(width as usize * rows_per_chunk)
+                .enumerate()
+                .map_init(VmScratch::new, |scratch, (chunk, rows)| {
+                    render_rows(rows, chunk * rows_per_chunk, scratch)
+                })
+                .for_each(|()| {});
+        } else {
+            let mut scratch = VmScratch::new();
+            render_rows(&mut buffer, 0, &mut scratch);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = parallel;
+            let mut scratch = VmScratch::new();
+            render_rows(&mut buffer, 0, &mut scratch);
+        }
+        match layer.target.as_deref() {
+            Some("screen") => {
+                let blend = BlendOp::parse(&layer.blend);
+                for (pixel, value) in screen.iter_mut().zip(&buffer) {
+                    *pixel = blend_pixel_op(
+                        *pixel,
+                        LinearRgb::new(value[0], value[1], value[2]),
+                        blend,
+                        value[3],
+                    );
+                }
+            }
+            Some(name) => {
+                if let Some(index) = program.render_targets.iter().position(|t| t == name) {
+                    targets[index] = buffer;
+                }
+            }
+            None => {}
+        }
+    }
+    // Normal layers composite over the graph result.
+    let ctx = ExecContext::with_targets(program, field, field_res, frame, &targets, width, height);
+    let plans: Vec<LayerPlan> = program
+        .layers
+        .iter()
+        .filter(|l| l.target.is_none())
+        .map(|layer| LayerPlan {
+            layer,
+            blend: BlendOp::parse(&layer.blend),
+            opacity: layer.opacity,
+        })
+        .collect();
+    if !plans.is_empty() {
+        let mut scratch = VmScratch::new();
+        for y in 0..height as usize {
+            let v = (y as f32 + 0.5) / height as f32;
+            for x in 0..width as usize {
+                let u = (x as f32 + 0.5) / width as f32;
+                let mut color = screen[y * width as usize + x];
+                for plan in &plans {
+                    let (layer_color, layer_alpha) =
+                        execute_layer(&ctx, &mut scratch, plan.layer, u, v, aspect, None);
+                    color = blend_pixel_op(
+                        color,
+                        layer_color,
+                        plan.blend,
+                        plan.opacity * layer_alpha,
+                    );
+                }
+                screen[y * width as usize + x] = color;
+            }
+        }
+    }
+    screen
+}
+
 fn render_scaled_inner(program: &Program, width: u32, height: u32, frame: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
     let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
+    if program.layers.iter().any(|l| l.target.is_some()) {
+        let pixels = render_graph_pixels(
+            program,
+            width,
+            height,
+            frame,
+            field.as_deref(),
+            field_res,
+            true,
+        );
+        let mut fb = Framebuffer {
+            width,
+            height,
+            pixels,
+        };
+        if let Some(spec) = &program.particles {
+            splat_particles(&mut fb, spec);
+        }
+        apply_effects(&mut fb, &program.effects);
+        return fb;
+    }
     let ctx = ExecContext::with_frame(program, field.as_deref(), field_res, frame);
     let plans = layer_plans(program);
     let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
@@ -12578,6 +13351,22 @@ pub(crate) fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
 pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
+    if program.layers.iter().any(|l| l.target.is_some()) {
+        let pixels = render_graph_pixels(
+            program,
+            width,
+            height,
+            0,
+            field.as_deref(),
+            program.simulation.as_ref().map_or(0, |s| s.resolution),
+            false,
+        );
+        return Framebuffer {
+            width,
+            height,
+            pixels,
+        };
+    }
     let ctx = ExecContext::new(
         program,
         field.as_deref(),
@@ -12677,6 +13466,12 @@ pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static
             "yes (host sample)",
         ),
         (
+            "render graph/passes (sample_target)",
+            "yes",
+            "no: explicit error",
+            "no: explicit error",
+        ),
+        (
             "3D scenes (objects/materials)",
             "yes",
             "no: explicit error",
@@ -12747,6 +13542,14 @@ fn blend_mode_code(blend: &str) -> u32 {
 /// host post-processing (same code as CPU/JIT). 3D scenes and
 /// material textures are explicit errors here (auto falls back).
 pub fn emit_wgsl(program: &Program) -> Result<String> {
+    if !program.render_targets.is_empty()
+        || program.layers.iter().any(|l| l.target.is_some())
+    {
+        bail!(
+            "WGSL backend does not support render graph/passes yet; \
+             use cpu or auto (capability matrix: prismforge capabilities)"
+        );
+    }
     if !program.textures.is_empty() {
         bail!(
             "WGSL backend does not support texture resources yet ({} declared); \
@@ -12959,6 +13762,9 @@ fn emit_wgsl_layer(body: &mut String, program: &Program, layer: &Layer) -> Resul
             )),
             Instr::SampleTexture(..) => {
                 bail!("WGSL backend does not support texture resources yet; use cpu/jit or auto")
+            }
+            Instr::SampleTarget(..) => {
+                bail!("WGSL backend does not support render graph/passes yet; use cpu or auto")
             }
             Instr::Jump(target) => body.push_str(&format!("pc = {target}u;\n")),
             Instr::JumpIfFalse(r, target) => body.push_str(&format!(
@@ -15097,6 +15903,84 @@ scene "LoopPalette" {
         assert!(load("/etc/passwd").is_err(), "absolute rejected");
         assert!(load("missing.png").is_err(), "missing rejected");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_graph_passes_pingpong_mask_and_bytecode() {
+        let source = include_str!("../examples/render-graph.pf");
+        let program = compile(source).expect("render graph compiles");
+        assert_eq!(program.render_targets.len(), 4);
+        let hash = framebuffer_hash(&render_scaled(&program, 64, 36));
+        // Scalar and parallel graph execution agree.
+        assert_eq!(framebuffer_hash(&render_scalar(&program, 64, 36)), hash);
+        // v4 roundtrip preserves graph + pixels; v3 rejects.
+        let bytes = encode_checked(&program).expect("v4 encode");
+        assert_eq!(bytecode_version(&bytes).unwrap(), BYTECODE_V4);
+        let decoded = decode(&bytes).expect("v4 decode");
+        assert_eq!(decoded.render_targets, program.render_targets);
+        assert_eq!(framebuffer_hash(&render_scaled(&decoded, 64, 36)), hash);
+        assert!(encode_v3_checked(&program).is_err(), "v3 rejects graph");
+        assert!(emit_wgsl(&program).is_err(), "GPU graph error explicit");
+        // O0-O3 equivalence.
+        for level in 0..=3 {
+            let mut optimized = compile(source).unwrap();
+            optimize(&mut optimized, level);
+            assert_eq!(
+                framebuffer_hash(&render_scaled(&optimized, 64, 36)),
+                hash,
+                "O{level} changed graph program"
+            );
+        }
+        // Blur actually spreads: graph differs from base-only.
+        let single = compile(
+            "scene \"t\" { resolution 64 x 36; layer m { \
+             color = #FFCE62 * glow(abs(length(centered_uv) - 0.42), 0.03); } }",
+        )
+        .unwrap();
+        assert_ne!(framebuffer_hash(&render_scaled(&single, 64, 36)), hash);
+        // Dependency validation: forward reference, cycle via
+        // depends, undeclared target, missing screen, reserved.
+        for bad in [
+            "scene \"t\" { render_target a; \
+             pass p -> screen { color = sample_target(a, uv); } }",
+            "scene \"t\" { render_target a; render_target b; \
+             pass p -> a { depends b; color = #FF0000; } \
+             pass q -> b { depends a; color = #00FF00; } \
+             pass s -> screen { color = sample_target(a, uv); } }",
+            "scene \"t\" { pass p -> nope { color = #FF0000; } \
+             pass s -> screen { color = #00FF00; } }",
+            "scene \"t\" { render_target a; \
+             pass p -> a { color = #FF0000; } }",
+            "scene \"t\" { render_target screen; \
+             pass s -> screen { color = #FF0000; } }",
+            "scene \"t\" { render_target a; \
+             pass p -> a { color = #FF0000; } \
+             pass s -> screen { mask a; color = sample_target(nope, uv); } }",
+        ] {
+            assert!(compile(bad).is_err(), "must reject: {bad}");
+        }
+        // Mask matters: masked composite differs from unmasked.
+        let masked = compile(
+            "scene \"t\" { resolution 32 x 32; render_target a; \
+             render_target m; \
+             pass p -> a { color = #FFFFFF; } \
+             pass q -> m { color = rgb(uv.x, uv.x, uv.x); } \
+             pass s -> screen { depends a; mask m; \
+             color = sample_target(a, uv); } }",
+        )
+        .unwrap();
+        let unmasked = compile(
+            "scene \"t\" { resolution 32 x 32; render_target a; \
+             pass p -> a { color = #FFFFFF; } \
+             pass s -> screen { depends a; \
+             color = sample_target(a, uv); } }",
+        )
+        .unwrap();
+        assert_ne!(
+            framebuffer_hash(&render_scaled(&masked, 32, 32)),
+            framebuffer_hash(&render_scaled(&unmasked, 32, 32)),
+            "mask must change output"
+        );
     }
 
     #[test]

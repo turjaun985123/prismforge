@@ -47,6 +47,9 @@ header+payload trails the file.
 | 13 debug | u32 count; per entry u16 layer (0xFFFF = material texture), u32 instr, u32 line, u32 col |
 | 14 limits | u32 count; (u32 key, u32 value) explicit limits, never above hard caps |
 | 15 animation | u8 flag (+ f32 fps, u32 frames), u32 export_sequence idx |
+| 16 textures | u32 count; name/path/procedural idx, u8 color-space/filter/wrap, u32 width/height/pixel-count, RGBA f32 pixels (embedded) |
+| 17 render targets | u32 count; name idx per target (absent in older v4 without a graph) |
+| 18 pass info | u32 count = layers; per layer target idx (empty = normal layer), u32 depends count + idx, mask idx |
 
 Limit keys: 1 string bytes (1 MiB), 2 modules (256),
 3 functions (4096), 4 instructions per stream (100000),
@@ -73,8 +76,8 @@ u32 · 24 JumpIfFalse r,u32 · 25 StoreAlpha r · 26 StoreOutput
 u8 kind (0 height, 1 roughness, 2 metallic),r · 27
 LoadSurfacePos r · 28 LoadSurfaceNormal r · 29 LoadTime r,u8
 kind (0 time, 1 frame, 2 fps; v4 only) · 30 SampleTexture
-(reserved, texture slice) · 31 SampleTarget (reserved,
-render-graph slice).
+r,u8 texture,uv,u8 kind (0 color, 1 vec4; v4 only) · 31
+SampleTarget r,u8 target,uv,u8 kind (v4 only).
 
 Builtin indices are append-only (BUILTIN_SIGS in
 src/script.rs); ids >= 67 are animation helpers (v4 feature

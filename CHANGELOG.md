@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — V3 P3 slice 4: render graph/passes
+
+- `render_target name;`, `pass name -> target|screen { .. }`
+  with `depends`/`mask`/`blend`/`opacity`, reusable
+  `pass_template blur(input) { .. }` instantiated as
+  `pass h -> b = blur(a);`, ping-pong buffers by alternating
+  targets. Typed `sample_target(name, uv) -> color` /
+  `sample_target4(name, uv) -> vec4` (bilinear clamp).
+- Dependency validation: deps/masks/samples must reference
+  earlier-written targets (cycles/forward refs rejected),
+  undeclared/reserved targets rejected, screen pass required;
+  normal layers composite after the graph. CPU executes;
+  GPU/JIT explicit capability errors (matrix updated).
+- `.pfc` v4 opcode 31 + sections 17 (targets) / 18 (pass
+  info); older v4 files without them still decode; v3
+  rejects. Example `examples/render-graph.pf` (ping-pong
+  blur glow with mask).
+
 ## Unreleased — V3 P3 slice 3: texture resources
 
 - `texture name { path "assets/x.png"; color_space srgb|linear;

@@ -257,7 +257,42 @@ an explicit capability error (`prismforge capabilities`).
 `.pfc` v4 embeds the pixels, so bytecode renders without the
 asset files. See `examples/textures.pf`.
 
-### 7. Layers, blending, effects
+### 7. Render graph and passes
+
+Declare named targets and passes that write them; passes run
+in declaration order and may sample targets written by earlier
+passes (forward/cyclic references are compile errors).
+Ping-pong blur alternates two targets; `pass_template` makes
+post passes reusable; `mask` multiplies a pass's alpha by a
+mask target's luminance; the final pass writes `screen`, and
+normal layers composite afterwards (they may sample targets).
+
+```prismscript
+render_target base;
+render_target blur_a;
+render_target blur_b;
+pass_template blur_h(input) {
+    let step = vec2(0.006, 0.0);
+    color = (sample_target(input, uv - step)
+        + sample_target(input, uv) * 2.0
+        + sample_target(input, uv + step)) / 4.0;
+}
+pass draw -> base { color = #FFCE62 * glow(abs(length(centered_uv) - 0.42), 0.03); }
+pass h -> blur_a = blur_h(base);
+pass v -> blur_b = blur_h(blur_a);
+pass composite -> screen {
+    depends base, blur_b;
+    color = sample_target(base, uv) + sample_target(blur_b, uv) * 1.6;
+}
+```
+
+`sample_target(name, uv) -> color`,
+`sample_target4(name, uv) -> vec4` (bilinear, clamped).
+CPU executes the graph; GPU/JIT return explicit capability
+errors. `.pfc` v4 sections 17/18 carry targets/pass info;
+v3 rejects. See `examples/render-graph.pf`.
+
+### 8. Layers, blending, effects
 
 Layers composite bottom-to-top with blend modes (normal, additive, screen, multiply, overlay, soft_light, difference, lighten, darken) and opacity. `effects` post-process the finished image in source order.
 

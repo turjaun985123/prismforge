@@ -9,6 +9,14 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P3 slice 4: render graph/passes (in progress)
+Named render targets, pass decls with depends/mask,
+pass_template reusable post passes, ping-pong blur,
+sample_target/sample_target4, cycle/forward rejection,
+CPU execution, GPU/JIT explicit errors, v4 opcode 31 +
+sections 17/18, v3 rejects. Example
+examples/render-graph.pf.
+
 ### V3 P3 slice 3: texture resources (landed)
 texture decls (path assets host-mediated/bounded/no
 traversal, procedural checker/gradient/noise), color-space/

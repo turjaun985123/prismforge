@@ -14,6 +14,7 @@ texture_output = ("albedo" | "height" | "roughness" | "metallic")
                  "=" expr ";" ;  (* only inside material texture *)
 scene          = "scene" string "{" { scene_item } "}" ;
 scene_item     = resolution | seed | background | palette | texture | layer | shape
+               | render_target | pass | pass_template | animation | export_sequence
                | effects | export | metadata | particles | simulation
                | camera | environment | object3d | light | material ;
 resolution     = "resolution" int "x" int ";" ;
@@ -26,6 +27,13 @@ texture_prop   = "path" string | "procedural" ("checker"|"gradient"|"noise")
                | "wrap" ("clamp"|"repeat"|"mirror") | "size" int ["x" int]
                | "cells" int | "seed" int | "color_a" color | "color_b" color ;
 layer          = "layer" ident "{" { "blend" ident ";" | "opacity" number ";" | statement } "}" ;
+render_target  = "render_target" ident ";" ;
+pass           = "pass" ident "->" ident
+                 ( "{" { "blend" ident ";" | "opacity" number ";"
+                       | "depends" ident { "," ident } ";"
+                       | "mask" ident ";" | statement } "}"
+                 | "=" ident "(" ident ")" ";" ) ;
+pass_template  = "pass_template" ident "(" ident ")" block ;
 shape          = ("circle"|"rectangle"|"ring"|"line") [ ident ] "{" { ident expr ";" } "}" ;
 effects        = "effects" "{" { ident "(" [ args ] ")" ";" } "}" ;
 export         = "export" string ( ";" | block ) ;

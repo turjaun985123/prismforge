@@ -130,6 +130,20 @@ dimensions, sRGB decoded to linear); source-only compile
 rejects them clearly. CPU/JIT exact; GPU explicit error.
 `.pfc` v4 embeds pixels; v3 rejects textures.
 
+## Render graph
+
+`render_target name;` (max 32, `screen` reserved),
+`pass name -> target|screen { depends a, b; mask m; blend ..;
+opacity ..; statements }`, reusable
+`pass_template blur(input) { .. }` instantiated as
+`pass h -> b = blur(a);`. Passes execute in declaration
+order; dependencies/masks/samples must reference
+earlier-written targets (cycles/forward refs rejected); a
+graph needs a `screen` pass; normal layers composite last.
+Sample with `sample_target(name, uv) -> color` /
+`sample_target4(name, uv) -> vec4` (bilinear clamp). CPU
+only; GPU/JIT explicit errors. v4 sections 17/18; v3 rejects.
+
 ## Built-in coordinates
 - `uv` — 0..1, origin top-left
 - `centered_uv` — aspect-correct, origin center, +y up
