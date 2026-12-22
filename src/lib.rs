@@ -11,6 +11,7 @@ pub mod compiler;
 pub mod config;
 pub mod engine;
 pub mod export;
+pub mod fuzz;
 pub mod generators;
 pub mod generators2;
 pub mod generators3;

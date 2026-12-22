@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — V3 P3 slice 2: fuzzing
+
+- Deterministic hand-rolled mutational fuzzer (`src/fuzz.rs`,
+  no new deps): lexer, parser/compiler, `.pfc` v3+v4 decoder
+  (half the mutations re-signed so they reach section/verifier
+  logic), IR verifier (direct instruction mutation), import
+  resolver (mutated entry/helper on disk). Corpus seeds are
+  the shipped examples. Accepted inputs must re-encode,
+  re-decode and (when cheap) render; panics/hangs fail.
+- `prismforge fuzz --iterations N --seconds S --seed X`
+  prints a JSON report with per-target executed counts.
+  Bounded CI job `.github/workflows/ci-fuzz.yml` (relevant
+  pushes, weekly schedule, manual dispatch).
+
 ## Unreleased — V3 P3 slice 1: bytecode v4
 
 - `.pfc` v4 is the default `compile` format: 32-byte header

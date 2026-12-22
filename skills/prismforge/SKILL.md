@@ -203,6 +203,8 @@ programs; they cover every feature and all render in CI.
   run = declared sequence. .pfc v4 (default compile) carries
   animation; --format v3 / convert --to v3 fail clearly.
   convert old.pfc --to v4 migrates; v3 reader retained.
+  Fuzz: `prismforge fuzz --iterations N --seconds S --seed X`
+  (lexer/parser/decoder/verifier/imports, JSON counts, ci-fuzz).
   Playground/
   Studio frame slider. Example `examples/animation.pf`.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,

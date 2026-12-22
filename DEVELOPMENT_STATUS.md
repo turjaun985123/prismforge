@@ -9,6 +9,14 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P3 slice 2: fuzzing (landed)
+Deterministic mutational fuzzer over lexer/parser/decoder/
+verifier/imports, example corpus seeds, re-signed decoder
+mutations, accepted-input re-encode/render invariants,
+`prismforge fuzz` JSON report, bounded ci-fuzz workflow
+(push paths + weekly + dispatch). Iteration counts are in
+the CI log of each run.
+
 ### V3 P3 slice 1: bytecode v4 (landed)
 Sectioned .pfc v4 default compile (header feature/target/
 version/payload, typed constants, string/function/module

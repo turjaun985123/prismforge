@@ -209,6 +209,16 @@ enum Command {
     },
     /// Run the PrismScript language server over stdio
     Lsp,
+    /// Deterministic mutational fuzzing (lexer/parser/decoder/
+    /// verifier/imports); bounded by iterations and seconds
+    Fuzz {
+        #[arg(long, default_value_t = 20_000)]
+        iterations: usize,
+        #[arg(long, default_value_t = 120)]
+        seconds: u64,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+    },
     /// List implemented generators
     List {
         /// Only show one category (luxury, cosmic, nature, ...)
@@ -546,6 +556,26 @@ fn main() -> Result<()> {
             resolution,
         } => script_gpu_bench(&file, iterations, &resolution),
         Command::Lsp => prismforge::lsp::serve_lsp(),
+        Command::Fuzz {
+            iterations,
+            seconds,
+            seed,
+        } => {
+            let started = Instant::now();
+            let report = prismforge::fuzz::run_fuzz(
+                iterations,
+                std::time::Duration::from_secs(seconds.max(1)),
+                seed,
+            )?;
+            println!(
+                "{}",
+                report.to_json(seed, started.elapsed().as_secs_f64() * 1000.0)
+            );
+            if report.total() == 0 {
+                anyhow::bail!("fuzz executed zero iterations");
+            }
+            Ok(())
+        }
         Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
         Command::Random {

@@ -447,6 +447,7 @@ cargo build --release --features studio-desktop --bin prismforge-studio
 <tr><td><code>batch</code> / <code>resume</code> / <code>random</code></td><td>Batch sets with resume manifest; deterministic random picks.</td></tr>
 <tr><td><code>validate</code> / <code>metadata</code> / <code>contact-sheet</code> / <code>compare</code></td><td>Image QA, metadata CSV, contact sheets, similarity.</td></tr>
 <tr><td><code>check</code> / <code>compile [-O0..-O3]</code> / <code>run [--param k=v] [--backend cpu|gpu|jit|auto]</code></td><td>Type-check, compile to .pfc, render a program.</td></tr>
+<tr><td><code>fuzz [--iterations N] [--seconds S] [--seed X]</code></td><td>Deterministic mutational fuzzing of lexer/parser/bytecode decoder/verifier/import resolver; JSON report with per-target executed counts (bounded ci-fuzz job).</td></tr>
 <tr><td><code>ir [--optimized] [-O0..-O3]</code> / <code>optimize-report [-O0..-O3]</code> (incl. typed HIR/CFG summary + verifier verdict) / <code>tokens</code> / <code>ast</code> / <code>disassemble</code> / <code>inspect</code> / <code>params</code></td><td>Compiler introspection and per-pass optimizer statistics.</td></tr>
 <tr><td><code>explain &lt;code&gt;</code> / <code>fmt [--write]</code> / <code>lint</code> / <code>debug --pixel x,y</code></td><td>Diagnostics help, formatter, linter, pixel register debugger.</td></tr>
 <tr><td><code>profile</code> / <code>bench [--json]</code> / <code>emit-wgsl</code></td><td>Stage timings, benchmark corpus, WGSL output.</td></tr>
