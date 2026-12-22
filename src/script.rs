@@ -16405,8 +16405,16 @@ scene "LoopPalette" {
                       scene \"t\" { resolution 16 x 4; layer m { color = shade(uv.x); } }";
         let program = compile(source).unwrap();
         let fb = render_scaled(&program, 16, 4);
-        assert!(fb.pixels[0].r > 0.9 && fb.pixels[0].b < 0.1, "{:?}", fb.pixels[0]);
-        assert!(fb.pixels[15].b > 0.9 && fb.pixels[15].r < 0.1, "{:?}", fb.pixels[15]);
+        assert!(
+            fb.pixels[0].r > 0.9 && fb.pixels[0].b < 0.1,
+            "{:?}",
+            fb.pixels[0]
+        );
+        assert!(
+            fb.pixels[15].b > 0.9 && fb.pixels[15].r < 0.1,
+            "{:?}",
+            fb.pixels[15]
+        );
     }
 
     #[test]

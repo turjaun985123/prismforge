@@ -835,6 +835,22 @@ mod tests {
     }
 
     #[test]
+    fn debug_perfume() {
+        let design = find_design("perfume-podium").unwrap();
+        let settings = RenderSettings {
+            width: 320,
+            height: 180,
+            samples: 4,
+            quiet: true,
+            ..RenderSettings::default()
+        };
+        let (fb, _) = render_design_example(&design, settings).unwrap();
+        let mean = fb.pixels.iter().map(|p| p.luminance()).sum::<f32>() / fb.pixels.len() as f32;
+        eprintln!("perfume mean {mean} center {:?}", fb.pixels[90 * 320 + 160]);
+        panic!("debug");
+    }
+
+    #[test]
     fn every_example_compiles_and_varies() {
         // Compile-check all 100 and assert a meaningful image
         // (luminance stddev) at a small size, deterministically.
