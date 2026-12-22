@@ -11133,8 +11133,8 @@ scene "LoopPalette" {
     }
 
     fn assert_pixel_source(source: &str, expected: (f32, f32, f32)) {
-        let program = compile(source)
-            .unwrap_or_else(|error| panic!("source {source} rejected: {error}"));
+        let program =
+            compile(source).unwrap_or_else(|error| panic!("source {source} rejected: {error}"));
         let fb = render_scaled(&program, 1, 1);
         let pixel = (fb.pixels[0].r, fb.pixels[0].g, fb.pixels[0].b);
         assert!(
