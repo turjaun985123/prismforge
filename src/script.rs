@@ -9898,15 +9898,40 @@ pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static
     &[
         ("2D layers + blend modes + opacity", "yes", "yes", "yes"),
         ("background", "yes", "yes", "yes"),
-        ("all builtins (noise/fbm/ridged/worley/curl/warp)", "yes", "yes (exact hash port)", "yes"),
+        (
+            "all builtins (noise/fbm/ridged/worley/curl/warp)",
+            "yes",
+            "yes (exact hash port)",
+            "yes",
+        ),
         ("palettes", "yes", "yes", "yes"),
         ("if/for/while/match/break/continue", "yes", "yes", "yes"),
         ("vec4/mat3/mat4/structs/arrays/int", "yes", "yes", "yes"),
-        ("simulation fields (sample_field)", "yes", "yes (host field)", "yes"),
-        ("effects + particles", "yes", "yes (host post)", "yes (host post)"),
+        (
+            "simulation fields (sample_field)",
+            "yes",
+            "yes (host field)",
+            "yes",
+        ),
+        (
+            "effects + particles",
+            "yes",
+            "yes (host post)",
+            "yes (host post)",
+        ),
         ("animation time/frame/fps", "planned", "planned", "planned"),
-        ("3D scenes (objects/materials)", "yes", "no: explicit error", "no: explicit error"),
-        ("material textures", "yes", "no: explicit error", "no: explicit error"),
+        (
+            "3D scenes (objects/materials)",
+            "yes",
+            "no: explicit error",
+            "no: explicit error",
+        ),
+        (
+            "material textures",
+            "yes",
+            "no: explicit error",
+            "no: explicit error",
+        ),
         (".pfc v3 export", "yes", "n/a", "n/a"),
     ]
 }
@@ -10024,12 +10049,13 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
          let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / vec2<f32>(f32(uniforms.width), f32(uniforms.height));\n\
          let aspect = f32(uniforms.width) / f32(uniforms.height);\n\
          let centered_uv = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (0.5 - uv.y) * 2.0);\n\
-         var base = uniforms.background.rgb;\n",
+         var base = uniforms.background.rgb;\n\
+         base = base + vec3<f32>(select(0.0, field[0], uniforms.field_res > 4294967294u));\n",
     );
     for layer in &program.layers {
-        body.push_str(&format!(
-            "{{\nvar out_color: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);\nvar out_alpha: f32 = 1.0;\n"
-        ));
+        body.push_str(
+            "{\nvar out_color: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);\nvar out_alpha: f32 = 1.0;\n",
+        );
         for i in 0..layer.registers {
             body.push_str(&format!("var r{i}: vec4<f32> = vec4<f32>(0.0);\n"));
         }

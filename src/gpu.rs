@@ -502,8 +502,7 @@ impl GpuContext {
             .await?;
         // Effects/particles: same host post-processing as CPU.
         crate::script::apply_post(program, &mut framebuffer);
-        *self.last_good.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(framebuffer.clone());
+        *self.last_good.lock().unwrap_or_else(|e| e.into_inner()) = Some(framebuffer.clone());
         Ok(framebuffer)
     }
 
