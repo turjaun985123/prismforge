@@ -155,7 +155,23 @@ async function initPlayground() {
   const paramValues = {};
   let currentParams = [];
 
-  editor.value = PRESETS.nebula;
+  // Prefill from the guide: playground.html#code=<base64url source>
+  // or #preset=<name>. Code travels in the hash; nothing uploads.
+  function sourceFromHash() {
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const code = hash.get("code");
+    if (code) {
+      try {
+        const bin = atob(code.replaceAll("-", "+").replaceAll("_", "/"));
+        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+        return new TextDecoder().decode(bytes);
+      } catch (e) { /* fall through to preset */ }
+    }
+    const preset = hash.get("preset");
+    if (preset && PRESETS[preset]) return PRESETS[preset];
+    return null;
+  }
+  editor.value = sourceFromHash() || PRESETS.nebula;
   status.textContent = "Loading WebAssembly compiler...";
   try {
     await loadWasm();

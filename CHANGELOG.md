@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — documentation guide
+
+- `site/docs.html`: end-to-end guide on GitHub Pages — how it works
+  (architecture, 100 generators, PrismScript pipeline, determinism,
+  backend choice, honest limits), how to code (10 compile-checked
+  lessons from first program to materials/3D/particles/simulation,
+  plus modules/projects; each opens prefilled in the playground via
+  `#code=` hash), how to use (install, CLI reference, workflows,
+  troubleshooting, FAQ). Sticky TOC, copy buttons, dark prismatic
+  design with SVG icons. Linked from site nav, playground and
+  README; offline mirror at `docs/guide.md`. CI validates anchors
+  and compiles every lesson before deploy.
+
 ## Unreleased — V3 sprint PR2: VM allocation removal
 
 - Worker-local reusable register scratch (`VmScratch`, one per

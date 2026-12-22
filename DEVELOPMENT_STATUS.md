@@ -1,5 +1,12 @@
 # Development Status
 
+## Documentation guide
+`site/docs.html` (GitHub Pages) teaches end to end: architecture/
+pipeline/determinism/backends/limits, 10 CI-compile-checked
+PrismScript lessons opening prefilled in the playground
+(`#code=` hash), CLI reference/workflows/troubleshooting/FAQ.
+Offline mirror: `docs/guide.md`.
+
 ## V3 compiler upgrade sprint (in progress)
 PR1 (baselines and correctness locks) landed first: `prismforge
 bench` corpus + JSON stage timings, determinism hash locks across

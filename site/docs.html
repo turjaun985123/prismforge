@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismForge Guide — how it works, how to code, how to use</title>
+<meta name="description" content="End-to-end PrismForge documentation: architecture and PrismScript compiler pipeline, a runnable tutorial from first program to 3D materials, CLI reference, workflows, troubleshooting and FAQ.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 60 54H4Z' fill='none' stroke='%23ffce62' stroke-width='4'/%3E%3Cpath d='M32 4 44 54M32 4 20 54' stroke='%2300daff' stroke-width='3'/%3E%3C/svg%3E">
+</head>
+<body>
+<header><nav>
+  <a class="logo" href="index.html">
+    <svg width="34" height="34" viewBox="0 0 64 64"><path d="M32 4 60 54H4Z" fill="none" stroke="#ffce62" stroke-width="4"/><path d="M32 4 44 54M32 4 20 54" stroke="#00daff" stroke-width="3"/></svg>
+    <b>PrismForge</b>
+  </a>
+  <a href="index.html#features">Features</a>
+  <a href="index.html#gallery">Generators</a>
+  <a href="docs.html">Guide</a>
+  <a href="playground.html">Playground</a>
+  <span class="spacer"></span>
+  <a href="https://github.com/turjaun985123/prismforge">GitHub</a>
+  <a class="btn primary" href="https://github.com/turjaun985123/prismforge/releases/latest">Download v1.1.0</a>
+</nav></header>
+<main class="docs">
+<aside class="toc">
+  <b>How it works</b>
+  <a href="#architecture">Architecture</a>
+  <a href="#generators">The 100 generators</a>
+  <a href="#pipeline">PrismScript pipeline</a>
+  <a href="#determinism">Determinism &amp; seeds</a>
+  <a href="#backends">Choosing a backend</a>
+  <a href="#limits">Honest limits</a>
+  <b>How to code</b>
+  <a href="#first">1. Your first program</a>
+<a href="#coordinates">2. Coordinates: uv and centered_uv</a>
+<a href="#color">3. Colors and palettes</a>
+<a href="#math-noise">4. Math and noise</a>
+<a href="#functions-params">5. Functions and parameters</a>
+<a href="#layers-effects">6. Layers, blending, effects</a>
+<a href="#shapes-sdf">7. Shapes and signed distance fields</a>
+<a href="#materials">8. Materials and procedural textures</a>
+<a href="#scene3d">9. 3D scenes: camera, lights, glass</a>
+<a href="#particles-sim">10. Particles and simulation</a>
+  <a href="#modules">11. Modules &amp; projects</a>
+  <b>How to use</b>
+  <a href="#install">Install</a>
+  <a href="#cli">CLI reference</a>
+  <a href="#workflows">Workflows</a>
+  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#faq">FAQ</a>
+</aside>
+<div class="docs-body">
+<section id="top">
+<h2>PrismForge <span class="grad">guide</span></h2>
+<p class="lede">End to end: how the engine works, how to write PrismScript
+(with runnable lessons that open prefilled in the playground), and how to
+use the CLI in real workflows. The same guide ships offline as
+<code>docs/guide.md</code> in the repository.</p>
+</section>
+
+<section id="how-it-works">
+<h2>How it <span class="grad">works</span></h2>
+<article id="architecture"><h3>Architecture</h3>
+<p>PrismForge is one Rust binary with two ways to make an image.
+<b>Generators</b> are 100 built-in procedural designs (luxury materials,
+cosmic scenes, SDF 3D, particles, reaction-diffusion), each a Rust
+function of resolution, seed, palette and quality settings.
+<b>PrismScript</b> is a programming language: you write a <code>.pf</code>
+program, the compiler turns it into bytecode, and a backend executes it
+per pixel. Both paths produce a linear-RGB framebuffer that is
+tone-mapped and encoded to JPEG/PNG/WebP/TIFF/BMP. Everything is
+offline; no image model, no network, no external assets.</p></article>
+
+<article id="generators"><h3>The 100 generators</h3>
+<p><code>prismforge list</code> shows every design with its category;
+<code>prismforge info obsidian-gold</code> details one. Rendering is
+row-parallel (rayon) with optional supersampling, copy-space for text,
+50 built-in palettes plus custom hex palettes, and creative profiles
+(luxury, cinematic, minimalist, ...). Batch mode renders whole sets
+with a resume manifest, similarity detection and stock metadata.</p>
+<pre>prismforge list
+prismforge render --design obsidian-gold --resolution 3840x2160
+prismforge preview --resolution 1280x720
+prismforge batch --all --variations 5 --resolution 4800x2700</pre></article>
+
+<article id="pipeline"><h3>The PrismScript pipeline</h3>
+<p>A <code>.pf</code> file goes through a real compiler:</p>
+<ol>
+<li><b>Lexer</b> — tokens with source spans (identifiers, numbers, hex
+colors, strings, operators). <code>prismforge tokens scene.pf</code></li>
+<li><b>Parser</b> — AST for scenes, layers, functions, params, materials,
+shapes, particles, simulations, 3D objects. <code>prismforge ast</code></li>
+<li><b>Type check + lowering</b> — static types (float, vec2, vec3, color,
+bool), name resolution, function inlining, lowered to a typed register
+IR. Errors carry codes: <code>prismforge explain E0402</code>.</li>
+<li><b>Optimizer</b> — <code>-O0</code> identity; <code>-O1</code> scalar
+constant folding; <code>-O2</code> adds dead-instruction elimination on
+jump-free layers; <code>-O3</code> currently equals O2.</li>
+<li><b>Bytecode</b> — portable <code>.pfc</code> format v3 with a BLAKE3
+checksum and a verifier (register/jump/opcode/palette bounds) that runs
+before execution. <code>prismforge compile scene.pf -o scene.pfc</code>,
+<code>disassemble</code>, <code>inspect</code>.</li>
+<li><b>Backends</b> — the same IR executes on the CPU register VM, the
+Cranelift JIT, WGSL on the GPU, or WebAssembly in this browser.</li>
+</ol>
+<p>Per pixel, a layer program runs with inputs <code>uv</code>,
+<code>centered_uv</code>, <code>seed</code> and writes <code>color</code>
+(and optionally <code>alpha</code>). Layers composite with blend modes,
+particles splat, effects post-process. 3D scenes ray-march SDF objects;
+material texture programs run per surface point during shading.</p></article>
+
+<article id="determinism"><h3>Determinism and seeds</h3>
+<p>Same source + same seed + same parameters = bit-identical pixels,
+across repeated runs, thread counts, fresh compiles and <code>.pfc</code>
+round-trips (locked by hash tests in CI). Noise, particles, simulation
+and depth-of-field jitter are all seeded hashes, never wall-clock or
+thread-order dependent. Change the <code>seed</code> for a new variation
+of the same design; keep it to reproduce an approved image exactly.</p></article>
+
+<article id="backends"><h3>Choosing a backend</h3>
+<table>
+<tr><th>Backend</th><th>Use it for</th><th>Limits</th></tr>
+<tr><td>CPU VM (default)</td><td>Everything; the semantic reference. Row-parallel, allocation-free hot path.</td><td>None — full language incl. 3D.</td></tr>
+<tr><td>JIT (<code>--backend jit</code>)</td><td>Fast repeated 2D renders of trusted local programs.</td><td>Optional <code>jit</code> feature; rejects 3D scenes.</td></tr>
+<tr><td>GPU (<code>--backend gpu</code>)</td><td>Single-layer 2D programs via generated WGSL/wgpu.</td><td>Subset: no palettes/control flow/simulation/textures yet; clear errors, no silent fallback.</td></tr>
+<tr><td>Auto (<code>--backend auto</code>)</td><td>GPU when possible, CPU otherwise (with a message).</td><td>Same subset as GPU.</td></tr>
+<tr><td>WASM playground</td><td>Learning, sharing, quick previews in the browser.</td><td>Preview resolutions; same compiler.</td></tr>
+</table>
+<p>Measure before choosing: <code>prismforge profile scene.pf</code> and
+<code>prismforge bench</code> report stage medians (compile stages, VM,
+JIT compile vs render, GPU first vs repeat call) as JSON with
+<code>--json</code>.</p></article>
+
+<article id="limits"><h3>Honest limits</h3>
+<ul>
+<li>GPU backend is a subset (above); the runtime recreates its
+device/pipeline per render today.</li>
+<li>JIT is optional, trusted-local only, and rejects 3D scenes.</li>
+<li>Functions are inlined; recursion is rejected; loops must be bounded
+(<code>for i in a..b</code>) and a 1,000,000-instruction budget caps
+runaway programs.</li>
+<li>3D is ray-marched SDF — no triangle meshes. Refraction is
+single-bounce (no caustics); bump is a normal tilt, not displacement;
+sphere texture UVs seam at the back.</li>
+<li>Optimizer: O3 = O2 today; material texture programs are not
+optimized yet. The V3 upgrade (CFG optimizer, typed frontend, GPU/JIT
+parity) is in progress — see DEVELOPMENT_STATUS.md.</li>
+</ul></article>
+</section>
+
+<section id="learn">
+<h2>How to <span class="grad">code</span></h2>
+<p class="lede">Ten runnable lessons. Every code block is compile-checked
+in CI and opens prefilled in the playground.</p>
+<article class="lesson" id="first">
+<h3>1. Your first program</h3>
+<p>A scene, one layer, one formula. `color =` is the only required output; everything else is arithmetic on coordinates.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;First Image&quot; {
+    resolution 1280 x 720;
+    layer main {
+        let p = uv * 12.0;
+        let wave = sin(p.x) + cos(p.y);
+        let t = wave * 0.25 + 0.5;
+        color = mix(#041122, #00DDEE, t);
+    }
+    export &quot;first.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> Diagonal cyan interference waves over deep navy. Change 12.0 to 3.0 and the waves widen.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="coordinates">
+<h3>2. Coordinates: uv and centered_uv</h3>
+<p>`uv` runs 0..1 from the top-left. `centered_uv` is aspect-correct with the origin in the middle and +y up — use it for anything radial or geometric, so circles stay circles at any resolution.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;Coordinates&quot; {
+    resolution 1280 x 720;
+    layer main {
+        let d = length(centered_uv);
+        let rings = sin(d * 40.0) * 0.5 + 0.5;
+        color = mix(#0B0620, #FF77CC, rings * exp(-d * 1.2));
+    }
+    export &quot;coordinates.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> Concentric pink rings fading from the center. `length(centered_uv)` is distance from center.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="color">
+<h3>3. Colors and palettes</h3>
+<p>Hex literals are sRGB and converted to linear RGB internally, so `mix` blends the way light does. A `palette` is a gradient you sample with `gradient(name, t)` where t is 0..1 — the workhorse of every good-looking scene.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;Palette&quot; {
+    resolution 1280 x 720;
+    seed 99;
+    palette sunset { #1B0B3B, #7A1E5E, #E8546D, #FFAE65, #FFF3D6 }
+    layer main {
+        let t = uv.y + fbm(uv * 5.0, 5) * 0.35;
+        color = gradient(sunset, clamp(t, 0.0, 1.0));
+    }
+    export &quot;palette.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> A noise-bent sunset gradient. Swap the palette stops and the whole mood changes.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="math-noise">
+<h3>4. Math and noise</h3>
+<p>The standard library is shader-style: sin/cos/exp/pow, clamp, smoothstep, mix, plus seeded noise — `noise`, `fbm` (fractal octaves), `ridged`, `worley`, `curl`, `domain_warp`, `random`. Noise is deterministic: same seed, same field, every machine.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;Marble&quot; {
+    resolution 1280 x 720;
+    seed 777;
+    layer main {
+        let p = centered_uv * 3.0;
+        let n = fbm(p, octaves: 6);
+        let veins = exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 6.0);
+        color = mix(#160D03, #FFCE62, veins);
+    }
+    export &quot;marble.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> Gold veins in dark stone: a sine field bent by fbm noise, sharpened with exp.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="functions-params">
+<h3>5. Functions and parameters</h3>
+<p>`fn` defines reusable math (inlined at compile time; recursion is rejected). `param` declares a tunable knob with a range: it becomes a slider in Studio/playground and `--param name=value` on the CLI.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">param strength: float = 1.6 range(0.0, 4.0);
+fn marble(p: vec2) -&gt; float {
+    let q = domain_warp(p, strength);
+    let n = fbm(q * 2.0, octaves: 6);
+    return exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 5.0);
+}
+scene &quot;Warped Marble&quot; {
+    resolution 1280 x 720;
+    seed 777;
+    background #0A0603;
+    palette gold { #160D03, #8A5A1E, #FFCE62, #FFF3D6 }
+    layer veins {
+        color = gradient(gold, marble(centered_uv * 2.0));
+    }
+    export &quot;warp.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> Domain-warped gold marble. Drag the strength slider in the playground.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="layers-effects">
+<h3>6. Layers, blending, effects</h3>
+<p>Layers composite bottom-to-top with blend modes (normal, additive, screen, multiply, overlay, soft_light, difference, lighten, darken) and opacity. `effects` post-process the finished image in source order.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;Aurora&quot; {
+    resolution 1280 x 720;
+    seed 99;
+    background #020614;
+    layer stars {
+        blend screen;
+        let cell = vec2(floor(uv.x * 300.0), floor(uv.y * 170.0));
+        let star = step(0.997, random(cell, seed));
+        color = rgb(star, star, star);
+    }
+    layer curtains {
+        blend additive;
+        opacity 0.85;
+        var glow_total = 0.0;
+        for i in 0..3 {
+            let offset = float(i) * 0.18;
+            let wave = sin(centered_uv.x * 3.0 + offset * 9.0
+                + fbm(centered_uv * 2.0 + vec2(offset), octaves: 4) * 4.0);
+            glow_total += exp(-abs(centered_uv.y - 0.25 + offset - wave * 0.12) * 9.0);
+        }
+        color = mix(#0BFF9E, #7A4DFF, uv.x) * glow_total * 0.55;
+    }
+    effects { bloom(0.3); vignette(0.2); }
+    export &quot;aurora.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> Green-violet aurora curtains over a star field, with bloom and vignette.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="shapes-sdf">
+<h3>7. Shapes and signed distance fields</h3>
+<p>Declarative shapes (circle, rectangle, ring, line) compile to SDF layers. In code, sd_circle/sd_box/sd_ring/sd_segment return signed distances you combine with sdf_union/intersection/difference/smooth_union and turn into glow or masks.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;Liquid&quot; {
+    resolution 1280 x 720;
+    background #050510;
+    circle moon {
+        position vec2(0.3, 0.25);
+        radius 0.22;
+        fill #FFAA33;
+    }
+    layer metaballs {
+        blend additive;
+        let p = centered_uv;
+        let a = sd_circle(p - vec2(0.35, 0.0), 0.42);
+        let b = sd_circle(p + vec2(0.35, 0.0), 0.42);
+        let d = sdf_smooth_union(a, b, 0.35);
+        color = #00DAFF * exp(-abs(d) * 6.0);
+    }
+    export &quot;liquid.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> An amber disc plus two cyan blobs melting into each other (smooth union).</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="materials">
+<h3>8. Materials and procedural textures</h3>
+<p>A material has base_color, metallic, roughness, emissive, ior and transmission. A `texture {}` block is a small PrismScript program evaluated per surface point: write albedo, height (bump), roughness, metallic from surface_uv.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">material marble {
+    base_color #EDEAE2;
+    roughness 0.3;
+    texture {
+        let n = fbm(surface_uv * vec2(7.0, 3.5), 5);
+        let vein = exp(-abs(sin((surface_uv.x * 5.0 + n * 4.5) * 3.14159)) * 4.0);
+        albedo = mix(#EDEAE2, #2E3440, vein * 0.85);
+        height = vein;
+        roughness = 0.2 + vein * 0.4;
+    }
+}
+scene &quot;Textured Orb&quot; {
+    resolution 800 x 450;
+    camera { position vec3(0.0, 1.4, 5.0); target vec3(0.0, 0.6, 0.0); focal_length 50.0; }
+    environment { color #EFE9DC; intensity 0.6; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material marble; }
+    sphere orb { position vec3(0.0, 0.65, 0.0); radius 0.65; material marble; }
+    point_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 12.0; }
+    export &quot;textured-orb.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> A marble sphere on a marble floor; veins wrap the sphere and bump the light.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="scene3d">
+<h3>9. 3D scenes: camera, lights, glass</h3>
+<p>Declare a camera, environment, SDF objects (plane, sphere, box, cylinder, torus) and lights; the renderer ray-marches them with soft shadows. transmission + ior refracts through closed objects (Snell + Fresnel). aperture/focus_distance give depth of field.</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">material glass { base_color #DFF2FF; roughness 0.05; ior 1.5; transmission 0.95; }
+material ruby { base_color #9E1B32; roughness 0.25; }
+scene &quot;Glass Sphere&quot; {
+    resolution 800 x 450;
+    seed 4242;
+    camera { position vec3(0.0, 1.7, 5.4); target vec3(0.0, 0.8, 0.0); focal_length 72.0; }
+    environment { color #DCE9F2; intensity 0.55; }
+    plane floor { position vec3(0.0, 0.0, 0.0); }
+    sphere orb { position vec3(-0.35, 0.9, 0.0); radius 0.9; material glass; }
+    sphere marble { position vec3(1.35, 0.42, 0.55); radius 0.42; material ruby; }
+    area_light key { position vec3(-3.0, 5.0, 3.5); color #FFF2DB; intensity 14.0; }
+    export &quot;glass-sphere.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> A refracting glass sphere beside a ruby one. Note: 3D renders on CPU; JIT/GPU reject 3D scenes clearly.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="particles-sim">
+<h3>10. Particles and simulation</h3>
+<p>`particles` advects deterministic points through curl noise and splats them additively. `simulation` runs Gray-Scott reaction-diffusion; layers read it with sample_field(uv).</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;Reaction Diffusion&quot; {
+    resolution 1280 x 720;
+    seed 82931;
+    simulation organic {
+        type reaction_diffusion;
+        resolution 320;
+        iterations 1200;
+        parameters { feed 0.037; kill 0.060; }
+    }
+    layer crystal {
+        let field = sample_field(uv);
+        color = mix(#041723, #36F4D1, clamp(field * 2.4, 0.0, 1.0));
+    }
+    particles dust {
+        count 4000; seed 7; size 1.4; opacity 0.35; steps 40; flow 0.01;
+        color #CFE8FF;
+    }
+    export &quot;reaction.png&quot;;
+}</pre></div>
+<p class="expected"><b>Expected:</b> Teal coral-like reaction-diffusion with drifting dust particles.</p>
+<p><a class="btn try" href="playground.html" data-playground="1">Open in playground</a></p>
+</article>
+<article class="lesson" id="modules"><h3>11. Modules and projects</h3>
+<p>Split shared code with imports (functions, consts, params from other
+files; cycles and depth &gt; 16 are rejected):</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre>import "lib/helpers.pf";
+
+scene "Uses Helpers" {
+    resolution 1280 x 720;
+    layer main {
+        color = gradient(ocean, wave(centered_uv, 4.0));
+    }
+    export "uses-helpers.png";
+}</pre></div>
+<p>For a project: <code>prismforge init demo</code> creates
+<code>Prism.toml</code> + <code>main.pf</code>;
+<code>prismforge build</code> compiles and renders every <code>.pf</code>
+in the project, <code>package</code> lists sources + compiled programs,
+<code>clean</code> removes outputs. <code>compile-dir</code> batch-compiles
+a folder; <code>watch</code> re-renders a preview on save;
+<code>sweep --param strength=1.0,2.0,3.0</code> renders parameter
+combinations. The LSP (<code>prismforge lsp</code>) gives editors
+completion, hover, definition, rename, formatting and signature help;
+VS Code files ship in <code>editors/vscode</code>.</p></article>
+</section>
+
+<section id="use">
+<h2>How to <span class="grad">use</span></h2>
+<article id="install"><h3>Install</h3>
+<p>Linux x86_64 binaries (default, gpu+jit, desktop studio) are on the
+<a href="https://github.com/turjaun985123/prismforge/releases/latest">releases page</a>
+with SHA256SUMS. Or build from source (Rust stable):</p>
+<div class="codeblock"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/turjaun985123/prismforge
+cd prismforge
+cargo build --release                      # CPU VM + CLI + Studio web
+cargo build --release --features gpu,jit   # + GPU and JIT backends
+cargo build --release --features studio-desktop --bin prismforge-studio
+./target/release/prismforge doctor         # capabilities check</pre></div></article>
+
+<article id="cli"><h3>CLI reference</h3>
+<table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>list [--category]</code> / <code>palettes</code> / <code>info &lt;design&gt;</code></td><td>Browse generators and palettes.</td></tr>
+<tr><td><code>render</code></td><td>Render a design or .pf/.pfc: --design, --resolution, --seed, --palette, --profile, --quality, --samples, --threads, exposure/contrast/saturation/bloom/vignette, --gpu, --dry-run.</td></tr>
+<tr><td><code>preview</code> / <code>benchmark</code></td><td>Contact-sheet previews of all designs; timed single render.</td></tr>
+<tr><td><code>batch</code> / <code>resume</code> / <code>random</code></td><td>Batch sets with resume manifest; deterministic random picks.</td></tr>
+<tr><td><code>validate</code> / <code>metadata</code> / <code>contact-sheet</code> / <code>compare</code></td><td>Image QA, metadata CSV, contact sheets, similarity.</td></tr>
+<tr><td><code>check</code> / <code>compile [-O0..-O3]</code> / <code>run [--param k=v] [--backend cpu|gpu|jit|auto]</code></td><td>Type-check, compile to .pfc, render a program.</td></tr>
+<tr><td><code>ir [--optimized]</code> / <code>tokens</code> / <code>ast</code> / <code>disassemble</code> / <code>inspect</code> / <code>params</code></td><td>Compiler introspection.</td></tr>
+<tr><td><code>explain &lt;code&gt;</code> / <code>fmt [--write]</code> / <code>lint</code> / <code>debug --pixel x,y</code></td><td>Diagnostics help, formatter, linter, pixel register debugger.</td></tr>
+<tr><td><code>profile</code> / <code>bench [--json]</code> / <code>emit-wgsl</code></td><td>Stage timings, benchmark corpus, WGSL output.</td></tr>
+<tr><td><code>watch</code> / <code>sweep</code> / <code>compile-dir</code></td><td>Live preview, parameter sweeps, folder compile.</td></tr>
+<tr><td><code>init</code> / <code>build</code> / <code>clean</code> / <code>package</code></td><td>Project workflow (Prism.toml).</td></tr>
+<tr><td><code>serve [--port]</code> / <code>lsp</code> / <code>doctor</code></td><td>Web gallery + Studio at /studio; language server; capability check.</td></tr>
+</table></article>
+
+<article id="workflows"><h3>Workflows</h3>
+<h4>Wallpaper</h4>
+<pre>prismforge render --design emerald-aurora --resolution 3840x2160 --seed 42
+prismforge run examples/nebula.pf --param density=0.9 -o nebula-4k.png</pre>
+<h4>Stock pack</h4>
+<pre>prismforge batch --all --variations 5 --resolution 4800x2700 --quality high
+prismforge validate --input output/batch
+prismforge metadata --input output/batch
+prismforge resume --manifest output/batch/manifest.json</pre>
+<h4>Parametric series</h4>
+<pre>prismforge sweep examples/warp.pf --param strength=0.5,1.0,1.6,2.5,3.5
+prismforge params examples/warp.pf</pre>
+<h4>Embed / share</h4>
+<p>Compile once, ship the <code>.pfc</code>; or share a playground link —
+the code travels in the URL hash (<code>playground.html#code=...</code>),
+nothing is uploaded. The web Studio (<code>prismforge serve</code>, then
+<code>/studio</code>) edits, renders and exposes param sliders locally.</p></article>
+
+<article id="troubleshooting"><h3>Troubleshooting</h3>
+<table>
+<tr><th>Symptom</th><th>Fix</th></tr>
+<tr><td><code>error[E0402]</code> type mismatch</td><td>Colors/vectors/scalars are distinct; use mix/rgb/vec2 to convert. <code>prismforge explain E0402</code>.</td></tr>
+<tr><td><code>error[E0301]</code> unknown name</td><td>Check spelling, palette/function definition order, import path.</td></tr>
+<tr><td>Layer never assigns color</td><td>Every layer needs <code>color = ...;</code> on all paths.</td></tr>
+<tr><td>GPU backend rejects program</td><td>Subset limit (multi-layer/palette/control flow). Use --backend cpu or auto.</td></tr>
+<tr><td>JIT unavailable / rejects 3D</td><td>Rebuild with --features jit; 3D is CPU-only today.</td></tr>
+<tr><td>Image is black</td><td>Check alpha/opacity, blend mode, and values: color math is linear; try <code>debug --pixel</code>.</td></tr>
+<tr><td>Slow render</td><td><code>profile</code> first; lower fbm octaves, simulation iterations, DOF samples; try --backend jit for 2D.</td></tr>
+<tr><td>Output file exists</td><td>Pass --overwrite where supported, or choose another -o path.</td></tr>
+</table></article>
+
+<article id="faq"><h3>FAQ</h3>
+<p><b>Is it AI image generation?</b> No — every pixel is computed by
+mathematical formulas in Rust. Outputs are original and deterministic.</p>
+<p><b>Can I sell renders?</b> Yes, MIT-licensed engine; batch metadata
+supports stock workflows. You own your programs and images.</p>
+<p><b>Why is my circle an ellipse?</b> You used <code>uv</code>; use
+<code>centered_uv</code> for geometry.</p>
+<p><b>How do I reproduce an image?</b> Same .pf/.pfc + seed + params.
+The bench/profile hashes prove bit-identity.</p>
+<p><b>Where is the full language spec?</b> <code>docs/language-reference.md</code>,
+<code>docs/grammar.ebnf</code> and <code>docs/bytecode-specification.md</code>
+in the repo; 54 runnable examples in <code>examples/</code>.</p>
+</article>
+</section>
+</div>
+</main>
+<footer>PrismForge v1.1.0 · MIT · Guide lessons are compile-checked in CI and open in the playground.</footer>
+<script>
+function b64url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  bytes.forEach(b => bin += String.fromCharCode(b));
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+for (const lesson of document.querySelectorAll(".lesson")) {
+  const pre = lesson.querySelector("pre[data-check]");
+  const link = lesson.querySelector("[data-playground]");
+  if (pre && link) link.href = "playground.html#code=" + b64url(pre.textContent.trim());
+}
+for (const button of document.querySelectorAll(".copy")) {
+  button.addEventListener("click", async () => {
+    const pre = button.parentElement.querySelector("pre");
+    await navigator.clipboard.writeText(pre.textContent.trim());
+    button.textContent = "Copied";
+    setTimeout(() => button.textContent = "Copy", 1200);
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,300 @@
+# PrismForge Guide
+
+End to end: how it works, how to code, how to use. Web version:
+https://turjaun985123.github.io/prismforge/docs.html (lessons open
+prefilled in the playground there).
+
+## How it works
+
+One Rust binary, two image paths: 100 built-in generators, and
+PrismScript programs compiled lexer -> parser -> typecheck/lowering
+-> optimizer (-O0 identity, -O1 constant folding, -O2 + DCE on
+jump-free layers, -O3 = O2 today) -> .pfc bytecode v3 (BLAKE3 +
+verifier) -> CPU VM / Cranelift JIT / WGSL GPU / WASM playground.
+Deterministic: same source + seed + params = bit-identical pixels
+across runs, thread counts and .pfc round-trips. Backends: CPU is
+the full-language reference (incl. 3D); JIT is optional, trusted
+local, rejects 3D; GPU is a single-layer 2D subset with clear
+errors; auto falls back with a message. Honest limits: no meshes
+(SDF ray marching), single-bounce refraction, bump not displacement,
+texture programs unoptimized, GPU context recreated per render.
+
+## How to code
+
+### 1. Your first program
+
+A scene, one layer, one formula. `color =` is the only required output; everything else is arithmetic on coordinates.
+
+```prismscript
+scene "First Image" {
+    resolution 1280 x 720;
+    layer main {
+        let p = uv * 12.0;
+        let wave = sin(p.x) + cos(p.y);
+        let t = wave * 0.25 + 0.5;
+        color = mix(#041122, #00DDEE, t);
+    }
+    export "first.png";
+}
+```
+
+Expected: Diagonal cyan interference waves over deep navy. Change 12.0 to 3.0 and the waves widen.
+
+### 2. Coordinates: uv and centered_uv
+
+`uv` runs 0..1 from the top-left. `centered_uv` is aspect-correct with the origin in the middle and +y up — use it for anything radial or geometric, so circles stay circles at any resolution.
+
+```prismscript
+scene "Coordinates" {
+    resolution 1280 x 720;
+    layer main {
+        let d = length(centered_uv);
+        let rings = sin(d * 40.0) * 0.5 + 0.5;
+        color = mix(#0B0620, #FF77CC, rings * exp(-d * 1.2));
+    }
+    export "coordinates.png";
+}
+```
+
+Expected: Concentric pink rings fading from the center. `length(centered_uv)` is distance from center.
+
+### 3. Colors and palettes
+
+Hex literals are sRGB and converted to linear RGB internally, so `mix` blends the way light does. A `palette` is a gradient you sample with `gradient(name, t)` where t is 0..1 — the workhorse of every good-looking scene.
+
+```prismscript
+scene "Palette" {
+    resolution 1280 x 720;
+    seed 99;
+    palette sunset { #1B0B3B, #7A1E5E, #E8546D, #FFAE65, #FFF3D6 }
+    layer main {
+        let t = uv.y + fbm(uv * 5.0, 5) * 0.35;
+        color = gradient(sunset, clamp(t, 0.0, 1.0));
+    }
+    export "palette.png";
+}
+```
+
+Expected: A noise-bent sunset gradient. Swap the palette stops and the whole mood changes.
+
+### 4. Math and noise
+
+The standard library is shader-style: sin/cos/exp/pow, clamp, smoothstep, mix, plus seeded noise — `noise`, `fbm` (fractal octaves), `ridged`, `worley`, `curl`, `domain_warp`, `random`. Noise is deterministic: same seed, same field, every machine.
+
+```prismscript
+scene "Marble" {
+    resolution 1280 x 720;
+    seed 777;
+    layer main {
+        let p = centered_uv * 3.0;
+        let n = fbm(p, octaves: 6);
+        let veins = exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 6.0);
+        color = mix(#160D03, #FFCE62, veins);
+    }
+    export "marble.png";
+}
+```
+
+Expected: Gold veins in dark stone: a sine field bent by fbm noise, sharpened with exp.
+
+### 5. Functions and parameters
+
+`fn` defines reusable math (inlined at compile time; recursion is rejected). `param` declares a tunable knob with a range: it becomes a slider in Studio/playground and `--param name=value` on the CLI.
+
+```prismscript
+param strength: float = 1.6 range(0.0, 4.0);
+fn marble(p: vec2) -> float {
+    let q = domain_warp(p, strength);
+    let n = fbm(q * 2.0, octaves: 6);
+    return exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 5.0);
+}
+scene "Warped Marble" {
+    resolution 1280 x 720;
+    seed 777;
+    background #0A0603;
+    palette gold { #160D03, #8A5A1E, #FFCE62, #FFF3D6 }
+    layer veins {
+        color = gradient(gold, marble(centered_uv * 2.0));
+    }
+    export "warp.png";
+}
+```
+
+Expected: Domain-warped gold marble. Drag the strength slider in the playground.
+
+### 6. Layers, blending, effects
+
+Layers composite bottom-to-top with blend modes (normal, additive, screen, multiply, overlay, soft_light, difference, lighten, darken) and opacity. `effects` post-process the finished image in source order.
+
+```prismscript
+scene "Aurora" {
+    resolution 1280 x 720;
+    seed 99;
+    background #020614;
+    layer stars {
+        blend screen;
+        let cell = vec2(floor(uv.x * 300.0), floor(uv.y * 170.0));
+        let star = step(0.997, random(cell, seed));
+        color = rgb(star, star, star);
+    }
+    layer curtains {
+        blend additive;
+        opacity 0.85;
+        var glow_total = 0.0;
+        for i in 0..3 {
+            let offset = float(i) * 0.18;
+            let wave = sin(centered_uv.x * 3.0 + offset * 9.0
+                + fbm(centered_uv * 2.0 + vec2(offset), octaves: 4) * 4.0);
+            glow_total += exp(-abs(centered_uv.y - 0.25 + offset - wave * 0.12) * 9.0);
+        }
+        color = mix(#0BFF9E, #7A4DFF, uv.x) * glow_total * 0.55;
+    }
+    effects { bloom(0.3); vignette(0.2); }
+    export "aurora.png";
+}
+```
+
+Expected: Green-violet aurora curtains over a star field, with bloom and vignette.
+
+### 7. Shapes and signed distance fields
+
+Declarative shapes (circle, rectangle, ring, line) compile to SDF layers. In code, sd_circle/sd_box/sd_ring/sd_segment return signed distances you combine with sdf_union/intersection/difference/smooth_union and turn into glow or masks.
+
+```prismscript
+scene "Liquid" {
+    resolution 1280 x 720;
+    background #050510;
+    circle moon {
+        position vec2(0.3, 0.25);
+        radius 0.22;
+        fill #FFAA33;
+    }
+    layer metaballs {
+        blend additive;
+        let p = centered_uv;
+        let a = sd_circle(p - vec2(0.35, 0.0), 0.42);
+        let b = sd_circle(p + vec2(0.35, 0.0), 0.42);
+        let d = sdf_smooth_union(a, b, 0.35);
+        color = #00DAFF * exp(-abs(d) * 6.0);
+    }
+    export "liquid.png";
+}
+```
+
+Expected: An amber disc plus two cyan blobs melting into each other (smooth union).
+
+### 8. Materials and procedural textures
+
+A material has base_color, metallic, roughness, emissive, ior and transmission. A `texture {}` block is a small PrismScript program evaluated per surface point: write albedo, height (bump), roughness, metallic from surface_uv.
+
+```prismscript
+material marble {
+    base_color #EDEAE2;
+    roughness 0.3;
+    texture {
+        let n = fbm(surface_uv * vec2(7.0, 3.5), 5);
+        let vein = exp(-abs(sin((surface_uv.x * 5.0 + n * 4.5) * 3.14159)) * 4.0);
+        albedo = mix(#EDEAE2, #2E3440, vein * 0.85);
+        height = vein;
+        roughness = 0.2 + vein * 0.4;
+    }
+}
+scene "Textured Orb" {
+    resolution 800 x 450;
+    camera { position vec3(0.0, 1.4, 5.0); target vec3(0.0, 0.6, 0.0); focal_length 50.0; }
+    environment { color #EFE9DC; intensity 0.6; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material marble; }
+    sphere orb { position vec3(0.0, 0.65, 0.0); radius 0.65; material marble; }
+    point_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 12.0; }
+    export "textured-orb.png";
+}
+```
+
+Expected: A marble sphere on a marble floor; veins wrap the sphere and bump the light.
+
+### 9. 3D scenes: camera, lights, glass
+
+Declare a camera, environment, SDF objects (plane, sphere, box, cylinder, torus) and lights; the renderer ray-marches them with soft shadows. transmission + ior refracts through closed objects (Snell + Fresnel). aperture/focus_distance give depth of field.
+
+```prismscript
+material glass { base_color #DFF2FF; roughness 0.05; ior 1.5; transmission 0.95; }
+material ruby { base_color #9E1B32; roughness 0.25; }
+scene "Glass Sphere" {
+    resolution 800 x 450;
+    seed 4242;
+    camera { position vec3(0.0, 1.7, 5.4); target vec3(0.0, 0.8, 0.0); focal_length 72.0; }
+    environment { color #DCE9F2; intensity 0.55; }
+    plane floor { position vec3(0.0, 0.0, 0.0); }
+    sphere orb { position vec3(-0.35, 0.9, 0.0); radius 0.9; material glass; }
+    sphere marble { position vec3(1.35, 0.42, 0.55); radius 0.42; material ruby; }
+    area_light key { position vec3(-3.0, 5.0, 3.5); color #FFF2DB; intensity 14.0; }
+    export "glass-sphere.png";
+}
+```
+
+Expected: A refracting glass sphere beside a ruby one. Note: 3D renders on CPU; JIT/GPU reject 3D scenes clearly.
+
+### 10. Particles and simulation
+
+`particles` advects deterministic points through curl noise and splats them additively. `simulation` runs Gray-Scott reaction-diffusion; layers read it with sample_field(uv).
+
+```prismscript
+scene "Reaction Diffusion" {
+    resolution 1280 x 720;
+    seed 82931;
+    simulation organic {
+        type reaction_diffusion;
+        resolution 320;
+        iterations 1200;
+        parameters { feed 0.037; kill 0.060; }
+    }
+    layer crystal {
+        let field = sample_field(uv);
+        color = mix(#041723, #36F4D1, clamp(field * 2.4, 0.0, 1.0));
+    }
+    particles dust {
+        count 4000; seed 7; size 1.4; opacity 0.35; steps 40; flow 0.01;
+        color #CFE8FF;
+    }
+    export "reaction.png";
+}
+```
+
+Expected: Teal coral-like reaction-diffusion with drifting dust particles.
+
+### 11. Modules and projects
+
+`import "lib/helpers.pf";` shares functions/consts/params (cycles and
+depth > 16 rejected). `prismforge init demo` creates Prism.toml +
+main.pf; build/package/clean manage outputs; compile-dir, watch and
+sweep cover folders, live preview and parameter combinations. The LSP
+(`prismforge lsp`) provides completion/hover/definition/rename/format.
+
+## How to use
+
+Install: release binaries (Linux x86_64, SHA256SUMS) or
+`cargo build --release [--features gpu,jit] [--features studio-desktop]`.
+`prismforge doctor` checks capabilities.
+
+CLI: list/palettes/info, render/preview/benchmark, batch/resume/random,
+validate/metadata/contact-sheet/compare, check/compile/run, ir/tokens/
+ast/disassemble/inspect/params, explain/fmt/lint/debug, profile/bench/
+emit-wgsl, watch/sweep/compile-dir, init/build/clean/package,
+serve/lsp/doctor. Run `prismforge <command> --help` for flags.
+
+Workflows: wallpaper (`render --design ... --resolution 3840x2160`),
+stock pack (`batch --all --variations 5` + validate + metadata +
+resume), parametric series (`sweep --param ...`), embed/share via .pfc
+or playground `#code=` links, web Studio via `serve` + `/studio`.
+
+Troubleshooting: E0402 type mismatch (convert with mix/rgb/vec2),
+E0301 unknown name, missing `color =`, GPU subset rejection (use cpu/
+auto), JIT feature/3D limits, black image (alpha/blend/linear values,
+`debug --pixel`), slow render (`profile`, fewer octaves/iterations/
+samples, JIT for 2D).
+
+FAQ: not AI generation — deterministic mathematics; renders are yours
+to sell (MIT engine); use centered_uv for geometry; reproduce with
+same source + seed + params; full spec in docs/language-reference.md,
+docs/grammar.ebnf, docs/bytecode-specification.md; 54 examples in
+examples/.

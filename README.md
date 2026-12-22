@@ -17,6 +17,12 @@ No image-generation models, no external APIs, no downloaded textures, no
 network access during rendering. The same seed and settings always produce
 the same image, on any thread count and any tile size.
 
+## Guide
+
+End-to-end documentation — how it works, how to code PrismScript
+(runnable lessons), how to use the CLI: [web guide](https://turjaun985123.github.io/prismforge/docs.html) ·
+[offline copy](docs/guide.md) · [playground](https://turjaun985123.github.io/prismforge/playground.html)
+
 ## Status
 
 **v1.1.0 — V2 PrismScript complete (Milestones 1-9) plus JIT, material texture shading, refraction/DOF, full LSP and desktop Studio:** write `.pf`
