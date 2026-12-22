@@ -4,7 +4,7 @@
 use crate::engine::{Quality, RenderSettings, generator_infos, render_design};
 use crate::export::{ImageFormat, encode_bytes};
 use anyhow::Result;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::TcpListener;
 
 const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
