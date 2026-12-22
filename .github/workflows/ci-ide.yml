@@ -1,0 +1,92 @@
+name: CI Rune IDE (headless verified)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/ide_rune/**"
+      - "src/bin/prismforge-ide.rs"
+      - "src/lib.rs"
+      - "src/script.rs"
+      - "src/compiler/**"
+      - "src/engine.rs"
+      - "src/color.rs"
+      - "src/export.rs"
+      - "examples/**"
+      - "ide/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-ide.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-ide-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ide:
+    name: Rune IDE build + headless scenes
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ide
+      - name: Install Linux runtime libraries (Rune dlopens xkbcommon/Wayland)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libx11-6 libxcursor1 libxrandr2 libxi6
+      - name: Format check (IDE sources)
+        run: cargo fmt --check
+      - name: Build Rune IDE (feature ide-rune, off by default)
+        run: cargo build --release --features ide-rune --bin prismforge-ide
+      - name: Clippy (IDE code must be warning-free)
+        run: cargo clippy --release --features ide-rune --all-targets -- -D warnings
+      - name: Unit tests for IDE state logic
+        run: cargo test --release --features ide-rune ide_rune
+      - name: Headless smoke (edit, render, generators)
+        run: |
+          ./target/release/prismforge-ide --version
+          ./target/release/prismforge-ide --help
+          ./target/release/prismforge-ide --smoke | tee smoke.txt
+          grep -q "smoke ok: preview 640x360" smoke.txt
+          grep -q "100 generators" smoke.txt
+          grep -q "50 palettes" smoke.txt
+      - name: Headless scenes to PNG (no display server)
+        run: |
+          mkdir -p headless
+          ./target/release/prismforge-ide --list-scenes | tee headless/scenes.txt
+          for scene in script generators problems animation command ir; do
+            ./target/release/prismforge-ide --snap "headless/$scene.png" \
+              --scene "$scene" --size 1600x1000 --scale 1 --settle
+          done
+          ./target/release/prismforge-ide --tree headless/script-tree.json \
+            --scene script --size 1600x1000
+          ls -lh headless/
+      - name: Scripted input smoke (open example, edit, render)
+        run: |
+          ./target/release/prismforge-ide --script ide/headless/edit-render.json \
+            --frames 90 --every 30 --strip headless/script-strip.png \
+            --size 1600x1000
+          ls -lh headless/script-strip.png
+      - name: Binary size
+        run: ls -lh target/release/prismforge-ide
+      - name: Upload headless PNGs, tree, lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-ide-headless
+          path: |
+            headless/
+            Cargo.lock
+          if-no-files-found: error
+      - name: egui Studio still builds
+        run: cargo build --release --features studio-desktop --bin prismforge-studio

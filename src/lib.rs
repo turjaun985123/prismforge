@@ -19,6 +19,8 @@ pub mod generators4;
 pub mod generators5;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(feature = "ide-rune")]
+pub mod ide_rune;
 #[cfg(feature = "jit")]
 pub mod jit;
 pub mod lsp;

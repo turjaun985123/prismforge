@@ -30,11 +30,17 @@ codegen-units = 1
 strip = true
 
 [[bin]]
+name = "prismforge-ide"
+path = "src/bin/prismforge-ide.rs"
+required-features = ["ide-rune"]
+
+[[bin]]
 name = "prismforge-studio"
 path = "src/bin/prismforge-studio.rs"
 required-features = ["studio-desktop"]
 
 [features]
+ide-rune = ["dep:rune", "dep:rune-kit"]
 studio-desktop = ["dep:eframe"]
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 jit = [
@@ -85,3 +91,19 @@ version = "0.38.1"
 optional = true
 default-features = false
 features = ["glow", "x11", "wayland", "default_fonts"]
+
+# Rune UI framework (pre-release): pinned to the exact dev revision
+# whose documented APIs the IDE is written against. Both crates must
+# always share one rev.
+[dependencies.rune]
+git = "https://github.com/anomalyco/rune"
+rev = "d1ead15f3bc5b04f7cc8b942195f633b4c113b1c"
+optional = true
+features = ["tooling", "native-file-dialog"]
+
+[dependencies.rune-kit]
+git = "https://github.com/anomalyco/rune"
+rev = "d1ead15f3bc5b04f7cc8b942195f633b4c113b1c"
+optional = true
+default-features = false
+features = ["code-editor"]

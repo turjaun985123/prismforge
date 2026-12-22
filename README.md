@@ -227,6 +227,33 @@ sudo apt-get install libxkbcommon-dev libwayland-dev libx11-dev \
   libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev
 ```
 
+## PrismForge IDE (Rune)
+
+The flagship native IDE, built on the [Rune](https://github.com/anomalyco/rune)
+UI framework (pre-release, pinned to an exact dev revision in
+`Cargo.toml`): multi-tab PrismScript editor with syntax highlighting,
+completion, hover, signature help and inline diagnostics, live preview
+with parameter sliders and animation timeline, the 100-generator
+browser with engine-rendered thumbnails, 50 palettes, problems /
+IR & bytecode / profile / export panels, command palette (Ctrl+P) and
+PNG/JPEG/WebP/TIFF/BMP + sequence export. Behind the optional
+`ide-rune` feature (off by default):
+
+```sh
+cargo build --release --features ide-rune --bin prismforge-ide
+./target/release/prismforge-ide              # open the IDE window
+./target/release/prismforge-ide --smoke      # headless state-machine check
+./target/release/prismforge-ide --snap ide.png --scene script --settle
+```
+
+GPU/JIT preview backends light up when built with
+`--features ide-rune,gpu` / `--features ide-rune,jit`; otherwise the
+IDE says so honestly and keeps the last-good preview. On Linux the
+runtime needs `libxkbcommon0` and `libwayland-client0` (dlopened by
+Rune). The egui Desktop Studio above remains the lightweight editor;
+the IDE is the full-featured one. CI renders every IDE scene to PNG
+headlessly (`ci-ide.yml`) and uploads them as artifacts.
+
 ## Development
 
 Verification runs in GitHub Actions CI: `cargo fmt --check`,
