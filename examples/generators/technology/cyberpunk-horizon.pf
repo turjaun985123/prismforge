@@ -88,7 +88,8 @@ fn shade(u: float, v: float) -> color {
             horizon - 0.015 - abs((fbm(vec2(u * 5.0, 3.3), 4.0, 16854.0) - 0.5)) * 0.13;
         let mountain = smoothstep(ridge - 0.003, ridge + 0.003, v);
         color = mix(color, gradient(main, 0.06), mountain);
-    } else {
+    }
+    if v >= horizon {
         // Perspective grid floor.
         let depth = (v - horizon) / (1.0 - horizon);
         let z = 0.16 / (depth + 0.045);
