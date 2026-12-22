@@ -63,31 +63,31 @@ fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> 
 fn shade(u: float, v: float) -> color {
     let complexity = complexity_at(vec2(u, v));
     let horizon = 0.58;
-    var color = rgb(0.0, 0.0, 0.0);
+    var col = rgb(0.0, 0.0, 0.0);
     if v < horizon {
         // Sky: deep violet zenith to magenta horizon haze.
-        color = gradient(main, clamp(0.05 + (v / horizon) * 0.55, 0.0, 1.0));
+        col = gradient(main, clamp(0.05 + (v / horizon) * 0.55, 0.0, 1.0));
         // Striped sun.
         let d = length(vec2(((u - 0.5) * aspect), v - 0.40));
         let glow = exp((-d * d * 6.0)) * 0.45;
-        color = color + gradient(main, 0.80) * glow;
+        col = col + gradient(main, 0.80) * glow;
         let disc = smoothstep(0.205, 0.198, d);
         if disc > 0.0 {
             let stripe_phase = (v - 0.40) * 46.0;
             let gap = smoothstep(0.25, 0.75, (v - 0.40) * 3.2);
             let stripe = smoothstep(-0.55, -0.15, sin(stripe_phase) + gap * 0.9);
             let sun_color = gradient(main, clamp(0.95 - (v - 0.20) * 1.1, 0.0, 1.0)) * 1.25;
-            color = mix(color, sun_color, disc * stripe);
+            col = mix(col, sun_color, disc * stripe);
         }
         // Sparse stars in the upper sky.
         let stars = star_field(u, v, 70.0, 0.14, 22473.0)
             * (1.0 - smoothstep(0.05, 0.38, v));
-        color = color + rgb(1.0, 1.0, 1.0) * (stars * 0.4);
+        col = col + rgb(1.0, 1.0, 1.0) * (stars * 0.4);
         // Mountain silhouette against the sun.
         let ridge =
             horizon - 0.015 - abs((fbm(vec2(u * 5.0, 3.3), 4.0, 16854.0) - 0.5)) * 0.13;
         let mountain = smoothstep(ridge - 0.003, ridge + 0.003, v);
-        color = mix(color, gradient(main, 0.06), mountain);
+        col = mix(col, gradient(main, 0.06), mountain);
     }
     if v >= horizon {
         // Perspective grid floor.
@@ -98,14 +98,14 @@ fn shade(u: float, v: float) -> color {
         let line_x = smoothstep(0.44, 0.5, abs(((gx % 1.0) - 0.5)));
         let line_z = smoothstep(0.44, 0.5, abs(((gz % 1.0) - 0.5)));
         let fade = (1.0 - depth * 0.55) * complexity;
-        color = gradient(main, 0.04 + depth * 0.05);
+        col = gradient(main, 0.04 + depth * 0.05);
         let grid_color = mix(gradient(main, 0.72), gradient(main, 0.98), depth);
-        color = color + grid_color * (max(line_x, line_z) * 1.15 * fade);
+        col = col + grid_color * (max(line_x, line_z) * 1.15 * fade);
         // Horizon haze band.
         let haze = exp((-(v - horizon) * 26.0));
-        color = color + gradient(main, 0.75) * haze * 0.55;
+        col = col + gradient(main, 0.75) * haze * 0.55;
     }
-    return color;
+    return col;
 }
 
 scene "Cyberpunk Horizon" {
