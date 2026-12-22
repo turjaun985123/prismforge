@@ -480,7 +480,8 @@ pub(crate) struct Expr {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Stmt {
-    Let(String, bool, Expr, Span), // name, mutable, init
+    /// name, mutable, optional type annotation, init
+    Let(String, bool, Option<String>, Expr, Span),
     Assign(String, &'static str, Expr, Span),
     AssignColor(Expr),
     AssignAlpha(Expr),
@@ -628,8 +629,8 @@ pub(crate) struct SceneAst {
 pub(crate) struct ProgramAst {
     pub(crate) functions: Vec<Function>,
     pub(crate) params: Vec<(ParamInfo, Expr)>,
-    /// (name, initializer, is `pub`)
-    pub(crate) consts: Vec<(String, Expr, bool)>,
+    /// (name, initializer, is `pub`, optional type annotation)
+    pub(crate) consts: Vec<(String, Expr, bool, Option<String>)>,
     pub(crate) imports: Vec<ImportDecl>,
     pub(crate) scene: SceneAst,
 }
@@ -843,7 +844,7 @@ impl<'a> Parser<'a> {
                     self.next();
                     let (name, _) = self.expect_ident()?;
                     self.expect_symbol(':')?;
-                    let (ty, _) = self.expect_ident()?;
+                    let ty = self.parse_type_name()?;
                     self.expect_symbol('=')?;
                     let default = self.parse_expr(0)?;
                     let (mut min, mut max) = (None, None);
@@ -877,13 +878,15 @@ impl<'a> Parser<'a> {
                 Some("const") => {
                     self.next();
                     let (name, _) = self.expect_ident()?;
-                    if self.accept_symbol(':') {
-                        let _ = self.expect_ident()?;
-                    }
+                    let annotation = if self.accept_symbol(':') {
+                        Some(self.parse_type_name()?)
+                    } else {
+                        None
+                    };
                     self.expect_symbol('=')?;
                     let expr = self.parse_expr(0)?;
                     self.expect_symbol(';')?;
-                    ast.consts.push((name, expr, public));
+                    ast.consts.push((name, expr, public, annotation));
                 }
                 Some("material") => {
                     let mut material = self.parse_material()?;
@@ -919,6 +922,19 @@ impl<'a> Parser<'a> {
         Ok(ast)
     }
 
+    /// Parse a type name: `float`, `vec4`, `mat3`, a struct name,
+    /// or a fixed array `[color; 4]` (canonical string form).
+    fn parse_type_name(&mut self) -> Result<String> {
+        if self.accept_symbol('[') {
+            let inner = self.parse_type_name()?;
+            self.expect_symbol(';')?;
+            let count = self.expect_int()?;
+            self.expect_symbol(']')?;
+            return Ok(format!("[{inner}; {count}]"));
+        }
+        Ok(self.expect_ident()?.0)
+    }
+
     fn parse_number(&mut self) -> Result<f32> {
         let negative = self.accept_symbol('-');
         let token = self.next();
@@ -939,7 +955,7 @@ impl<'a> Parser<'a> {
             loop {
                 let (param_name, _) = self.expect_ident()?;
                 self.expect_symbol(':')?;
-                let (ty, _) = self.expect_ident()?;
+                let ty = self.parse_type_name()?;
                 params.push((param_name, ty));
                 if self.accept_symbol(')') {
                     break;
@@ -949,7 +965,7 @@ impl<'a> Parser<'a> {
         }
         let return_type = if self.peek().kind == TokenKind::Arrow {
             self.next();
-            self.expect_ident()?.0
+            self.parse_type_name()?
         } else {
             "float".to_string()
         };
@@ -1312,7 +1328,7 @@ impl<'a> Parser<'a> {
             blend: "normal".to_string(),
             opacity: 1.0,
             statements: vec![
-                Stmt::Let("d".to_string(), false, distance, span),
+                Stmt::Let("d".to_string(), false, None, distance, span),
                 Stmt::AssignColor(fill),
                 Stmt::AssignAlpha(mask),
             ],
@@ -1517,13 +1533,15 @@ impl<'a> Parser<'a> {
             "let" | "var" => {
                 let mutable = keyword == "var";
                 let (name, _) = self.expect_ident()?;
-                if self.accept_symbol(':') {
-                    let _ = self.expect_ident()?;
-                }
+                let annotation = if self.accept_symbol(':') {
+                    Some(self.parse_type_name()?)
+                } else {
+                    None
+                };
                 self.expect_symbol('=')?;
                 let expr = self.parse_expr(0)?;
                 self.expect_symbol(';')?;
-                Ok(Stmt::Let(name, mutable, expr, span))
+                Ok(Stmt::Let(name, mutable, annotation, expr, span))
             }
             "color" => {
                 self.expect_symbol('=')?;
@@ -1834,34 +1852,87 @@ pub fn ast_dump(source: &str) -> Result<String> {
 // ---------------------------------------------------------------------------
 // Types, IR, builtins
 // ---------------------------------------------------------------------------
+/// PrismScript types (V3 P2). Values live in `[f32; 4]` registers:
+/// scalars/vectors/colors take one register, `mat3`/`mat4` take
+/// 3/4 consecutive column registers (column-major, like WGSL).
+/// `int` is a true integer type (distinct from `float`):
+/// truncating division, remainder with the dividend's sign, exact
+/// for |value| <= 2^24 (the f32 storage bound, documented).
+/// Structs and fixed arrays (next P2 slice) flatten the same way,
+/// so every backend keeps consuming the same register IR and
+/// `.pfc` v3 encoding is unchanged for these programs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Type {
     Float,
+    Int,
     Vec2,
     Vec3,
+    Vec4,
     Color,
     Bool,
+    Mat3,
+    Mat4,
 }
 
 impl Type {
     fn name(self) -> &'static str {
         match self {
             Type::Float => "float",
+            Type::Int => "int",
             Type::Vec2 => "vec2",
             Type::Vec3 => "vec3",
+            Type::Vec4 => "vec4",
             Type::Color => "color",
             Type::Bool => "bool",
+            Type::Mat3 => "mat3",
+            Type::Mat4 => "mat4",
         }
     }
     fn from_name(name: &str) -> Option<Type> {
         Some(match name {
-            "float" | "int" => Type::Float,
+            "float" => Type::Float,
+            "int" => Type::Int,
             "vec2" => Type::Vec2,
             "vec3" => Type::Vec3,
+            "vec4" => Type::Vec4,
             "color" => Type::Color,
             "bool" => Type::Bool,
+            "mat3" => Type::Mat3,
+            "mat4" => Type::Mat4,
             _ => return None,
         })
+    }
+    /// Consecutive registers this value occupies.
+    fn width(self) -> u16 {
+        match self {
+            Type::Mat3 => 3,
+            Type::Mat4 => 4,
+            _ => 1,
+        }
+    }
+    fn is_scalar(self) -> bool {
+        matches!(self, Type::Float | Type::Int | Type::Bool)
+    }
+    /// Lane count for swizzle validation; color has an alpha lane.
+    fn lanes(self) -> usize {
+        match self {
+            Type::Vec2 => 2,
+            Type::Vec3 => 3,
+            Type::Vec4 | Type::Color => 4,
+            _ => 1,
+        }
+    }
+    fn mat_dim(self) -> Option<usize> {
+        match self {
+            Type::Mat3 => Some(3),
+            Type::Mat4 => Some(4),
+            _ => None,
+        }
+    }
+    /// Can a value of type `src` be stored in a `self` slot?
+    /// int/bool promote to float; everything else is exact.
+    fn accepts(self, src: Type) -> bool {
+        self == src || (self == Type::Float && matches!(src, Type::Int | Type::Bool))
     }
 }
 
@@ -1907,8 +1978,10 @@ pub(crate) enum Instr {
 enum ParamType {
     Float,
     Vec2,
+    Vec3,
+    Vec4,
     Color,
-    /// vec2 or vec3 (length/dot/distance/normalize inputs).
+    /// vec2, vec3 or vec4 (length/dot/distance/normalize inputs).
     Vec,
     /// Any numeric/vector/color type (mix/lerp endpoints, checked
     /// for mutual compatibility separately).
@@ -1922,19 +1995,27 @@ impl ParamType {
         match self {
             ParamType::Float => "float",
             ParamType::Vec2 => "vec2",
+            ParamType::Vec3 => "vec3",
+            ParamType::Vec4 => "vec4",
             ParamType::Color => "color",
-            ParamType::Vec => "vec2|vec3",
-            ParamType::Any => "float|vec2|vec3|color",
+            ParamType::Vec => "vec2|vec3|vec4",
+            ParamType::Any => "float|int|vec2|vec3|vec4|color",
             ParamType::Palette => "palette",
         }
     }
     fn accepts(self, ty: Type) -> bool {
         match self {
-            ParamType::Float => matches!(ty, Type::Float | Type::Bool),
+            // int/bool promote to float arguments.
+            ParamType::Float => matches!(ty, Type::Float | Type::Int | Type::Bool),
             ParamType::Vec2 => ty == Type::Vec2,
+            ParamType::Vec3 => ty == Type::Vec3,
+            ParamType::Vec4 => ty == Type::Vec4,
             ParamType::Color => ty == Type::Color,
-            ParamType::Vec => matches!(ty, Type::Vec2 | Type::Vec3),
-            ParamType::Any => matches!(ty, Type::Float | Type::Vec2 | Type::Vec3 | Type::Color),
+            ParamType::Vec => matches!(ty, Type::Vec2 | Type::Vec3 | Type::Vec4),
+            ParamType::Any => matches!(
+                ty,
+                Type::Float | Type::Int | Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color
+            ),
             ParamType::Palette => false,
         }
     }
@@ -1965,9 +2046,13 @@ const fn bpo(name: &'static str, ty: ParamType) -> BuiltinParam {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReturnType {
     Float,
+    Int,
     Vec2,
     Vec3,
+    Vec4,
     Color,
+    Mat3,
+    Mat4,
     SameAsFirst,
 }
 
@@ -1975,18 +2060,26 @@ impl ReturnType {
     fn name(self) -> &'static str {
         match self {
             ReturnType::Float => "float",
+            ReturnType::Int => "int",
             ReturnType::Vec2 => "vec2",
             ReturnType::Vec3 => "vec3",
+            ReturnType::Vec4 => "vec4",
             ReturnType::Color => "color",
+            ReturnType::Mat3 => "mat3",
+            ReturnType::Mat4 => "mat4",
             ReturnType::SameAsFirst => "same as first argument",
         }
     }
     fn resolve(self, arg_types: &[Type]) -> Type {
         match self {
             ReturnType::Float => Type::Float,
+            ReturnType::Int => Type::Int,
             ReturnType::Vec2 => Type::Vec2,
             ReturnType::Vec3 => Type::Vec3,
+            ReturnType::Vec4 => Type::Vec4,
             ReturnType::Color => Type::Color,
+            ReturnType::Mat3 => Type::Mat3,
+            ReturnType::Mat4 => Type::Mat4,
             ReturnType::SameAsFirst => arg_types.first().copied().unwrap_or(Type::Float),
         }
     }
@@ -2300,6 +2393,91 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         params: &[bp("palette", PT::Palette), bp("t", PT::Float)],
         ret: RT::Color,
     },
+    // V3 P2 (ids 53+): vec4/int/trunc have VM forms; matrix
+    // constructors, transform helpers and transpose are lowered
+    // to existing instructions by the compiler and never reach a
+    // backend as a builtin call (the table entry drives LSP,
+    // namespaces and documentation).
+    BuiltinSig {
+        name: "vec4",
+        params: &[
+            bp("x", PT::Float),
+            bpo("y", PT::Float),
+            bpo("z", PT::Float),
+            bpo("w", PT::Float),
+        ],
+        ret: RT::Vec4,
+    },
+    BuiltinSig {
+        name: "int",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Int,
+    },
+    BuiltinSig {
+        name: "trunc",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "mat3",
+        params: &[bpo("c0", PT::Vec3), bpo("c1", PT::Vec3), bpo("c2", PT::Vec3)],
+        ret: RT::Mat3,
+    },
+    BuiltinSig {
+        name: "mat4",
+        params: &[
+            bpo("c0", PT::Vec4),
+            bpo("c1", PT::Vec4),
+            bpo("c2", PT::Vec4),
+            bpo("c3", PT::Vec4),
+        ],
+        ret: RT::Mat4,
+    },
+    BuiltinSig {
+        name: "mat3_translate",
+        params: &[bp("p", PT::Vec2)],
+        ret: RT::Mat3,
+    },
+    BuiltinSig {
+        name: "mat3_rotate",
+        params: &[bp("angle", PT::Float)],
+        ret: RT::Mat3,
+    },
+    BuiltinSig {
+        name: "mat3_scale",
+        params: &[bp("s", PT::Vec2)],
+        ret: RT::Mat3,
+    },
+    BuiltinSig {
+        name: "mat4_translate",
+        params: &[bp("p", PT::Vec3)],
+        ret: RT::Mat4,
+    },
+    BuiltinSig {
+        name: "mat4_rotate_x",
+        params: &[bp("angle", PT::Float)],
+        ret: RT::Mat4,
+    },
+    BuiltinSig {
+        name: "mat4_rotate_y",
+        params: &[bp("angle", PT::Float)],
+        ret: RT::Mat4,
+    },
+    BuiltinSig {
+        name: "mat4_rotate_z",
+        params: &[bp("angle", PT::Float)],
+        ret: RT::Mat4,
+    },
+    BuiltinSig {
+        name: "mat4_scale",
+        params: &[bp("s", PT::Vec3)],
+        ret: RT::Mat4,
+    },
+    BuiltinSig {
+        name: "transpose",
+        params: &[bp("m", PT::Any)],
+        ret: RT::SameAsFirst,
+    },
 ];
 
 fn builtin_sig(name: &str) -> Option<(usize, &'static BuiltinSig)> {
@@ -2430,6 +2608,89 @@ impl<'a> Compiler<'a> {
         self.next_reg += 1;
         reg
     }
+    /// Allocate `count` consecutive registers (aggregate value).
+    fn alloc_n(&mut self, count: u16) -> u16 {
+        let base = self.next_reg;
+        self.next_reg += count;
+        base
+    }
+    fn copy_regs(&mut self, dst: u16, src: u16, width: u16) {
+        for offset in 0..width {
+            if dst + offset != src + offset {
+                self.instrs.push(Instr::Move(dst + offset, src + offset));
+            }
+        }
+    }
+    fn const_float(&mut self, value: f32) -> u16 {
+        let reg = self.alloc();
+        self.instrs.push(Instr::ConstFloat(reg, value));
+        reg
+    }
+    fn member_reg(&mut self, reg: u16, lane: u8) -> u16 {
+        let out = self.alloc();
+        self.instrs.push(Instr::Member(out, reg, lane));
+        out
+    }
+    fn emit_builtin(&mut self, name: &str, args: &[u16]) -> u16 {
+        let (index, _) = builtin_sig(name).expect("known builtin");
+        let mut arg_regs = [0u16; 4];
+        arg_regs[..args.len()].copy_from_slice(args);
+        let out = self.alloc();
+        self.instrs
+            .push(Instr::CallBuiltin(out, index as u8, arg_regs, args.len() as u8));
+        out
+    }
+    /// Assemble a vec2/vec3/vec4 from scalar lane registers using
+    /// only existing instructions (vec4 = vec3 + w basis lane), so
+    /// `.pfc` v3 encoding is unchanged.
+    fn make_vec(&mut self, lanes: &[u16]) -> u16 {
+        match lanes.len() {
+            2 => self.emit_builtin("vec2", lanes),
+            3 => self.emit_builtin("vec3", lanes),
+            4 => {
+                let xyz = self.emit_builtin("vec3", &lanes[..3]);
+                let basis = self.alloc();
+                self.instrs.push(Instr::ConstColor(basis, [0.0, 0.0, 0.0]));
+                let w_lane = self.alloc();
+                self.instrs.push(Instr::Mul(w_lane, lanes[3], basis));
+                let out = self.alloc();
+                self.instrs.push(Instr::Add(out, xyz, w_lane));
+                out
+            }
+            _ => unreachable!("make_vec lane count"),
+        }
+    }
+    /// trunc(x) = sign(x) * floor(abs(x)) with existing builtins.
+    fn trunc_reg(&mut self, reg: u16) -> u16 {
+        let abs = self.emit_builtin("abs", &[reg]);
+        let floored = self.emit_builtin("floor", &[abs]);
+        let sign = self.emit_builtin("sign", &[reg]);
+        let out = self.alloc();
+        self.instrs.push(Instr::Mul(out, floored, sign));
+        out
+    }
+    fn resolve_type(&self, span: Span, name: &str) -> Result<Type> {
+        Type::from_name(name).ok_or_else(|| {
+            self.error(
+                span,
+                "E0402",
+                &format!(
+                    "unknown type '{name}' (float, int, bool, vec2, vec3, vec4, color, mat3, mat4)"
+                ),
+            )
+        })
+    }
+    fn check_assignable(&self, span: Span, dst: Type, src: Type, what: &str) -> Result<()> {
+        if dst.accepts(src) {
+            Ok(())
+        } else {
+            Err(self.error(
+                span,
+                "E0402",
+                &format!("{what}: cannot use {} as {}", src.name(), dst.name()),
+            ))
+        }
+    }
     fn error(&self, span: Span, code: &str, message: &str) -> anyhow::Error {
         diagnostic_with_map(&self.map, self.source, span, code, message)
     }
@@ -2461,7 +2722,7 @@ impl<'a> Compiler<'a> {
 
     fn compile_stmt(&mut self, stmt: &Stmt) -> Result<Option<(u16, Type)>> {
         match stmt {
-            Stmt::Let(name, mutable, expr, span) => {
+            Stmt::Let(name, mutable, annotation, expr, span) => {
                 if self.in_current_scope(name) {
                     return Err(self.error(
                         *span,
@@ -2470,11 +2731,24 @@ impl<'a> Compiler<'a> {
                     ));
                 }
                 let (reg, ty) = self.compile_expr(expr)?;
-                // Mutable vars get their own register so += does not
-                // clobber the initializer's register.
+                let ty = match annotation {
+                    Some(type_name) => {
+                        let declared = self.resolve_type(*span, type_name)?;
+                        self.check_assignable(
+                            *span,
+                            declared,
+                            ty,
+                            &format!("variable '{name}'"),
+                        )?;
+                        declared
+                    }
+                    None => ty,
+                };
+                // Mutable vars get their own registers so += does
+                // not clobber the initializer's registers.
                 let reg = if *mutable {
-                    let own = self.alloc();
-                    self.instrs.push(Instr::Move(own, reg));
+                    let own = self.alloc_n(ty.width());
+                    self.copy_regs(own, reg, ty.width());
                     own
                 } else {
                     reg
@@ -2495,24 +2769,36 @@ impl<'a> Compiler<'a> {
                     ));
                 }
                 let (value_reg, value_ty) = self.compile_expr(expr)?;
-                if value_ty != ty && !(ty == Type::Float && value_ty == Type::Bool) {
-                    return Err(self.error(
-                        *span,
-                        "E0402",
-                        &format!(
-                            "cannot assign {} to {} variable '{name}'",
-                            value_ty.name(),
-                            ty.name()
-                        ),
-                    ));
-                }
                 match *op {
-                    "=" => self.instrs.push(Instr::Move(reg, value_reg)),
-                    "+=" => self.instrs.push(Instr::Add(reg, reg, value_reg)),
-                    "-=" => self.instrs.push(Instr::Sub(reg, reg, value_reg)),
-                    "*=" => self.instrs.push(Instr::Mul(reg, reg, value_reg)),
-                    "/=" => self.instrs.push(Instr::Div(reg, reg, value_reg)),
-                    _ => unreachable!(),
+                    "=" => {
+                        self.check_assignable(
+                            *span,
+                            ty,
+                            value_ty,
+                            &format!("variable '{name}'"),
+                        )?;
+                        self.copy_regs(reg, value_reg, ty.width());
+                    }
+                    compound => {
+                        // Compound assignment uses binary-operator
+                        // semantics (mat *= vec, int /= truncates).
+                        let binary_op = match compound {
+                            "+=" => "+",
+                            "-=" => "-",
+                            "*=" => "*",
+                            "/=" => "/",
+                            _ => unreachable!(),
+                        };
+                        let (result_reg, result_ty) =
+                            self.compile_binary_regs(*span, binary_op, reg, ty, value_reg, value_ty)?;
+                        self.check_assignable(
+                            *span,
+                            ty,
+                            result_ty,
+                            &format!("variable '{name}'"),
+                        )?;
+                        self.copy_regs(reg, result_reg, ty.width());
+                    }
                 }
                 Ok(None)
             }
@@ -2530,7 +2816,7 @@ impl<'a> Compiler<'a> {
             }
             Stmt::AssignAlpha(expr) => {
                 let (reg, ty) = self.compile_expr(expr)?;
-                if ty != Type::Float {
+                if !Type::Float.accepts(ty) {
                     return Err(self.error(expr.span, "E0402", "alpha must be a float"));
                 }
                 self.instrs.push(Instr::StoreAlpha(reg));
@@ -2557,7 +2843,7 @@ impl<'a> Compiler<'a> {
                         self.instrs.push(Instr::StoreColor(reg));
                     }
                     _ => {
-                        if ty != Type::Float {
+                        if !Type::Float.accepts(ty) {
                             return Err(self.error(
                                 expr.span,
                                 "E0402",
@@ -2577,9 +2863,15 @@ impl<'a> Compiler<'a> {
             Stmt::Return(expr) => {
                 let result = self.compile_expr(expr)?;
                 if self.return_slot.is_none() {
-                    self.return_slot = Some(result);
-                } else if let Some((slot_reg, _)) = self.return_slot {
-                    self.instrs.push(Instr::Move(slot_reg, result.0));
+                    // The slot owns its registers: a later return
+                    // (or the caller) must not alias a branch-local
+                    // temporary that another path overwrites.
+                    let slot = self.alloc_n(result.1.width());
+                    self.copy_regs(slot, result.0, result.1.width());
+                    self.return_slot = Some((slot, result.1));
+                } else if let Some((slot_reg, slot_ty)) = self.return_slot {
+                    self.check_assignable(expr.span, slot_ty, result.1, "return value")?;
+                    self.copy_regs(slot_reg, result.0, slot_ty.width());
                 }
                 self.return_jumps.push(self.instrs.len());
                 self.instrs.push(Instr::Jump(0));
@@ -2605,13 +2897,34 @@ impl<'a> Compiler<'a> {
                 Ok(None)
             }
             Stmt::For(name, start, end, body, span) => {
-                let (start_reg, _) = self.compile_expr(start)?;
+                let (start_reg, start_ty) = self.compile_expr(start)?;
+                if !start_ty.is_scalar() {
+                    return Err(self.error(
+                        *span,
+                        "E0402",
+                        &format!("for loop start must be a number, got {}", start_ty.name()),
+                    ));
+                }
                 let counter = self.alloc();
                 self.instrs.push(Instr::Move(counter, start_reg));
-                let (end_reg, _) = self.compile_expr(end)?;
+                let (end_reg, end_ty) = self.compile_expr(end)?;
+                if !end_ty.is_scalar() {
+                    return Err(self.error(
+                        *span,
+                        "E0402",
+                        &format!("for loop end must be a number, got {}", end_ty.name()),
+                    ));
+                }
+                // Integer bounds give an int counter (V3 P2);
+                // float bounds keep the float counter.
+                let counter_ty = if start_ty == Type::Int && end_ty == Type::Int {
+                    Type::Int
+                } else {
+                    Type::Float
+                };
                 self.scopes.push(HashMap::from([(
                     name.clone(),
-                    (counter, Type::Float, true),
+                    (counter, counter_ty, true),
                 )]));
                 let loop_start = self.instrs.len();
                 let cmp_reg = self.alloc();
@@ -2640,9 +2953,18 @@ impl<'a> Compiler<'a> {
                 Ok((reg, Type::Float))
             }
             ExprKind::Int(v) => {
+                if v.abs() > (1 << 24) {
+                    return Err(self.error(
+                        expr.span,
+                        "E0801",
+                        &format!(
+                            "integer literal {v} exceeds the exact int range (|value| <= 16777216)"
+                        ),
+                    ));
+                }
                 let reg = self.alloc();
                 self.instrs.push(Instr::ConstFloat(reg, *v as f32));
-                Ok((reg, Type::Float))
+                Ok((reg, Type::Int))
             }
             ExprKind::Bool(v) => {
                 let reg = self.alloc();
@@ -2704,107 +3026,414 @@ impl<'a> Compiler<'a> {
             },
             ExprKind::Unary(op, inner) => {
                 let (reg, ty) = self.compile_expr(inner)?;
-                let out = self.alloc();
                 if *op == "!" {
-                    self.instrs.push(Instr::Not(out, reg));
-                    Ok((out, Type::Bool))
-                } else {
-                    self.instrs.push(Instr::Neg(out, reg));
-                    Ok((out, ty))
-                }
-            }
-            ExprKind::Member(object, member) => {
-                let (reg, ty) = self.compile_expr(object)?;
-                let index = match member.as_str() {
-                    "x" | "r" => 0,
-                    "y" | "g" => 1,
-                    "z" | "b" => 2,
-                    "a" => 3,
-                    other => {
+                    if !ty.is_scalar() {
                         return Err(self.error(
                             expr.span,
                             "E0402",
-                            &format!("{} has no member '{other}'", ty.name()),
+                            &format!("! needs a bool/float/int, got {}", ty.name()),
                         ));
                     }
-                };
-                if ty == Type::Float || ty == Type::Bool {
-                    return Err(self.error(
-                        expr.span,
-                        "E0402",
-                        &format!("member access .{member} on {}", ty.name()),
-                    ));
+                    let out = self.alloc();
+                    self.instrs.push(Instr::Not(out, reg));
+                    Ok((out, Type::Bool))
+                } else {
+                    let out = self.alloc_n(ty.width());
+                    for offset in 0..ty.width() {
+                        self.instrs.push(Instr::Neg(out + offset, reg + offset));
+                    }
+                    Ok((out, ty))
                 }
-                let out = self.alloc();
-                self.instrs.push(Instr::Member(out, reg, index));
-                Ok((out, Type::Float))
             }
+            ExprKind::Member(object, member) => self.compile_member(expr.span, object, member),
             ExprKind::Binary(left, op, right) => {
                 let (lreg, lty) = self.compile_expr(left)?;
                 let (rreg, rty) = self.compile_expr(right)?;
-                let out = self.alloc();
-                match *op {
-                    "<" | ">" | "<=" | ">=" | "==" | "!=" => {
-                        let code = match *op {
-                            "<" => 0,
-                            ">" => 1,
-                            "<=" => 2,
-                            ">=" => 3,
-                            "==" => 4,
-                            _ => 5,
-                        };
-                        self.instrs.push(Instr::Cmp(out, code, lreg, rreg));
-                        Ok((out, Type::Bool))
-                    }
-                    "&&" => {
-                        self.instrs.push(Instr::And(out, lreg, rreg));
-                        Ok((out, Type::Bool))
-                    }
-                    "||" => {
-                        self.instrs.push(Instr::Or(out, lreg, rreg));
-                        Ok((out, Type::Bool))
-                    }
-                    _ => {
-                        let out_ty = match (lty, rty) {
-                            (Type::Float, Type::Float)
-                            | (Type::Bool, Type::Float)
-                            | (Type::Float, Type::Bool) => Type::Float,
-                            (Type::Vec2, Type::Vec2)
-                            | (Type::Vec2, Type::Float)
-                            | (Type::Float, Type::Vec2) => Type::Vec2,
-                            (Type::Vec3, Type::Vec3)
-                            | (Type::Vec3, Type::Float)
-                            | (Type::Float, Type::Vec3) => Type::Vec3,
-                            (Type::Color, Type::Color)
-                            | (Type::Color, Type::Float)
-                            | (Type::Float, Type::Color) => Type::Color,
-                            _ => {
-                                return Err(self.error(
-                                    expr.span,
-                                    "E0402",
-                                    &format!(
-                                        "incompatible types: {} {op} {}",
-                                        lty.name(),
-                                        rty.name()
-                                    ),
-                                ));
-                            }
-                        };
-                        let instr = match *op {
-                            "+" => Instr::Add(out, lreg, rreg),
-                            "-" => Instr::Sub(out, lreg, rreg),
-                            "*" => Instr::Mul(out, lreg, rreg),
-                            "/" => Instr::Div(out, lreg, rreg),
-                            "%" => Instr::Mod(out, lreg, rreg),
-                            _ => unreachable!(),
-                        };
-                        self.instrs.push(instr);
-                        Ok((out, out_ty))
-                    }
-                }
+                self.compile_binary_regs(expr.span, op, lreg, lty, rreg, rty)
             }
             ExprKind::Call(name, args) => self.compile_call(expr.span, name, args),
         }
+    }
+
+    /// Member access and swizzles (V3 P2): `.x/.y/.z/.w` and
+    /// `.r/.g/.b/.a`, multi-component (`p.yx`, `c.rgb`, `v.wzyx`).
+    /// Single-component access keeps the legacy permissive lane
+    /// rule; multi-component swizzles are lane-checked and cannot
+    /// mix xyzw with rgba. Matrix `.x/.y/.z/.w` reads a column.
+    fn compile_member(&mut self, span: Span, object: &Expr, member: &str) -> Result<(u16, Type)> {
+        let (reg, ty) = self.compile_expr(object)?;
+        if let Some(dim) = ty.mat_dim() {
+            let lane = match member {
+                "x" => 0,
+                "y" => 1,
+                "z" => 2,
+                "w" => 3,
+                _ => {
+                    return Err(self.error(
+                        span,
+                        "E0402",
+                        &format!(
+                            "{} has no member '{member}' (columns are .x/.y/.z{})",
+                            ty.name(),
+                            if dim == 4 { "/.w" } else { "" }
+                        ),
+                    ));
+                }
+            };
+            if lane >= dim {
+                return Err(self.error(
+                    span,
+                    "E0402",
+                    &format!("{} has no column .{member}", ty.name()),
+                ));
+            }
+            let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
+            return Ok((reg + lane as u16, column_ty));
+        }
+        if ty.is_scalar() {
+            return Err(self.error(
+                span,
+                "E0402",
+                &format!("member access .{member} on {}", ty.name()),
+            ));
+        }
+        let xyzw = member.chars().all(|c| "xyzw".contains(c));
+        let rgba = member.chars().all(|c| "rgba".contains(c));
+        if member.is_empty() || member.len() > 4 || !(xyzw || rgba) {
+            return Err(self.error(
+                span,
+                "E0402",
+                &format!(
+                    "{} has no member '{member}' (swizzles use xyzw or rgba, 1-4 components, no mixing)",
+                    ty.name()
+                ),
+            ));
+        }
+        let lanes: Vec<u8> = member
+            .chars()
+            .map(|c| match c {
+                'x' | 'r' => 0,
+                'y' | 'g' => 1,
+                'z' | 'b' => 2,
+                _ => 3,
+            })
+            .collect();
+        if lanes.len() > 1 && lanes.iter().any(|lane| *lane as usize >= ty.lanes()) {
+            return Err(self.error(
+                span,
+                "E0402",
+                &format!(
+                    "swizzle .{member} reads past the {} lanes of {}",
+                    ty.lanes(),
+                    ty.name()
+                ),
+            ));
+        }
+        if lanes.len() == 1 {
+            let out = self.member_reg(reg, lanes[0]);
+            return Ok((out, Type::Float));
+        }
+        let lane_regs: Vec<u16> = lanes.iter().map(|lane| self.member_reg(reg, *lane)).collect();
+        let out = self.make_vec(&lane_regs);
+        let out_ty = match lanes.len() {
+            2 => Type::Vec2,
+            3 if rgba => Type::Color,
+            3 => Type::Vec3,
+            _ => Type::Vec4,
+        };
+        Ok((out, out_ty))
+    }
+
+    fn arith_instr(&mut self, op: &str, out: u16, lreg: u16, rreg: u16) {
+        let instr = match op {
+            "+" => Instr::Add(out, lreg, rreg),
+            "-" => Instr::Sub(out, lreg, rreg),
+            "*" => Instr::Mul(out, lreg, rreg),
+            "/" => Instr::Div(out, lreg, rreg),
+            "%" => Instr::Mod(out, lreg, rreg),
+            _ => unreachable!("arith op"),
+        };
+        self.instrs.push(instr);
+    }
+
+    /// Sum of products of scalar registers: `terms` are
+    /// (a, b) register pairs; result is a scalar register.
+    fn dot_terms(&mut self, terms: &[(u16, u16)]) -> u16 {
+        let mut acc: Option<u16> = None;
+        for (a, b) in terms {
+            let product = self.alloc();
+            self.instrs.push(Instr::Mul(product, *a, *b));
+            acc = Some(match acc {
+                None => product,
+                Some(previous) => {
+                    let sum = self.alloc();
+                    self.instrs.push(Instr::Add(sum, previous, product));
+                    sum
+                }
+            });
+        }
+        acc.unwrap_or_else(|| self.const_float(0.0))
+    }
+
+    /// Matrix * vector (column-major). A vec2 under mat3 and a
+    /// vec3 under mat4 are homogeneous points (implicit 1);
+    /// mat4 * vec3 divides by the resulting w (0 keeps xyz).
+    fn mat_vec_mul(&mut self, mreg: u16, dim: usize, vreg: u16, vty: Type) -> (u16, Type) {
+        let v_lanes = vty.lanes();
+        let inputs: Vec<u16> = (0..dim)
+            .map(|k| {
+                if k < v_lanes {
+                    self.member_reg(vreg, k as u8)
+                } else {
+                    self.const_float(1.0)
+                }
+            })
+            .collect();
+        let out_lanes = if dim == 4 && vty == Type::Vec3 {
+            3
+        } else if dim == 3 && vty == Type::Vec2 {
+            2
+        } else {
+            dim
+        };
+        let mut lanes = Vec::new();
+        for i in 0..dim {
+            let terms: Vec<(u16, u16)> = (0..dim)
+                .map(|k| (self.member_reg(mreg + k as u16, i as u8), inputs[k]))
+                .collect();
+            lanes.push(self.dot_terms(&terms));
+        }
+        if dim == 4 && vty == Type::Vec3 {
+            let w = lanes[3];
+            for lane in lanes.iter_mut().take(3) {
+                let divided = self.alloc();
+                self.instrs.push(Instr::Div(divided, *lane, w));
+                *lane = divided;
+            }
+        }
+        let out = self.make_vec(&lanes[..out_lanes]);
+        let out_ty = match out_lanes {
+            2 => Type::Vec2,
+            3 => Type::Vec3,
+            _ => Type::Vec4,
+        };
+        (out, out_ty)
+    }
+
+    /// Vector * matrix (row vector), same homogeneous rules.
+    fn vec_mat_mul(&mut self, vreg: u16, vty: Type, mreg: u16, dim: usize) -> (u16, Type) {
+        let v_lanes = vty.lanes();
+        let inputs: Vec<u16> = (0..dim)
+            .map(|k| {
+                if k < v_lanes {
+                    self.member_reg(vreg, k as u8)
+                } else {
+                    self.const_float(1.0)
+                }
+            })
+            .collect();
+        let out_lanes = if dim == 4 && vty == Type::Vec3 {
+            3
+        } else if dim == 3 && vty == Type::Vec2 {
+            2
+        } else {
+            dim
+        };
+        let mut lanes = Vec::new();
+        for j in 0..dim {
+            let terms: Vec<(u16, u16)> = (0..dim)
+                .map(|k| (inputs[k], self.member_reg(mreg + j as u16, k as u8)))
+                .collect();
+            lanes.push(self.dot_terms(&terms));
+        }
+        if dim == 4 && vty == Type::Vec3 {
+            let w = lanes[3];
+            for lane in lanes.iter_mut().take(3) {
+                let divided = self.alloc();
+                self.instrs.push(Instr::Div(divided, *lane, w));
+                *lane = divided;
+            }
+        }
+        let out = self.make_vec(&lanes[..out_lanes]);
+        let out_ty = match out_lanes {
+            2 => Type::Vec2,
+            3 => Type::Vec3,
+            _ => Type::Vec4,
+        };
+        (out, out_ty)
+    }
+
+    fn mat_mat_mul(&mut self, lreg: u16, rreg: u16, dim: usize) -> (u16, Type) {
+        let out = self.alloc_n(dim as u16);
+        for j in 0..dim {
+            let mut lanes = Vec::new();
+            for i in 0..dim {
+                let terms: Vec<(u16, u16)> = (0..dim)
+                    .map(|k| {
+                        (
+                            self.member_reg(lreg + k as u16, i as u8),
+                            self.member_reg(rreg + j as u16, k as u8),
+                        )
+                    })
+                    .collect();
+                lanes.push(self.dot_terms(&terms));
+            }
+            let column = self.make_vec(&lanes);
+            self.instrs.push(Instr::Move(out + j as u16, column));
+        }
+        (out, if dim == 3 { Type::Mat3 } else { Type::Mat4 })
+    }
+
+    /// Typed binary operators (V3 P2): int arithmetic (truncating
+    /// `/`, remainder `%`), vec4/color componentwise ops, matrix
+    /// algebra (`mat * vec`, `vec * mat`, `mat * mat`, columnwise
+    /// `+`/`-`, scalar broadcast). Comparisons and logic are
+    /// scalar-only.
+    #[allow(clippy::too_many_arguments)]
+    fn compile_binary_regs(
+        &mut self,
+        span: Span,
+        op: &str,
+        lreg: u16,
+        lty: Type,
+        rreg: u16,
+        rty: Type,
+    ) -> Result<(u16, Type)> {
+        let incompatible = |compiler: &Self| {
+            compiler.error(
+                span,
+                "E0402",
+                &format!("incompatible types: {} {op} {}", lty.name(), rty.name()),
+            )
+        };
+        match op {
+            "<" | ">" | "<=" | ">=" | "==" | "!=" => {
+                if !lty.is_scalar() || !rty.is_scalar() {
+                    return Err(incompatible(self));
+                }
+                let code = match op {
+                    "<" => 0,
+                    ">" => 1,
+                    "<=" => 2,
+                    ">=" => 3,
+                    "==" => 4,
+                    _ => 5,
+                };
+                let out = self.alloc();
+                self.instrs.push(Instr::Cmp(out, code, lreg, rreg));
+                return Ok((out, Type::Bool));
+            }
+            "&&" | "||" => {
+                if !lty.is_scalar() || !rty.is_scalar() {
+                    return Err(incompatible(self));
+                }
+                let out = self.alloc();
+                if op == "&&" {
+                    self.instrs.push(Instr::And(out, lreg, rreg));
+                } else {
+                    self.instrs.push(Instr::Or(out, lreg, rreg));
+                }
+                return Ok((out, Type::Bool));
+            }
+            _ => {}
+        }
+        // int op int: true integer semantics.
+        if lty == Type::Int && rty == Type::Int {
+            let out = match op {
+                "/" => {
+                    let quotient = self.alloc();
+                    self.instrs.push(Instr::Div(quotient, lreg, rreg));
+                    self.trunc_reg(quotient)
+                }
+                "%" => {
+                    let quotient = self.alloc();
+                    self.instrs.push(Instr::Div(quotient, lreg, rreg));
+                    let truncated = self.trunc_reg(quotient);
+                    let product = self.alloc();
+                    self.instrs.push(Instr::Mul(product, truncated, rreg));
+                    let remainder = self.alloc();
+                    self.instrs.push(Instr::Sub(remainder, lreg, product));
+                    remainder
+                }
+                _ => {
+                    let out = self.alloc();
+                    self.arith_instr(op, out, lreg, rreg);
+                    out
+                }
+            };
+            return Ok((out, Type::Int));
+        }
+        if lty.is_scalar() && rty.is_scalar() {
+            let out = self.alloc();
+            self.arith_instr(op, out, lreg, rreg);
+            return Ok((out, Type::Float));
+        }
+        // Matrix algebra.
+        if let (Some(ldim), Some(rdim)) = (lty.mat_dim(), rty.mat_dim()) {
+            if ldim != rdim {
+                return Err(incompatible(self));
+            }
+            return Ok(match op {
+                "*" => self.mat_mat_mul(lreg, rreg, ldim),
+                "+" | "-" => {
+                    let out = self.alloc_n(ldim as u16);
+                    for column in 0..ldim as u16 {
+                        self.arith_instr(op, out + column, lreg + column, rreg + column);
+                    }
+                    (out, lty)
+                }
+                _ => return Err(incompatible(self)),
+            });
+        }
+        if let Some(dim) = lty.mat_dim() {
+            if op == "*" && matches!(rty, Type::Vec2 | Type::Vec3 | Type::Vec4) {
+                let valid = (dim == 3 && matches!(rty, Type::Vec2 | Type::Vec3))
+                    || (dim == 4 && matches!(rty, Type::Vec3 | Type::Vec4));
+                if !valid {
+                    return Err(incompatible(self));
+                }
+                return Ok(self.mat_vec_mul(lreg, dim, rreg, rty));
+            }
+            if rty.is_scalar() && op != "%" {
+                let out = self.alloc_n(dim as u16);
+                for column in 0..dim as u16 {
+                    self.arith_instr(op, out + column, lreg + column, rreg);
+                }
+                return Ok((out, lty));
+            }
+            return Err(incompatible(self));
+        }
+        if let Some(dim) = rty.mat_dim() {
+            if op == "*" && matches!(lty, Type::Vec2 | Type::Vec3 | Type::Vec4) {
+                let valid = (dim == 3 && matches!(lty, Type::Vec2 | Type::Vec3))
+                    || (dim == 4 && matches!(lty, Type::Vec3 | Type::Vec4));
+                if !valid {
+                    return Err(incompatible(self));
+                }
+                return Ok(self.vec_mat_mul(lreg, lty, rreg, dim));
+            }
+            if lty.is_scalar() && matches!(op, "+" | "*" | "-" | "/") {
+                let out = self.alloc_n(dim as u16);
+                for column in 0..dim as u16 {
+                    self.arith_instr(op, out + column, lreg, rreg + column);
+                }
+                return Ok((out, rty));
+            }
+            return Err(incompatible(self));
+        }
+        // Vector/color componentwise with scalar broadcast.
+        let out_ty = if lty == rty && !lty.is_scalar() {
+            lty
+        } else if !lty.is_scalar() && rty.is_scalar() {
+            lty
+        } else if lty.is_scalar() && !rty.is_scalar() {
+            rty
+        } else {
+            return Err(incompatible(self));
+        };
+        let out = self.alloc();
+        self.arith_instr(op, out, lreg, rreg);
+        Ok((out, out_ty))
     }
 
     /// Validate and reorder call arguments against a parameter
@@ -2888,6 +3517,388 @@ impl<'a> Compiler<'a> {
             ));
         }
         Ok(slots)
+    }
+
+    /// Compile positional arguments to (register, type) pairs;
+    /// named arguments are rejected for constructor forms whose
+    /// parameter list is shape-dependent.
+    fn compile_positional(
+        &mut self,
+        span: Span,
+        name: &str,
+        args: &[(Option<String>, Expr)],
+    ) -> Result<Vec<(u16, Type)>> {
+        if args.iter().any(|(arg_name, _)| arg_name.is_some()) {
+            return Err(self.error(
+                span,
+                "E0601",
+                &format!("{name} constructor arguments are positional"),
+            ));
+        }
+        let mut compiled = Vec::new();
+        for (_, arg) in args {
+            compiled.push(self.compile_expr(arg)?);
+        }
+        Ok(compiled)
+    }
+
+    fn scalar_lane(&mut self, span: Span, value: (u16, Type), what: &str) -> Result<u16> {
+        if value.1.is_scalar() {
+            Ok(value.0)
+        } else {
+            Err(self.error(
+                span,
+                "E0402",
+                &format!("{what} expects a number, got {}", value.1.name()),
+            ))
+        }
+    }
+
+    /// Build a matrix from column lane-register lists.
+    fn make_mat(&mut self, columns: Vec<Vec<u16>>) -> (u16, Type) {
+        let dim = columns.len();
+        let out = self.alloc_n(dim as u16);
+        for (index, lanes) in columns.iter().enumerate() {
+            let column = self.make_vec(lanes);
+            self.instrs.push(Instr::Move(out + index as u16, column));
+        }
+        (out, if dim == 3 { Type::Mat3 } else { Type::Mat4 })
+    }
+
+    fn compile_special_call(
+        &mut self,
+        span: Span,
+        name: &str,
+        args: &[(Option<String>, Expr)],
+    ) -> Result<(u16, Type)> {
+        match name {
+            "int" | "trunc" => {
+                let slots = self.reorder_args(span, name, &[("x", false)], args)?;
+                let arg = slots[0].expect("required argument checked");
+                let value = self.compile_expr(arg)?;
+                let reg = self.scalar_lane(arg.span, value, name)?;
+                let out = self.trunc_reg(reg);
+                Ok((out, if name == "int" { Type::Int } else { Type::Float }))
+            }
+            "vec4" => {
+                // Named form: vec4(x: .., y: .., z: .., w: ..).
+                if args.iter().any(|(arg_name, _)| arg_name.is_some()) {
+                    let slots = self.reorder_args(
+                        span,
+                        name,
+                        &[("x", false), ("y", true), ("z", true), ("w", true)],
+                        args,
+                    )?;
+                    let mut lanes = Vec::new();
+                    for slot in &slots {
+                        match slot {
+                            Some(arg) => {
+                                let value = self.compile_expr(arg)?;
+                                lanes.push(self.scalar_lane(arg.span, value, "vec4")?);
+                            }
+                            None => lanes.push(self.const_float(0.0)),
+                        }
+                    }
+                    let out = self.make_vec(&lanes);
+                    return Ok((out, Type::Vec4));
+                }
+                let values = self.compile_positional(span, name, args)?;
+                let types: Vec<Type> = values.iter().map(|value| value.1).collect();
+                let mut lanes: Vec<u16> = Vec::new();
+                let push_vec = |compiler: &mut Self, lanes: &mut Vec<u16>, value: (u16, Type)| {
+                    for lane in 0..value.1.lanes() {
+                        lanes.push(compiler.member_reg(value.0, lane as u8));
+                    }
+                };
+                match types.as_slice() {
+                    [t] if t.is_scalar() => {
+                        lanes = vec![values[0].0; 4];
+                    }
+                    [a, b] if a.is_scalar() && b.is_scalar() => {
+                        lanes = vec![values[0].0, values[1].0];
+                        lanes.push(self.const_float(0.0));
+                        lanes.push(self.const_float(0.0));
+                    }
+                    [a, b, c] if a.is_scalar() && b.is_scalar() && c.is_scalar() => {
+                        lanes = vec![values[0].0, values[1].0, values[2].0];
+                        lanes.push(self.const_float(0.0));
+                    }
+                    [a, b, c, d]
+                        if a.is_scalar() && b.is_scalar() && c.is_scalar() && d.is_scalar() =>
+                    {
+                        lanes = values.iter().map(|value| value.0).collect();
+                    }
+                    [Type::Vec3 | Type::Color, t] if t.is_scalar() => {
+                        push_vec(self, &mut lanes, values[0]);
+                        lanes.push(values[1].0);
+                    }
+                    [Type::Vec2, Type::Vec2] => {
+                        push_vec(self, &mut lanes, values[0]);
+                        push_vec(self, &mut lanes, values[1]);
+                    }
+                    [Type::Vec2, a, b] if a.is_scalar() && b.is_scalar() => {
+                        push_vec(self, &mut lanes, values[0]);
+                        lanes.push(values[1].0);
+                        lanes.push(values[2].0);
+                    }
+                    _ => {
+                        return Err(self.error(
+                            span,
+                            "E0402",
+                            "vec4 forms: vec4(s), vec4(x, y, z, w), vec4(vec3, w),                              vec4(color, a), vec4(vec2, vec2), vec4(vec2, z, w)",
+                        ));
+                    }
+                }
+                let out = self.make_vec(&lanes);
+                Ok((out, Type::Vec4))
+            }
+            "mat3" | "mat4" => {
+                let dim = if name == "mat3" { 3 } else { 4 };
+                let mat_ty = if dim == 3 { Type::Mat3 } else { Type::Mat4 };
+                let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
+                let values = self.compile_positional(span, name, args)?;
+                let zero = self.const_float(0.0);
+                let one = self.const_float(1.0);
+                if values.is_empty() {
+                    // Identity.
+                    let columns: Vec<Vec<u16>> = (0..dim)
+                        .map(|column| {
+                            (0..dim)
+                                .map(|row| if row == column { one } else { zero })
+                                .collect()
+                        })
+                        .collect();
+                    return Ok(self.make_mat(columns));
+                }
+                if values.len() == 1 && values[0].1.is_scalar() {
+                    // Diagonal (homogeneous lane stays 1).
+                    let diagonal = values[0].0;
+                    let columns: Vec<Vec<u16>> = (0..dim)
+                        .map(|column| {
+                            (0..dim)
+                                .map(|row| {
+                                    if row == column {
+                                        if column == dim - 1 && dim == 4 {
+                                            one
+                                        } else {
+                                            diagonal
+                                        }
+                                    } else {
+                                        zero
+                                    }
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    return Ok(self.make_mat(columns));
+                }
+                if values.len() == 1 && values[0].1 == mat_ty {
+                    let out = self.alloc_n(dim as u16);
+                    self.copy_regs(out, values[0].0, dim as u16);
+                    return Ok((out, mat_ty));
+                }
+                if values.len() == dim && values.iter().all(|value| value.1 == column_ty) {
+                    let out = self.alloc_n(dim as u16);
+                    for (index, value) in values.iter().enumerate() {
+                        self.instrs.push(Instr::Move(out + index as u16, value.0));
+                    }
+                    return Ok((out, mat_ty));
+                }
+                if values.len() == dim * dim
+                    && values.iter().all(|value| value.1.is_scalar())
+                {
+                    // Column-major scalar list.
+                    let columns: Vec<Vec<u16>> = (0..dim)
+                        .map(|column| {
+                            (0..dim)
+                                .map(|row| values[column * dim + row].0)
+                                .collect()
+                        })
+                        .collect();
+                    return Ok(self.make_mat(columns));
+                }
+                Err(self.error(
+                    span,
+                    "E0402",
+                    &format!(
+                        "{name} forms: {name}() identity, {name}(s) diagonal,                          {name}({} columns), {name}({} scalars, column-major)",
+                        dim,
+                        dim * dim
+                    ),
+                ))
+            }
+            "transpose" => {
+                let slots = self.reorder_args(span, name, &[("m", false)], args)?;
+                let arg = slots[0].expect("required argument checked");
+                let (reg, ty) = self.compile_expr(arg)?;
+                let Some(dim) = ty.mat_dim() else {
+                    return Err(self.error(
+                        arg.span,
+                        "E0402",
+                        &format!("transpose expects mat3 or mat4, got {}", ty.name()),
+                    ));
+                };
+                let columns: Vec<Vec<u16>> = (0..dim)
+                    .map(|row| {
+                        (0..dim)
+                            .map(|column| self.member_reg(reg + column as u16, row as u8))
+                            .collect()
+                    })
+                    .collect();
+                Ok(self.make_mat(columns))
+            }
+            "mat3_translate" | "mat3_scale" | "mat4_translate" | "mat4_scale" => {
+                let param = if name.ends_with("translate") { "p" } else { "s" };
+                let slots = self.reorder_args(span, name, &[(param, false)], args)?;
+                let arg = slots[0].expect("required argument checked");
+                let (reg, ty) = self.compile_expr(arg)?;
+                let zero = self.const_float(0.0);
+                let one = self.const_float(1.0);
+                let lane = |compiler: &mut Self, index: u8| compiler.member_reg(reg, index);
+                match (name, ty) {
+                    ("mat3_translate", Type::Vec2) => {
+                        let x = lane(self, 0);
+                        let y = lane(self, 1);
+                        Ok(self.make_mat(vec![
+                            vec![one, zero, zero],
+                            vec![zero, one, zero],
+                            vec![x, y, one],
+                        ]))
+                    }
+                    ("mat3_scale", Type::Vec2) => {
+                        let x = lane(self, 0);
+                        let y = lane(self, 1);
+                        Ok(self.make_mat(vec![
+                            vec![x, zero, zero],
+                            vec![zero, y, zero],
+                            vec![zero, zero, one],
+                        ]))
+                    }
+                    ("mat4_translate", Type::Vec3) => {
+                        let x = lane(self, 0);
+                        let y = lane(self, 1);
+                        let z = lane(self, 2);
+                        Ok(self.make_mat(vec![
+                            vec![one, zero, zero, zero],
+                            vec![zero, one, zero, zero],
+                            vec![zero, zero, one, zero],
+                            vec![x, y, z, one],
+                        ]))
+                    }
+                    ("mat4_scale", Type::Vec3) => {
+                        let x = lane(self, 0);
+                        let y = lane(self, 1);
+                        let z = lane(self, 2);
+                        Ok(self.make_mat(vec![
+                            vec![x, zero, zero, zero],
+                            vec![zero, y, zero, zero],
+                            vec![zero, zero, z, zero],
+                            vec![zero, zero, zero, one],
+                        ]))
+                    }
+                    _ => Err(self.error(
+                        arg.span,
+                        "E0402",
+                        &format!(
+                            "{name} expects {}, got {}",
+                            if name.starts_with("mat3") { "vec2" } else { "vec3" },
+                            ty.name()
+                        ),
+                    )),
+                }
+            }
+            "mat3_rotate" | "mat4_rotate_x" | "mat4_rotate_y" | "mat4_rotate_z" => {
+                let slots = self.reorder_args(span, name, &[("angle", false)], args)?;
+                let arg = slots[0].expect("required argument checked");
+                let value = self.compile_expr(arg)?;
+                let angle = self.scalar_lane(arg.span, value, name)?;
+                let cos = self.emit_builtin("cos", &[angle]);
+                let sin = self.emit_builtin("sin", &[angle]);
+                let neg_sin = self.alloc();
+                self.instrs.push(Instr::Neg(neg_sin, sin));
+                let zero = self.const_float(0.0);
+                let one = self.const_float(1.0);
+                Ok(match name {
+                    "mat3_rotate" => self.make_mat(vec![
+                        vec![cos, sin, zero],
+                        vec![neg_sin, cos, zero],
+                        vec![zero, zero, one],
+                    ]),
+                    "mat4_rotate_x" => self.make_mat(vec![
+                        vec![one, zero, zero, zero],
+                        vec![zero, cos, sin, zero],
+                        vec![zero, neg_sin, cos, zero],
+                        vec![zero, zero, zero, one],
+                    ]),
+                    "mat4_rotate_y" => self.make_mat(vec![
+                        vec![cos, zero, neg_sin, zero],
+                        vec![zero, one, zero, zero],
+                        vec![sin, zero, cos, zero],
+                        vec![zero, zero, zero, one],
+                    ]),
+                    _ => self.make_mat(vec![
+                        vec![cos, sin, zero, zero],
+                        vec![neg_sin, cos, zero, zero],
+                        vec![zero, zero, one, zero],
+                        vec![zero, zero, zero, one],
+                    ]),
+                })
+            }
+            "length" | "normalize" => {
+                let slots = self.reorder_args(span, name, &[("v", false)], args)?;
+                let arg = slots[0].expect("required argument checked");
+                let (reg, ty) = self.compile_expr(arg)?;
+                if !matches!(ty, Type::Vec2 | Type::Vec3 | Type::Vec4) {
+                    return Err(self.error(
+                        arg.span,
+                        "E0402",
+                        &format!("{name} expects vec2, vec3 or vec4, got {}", ty.name()),
+                    ));
+                }
+                if ty == Type::Vec4 {
+                    // Full 4-lane length (the vec2/vec3 builtin
+                    // keeps its legacy xy length; see docs).
+                    let squared = self.emit_builtin("dot", &[reg, reg]);
+                    let len = self.emit_builtin("sqrt", &[squared]);
+                    if name == "length" {
+                        return Ok((len, Type::Float));
+                    }
+                    let out = self.alloc();
+                    self.instrs.push(Instr::Div(out, reg, len));
+                    return Ok((out, Type::Vec4));
+                }
+                let out = self.emit_builtin(name, &[reg]);
+                Ok((out, if name == "length" { Type::Float } else { ty }))
+            }
+            "distance" => {
+                let slots = self.reorder_args(span, name, &[("a", false), ("b", false)], args)?;
+                let a_arg = slots[0].expect("required argument checked");
+                let b_arg = slots[1].expect("required argument checked");
+                let (a_reg, a_ty) = self.compile_expr(a_arg)?;
+                let (b_reg, b_ty) = self.compile_expr(b_arg)?;
+                if a_ty != b_ty || !matches!(a_ty, Type::Vec2 | Type::Vec3 | Type::Vec4) {
+                    return Err(self.error(
+                        span,
+                        "E0402",
+                        &format!(
+                            "distance expects two vectors of the same type, got {} and {}",
+                            a_ty.name(),
+                            b_ty.name()
+                        ),
+                    ));
+                }
+                if a_ty == Type::Vec4 {
+                    let delta = self.alloc();
+                    self.instrs.push(Instr::Sub(delta, a_reg, b_reg));
+                    let squared = self.emit_builtin("dot", &[delta, delta]);
+                    let out = self.emit_builtin("sqrt", &[squared]);
+                    return Ok((out, Type::Float));
+                }
+                let out = self.emit_builtin("distance", &[a_reg, b_reg]);
+                Ok((out, Type::Float))
+            }
+            _ => unreachable!("special call dispatch"),
+        }
     }
 
     fn compile_call(
@@ -2988,21 +3999,14 @@ impl<'a> Compiler<'a> {
             for ((param_name, param_ty), slot) in function.params.iter().zip(slots.iter()) {
                 let arg = slot.expect("required argument checked");
                 let (reg, ty) = self.compile_expr(arg)?;
-                if let Some(expected) = Type::from_name(param_ty)
-                    && ty != expected
-                    && !(expected == Type::Float && ty == Type::Bool)
-                {
-                    return Err(self.error(
-                        arg.span,
-                        "E0402",
-                        &format!(
-                            "argument '{param_name}' expects {}, got {}",
-                            expected.name(),
-                            ty.name()
-                        ),
-                    ));
-                }
-                bindings.push((param_name.clone(), (reg, ty, false)));
+                let expected = self.resolve_type(arg.span, param_ty)?;
+                self.check_assignable(
+                    arg.span,
+                    expected,
+                    ty,
+                    &format!("argument '{param_name}'"),
+                )?;
+                bindings.push((param_name.clone(), (reg, expected, false)));
             }
             self.scopes.push(bindings.into_iter().collect());
             self.call_stack.push(name.to_string());
@@ -3026,20 +4030,39 @@ impl<'a> Compiler<'a> {
                     &format!("function '{name}' never returns a value"),
                 )
             })?;
-            if let Some(expected) = Type::from_name(&function.return_type)
-                && ty != expected
-            {
-                return Err(self.error(
-                    span,
-                    "E0402",
-                    &format!(
-                        "function '{name}' returns {}, declared {}",
-                        ty.name(),
-                        expected.name()
-                    ),
-                ));
-            }
-            return Ok((reg, ty));
+            let expected = self.resolve_type(span, &function.return_type)?;
+            self.check_assignable(
+                span,
+                expected,
+                ty,
+                &format!("function '{name}' return"),
+            )?;
+            return Ok((reg, expected));
+        }
+        // V3 P2 special forms lowered to existing instructions:
+        // vec4/mat constructors, transform helpers, transpose,
+        // int/trunc conversion, vec4 length/distance/normalize.
+        if matches!(
+            name,
+            "vec4"
+                | "mat3"
+                | "mat4"
+                | "int"
+                | "trunc"
+                | "transpose"
+                | "mat3_translate"
+                | "mat3_rotate"
+                | "mat3_scale"
+                | "mat4_translate"
+                | "mat4_rotate_x"
+                | "mat4_rotate_y"
+                | "mat4_rotate_z"
+                | "mat4_scale"
+                | "length"
+                | "distance"
+                | "normalize"
+        ) {
+            return self.compile_special_call(span, name, args);
         }
         // Builtin: centralized signature drives arity, named
         // argument reordering and argument type checking.
@@ -3094,7 +4117,7 @@ impl<'a> Compiler<'a> {
         // operands must be the same vector type.
         let return_type = if name == "mix" || name == "lerp" {
             let (a, b) = (types[0], types[1]);
-            if a == b {
+            if a == b && a != Type::Int {
                 a
             } else if matches!(a, Type::Float | Type::Bool) {
                 b
@@ -3274,9 +4297,11 @@ pub fn program_ir_hash(program: &Program) -> String {
 #[derive(Clone, Copy, Debug)]
 enum ParamOverride {
     Float(f32),
+    Int(i64),
     Color([f32; 3]),
     Vec2([f32; 2]),
     Vec3([f32; 3]),
+    Vec4([f32; 4]),
     Bool(bool),
 }
 
@@ -3287,6 +4312,20 @@ impl ParamOverride {
                 let reg = compiler.alloc();
                 compiler.instrs.push(Instr::ConstFloat(reg, value));
                 (reg, Type::Float)
+            }
+            ParamOverride::Int(value) => {
+                let reg = compiler.alloc();
+                compiler
+                    .instrs
+                    .push(Instr::ConstFloat(reg, value as f32));
+                (reg, Type::Int)
+            }
+            ParamOverride::Vec4(values) => {
+                let lanes: Vec<u16> = values
+                    .iter()
+                    .map(|value| compiler.const_float(*value))
+                    .collect();
+                (compiler.make_vec(&lanes), Type::Vec4)
             }
             ParamOverride::Bool(value) => {
                 let reg = compiler.alloc();
@@ -3382,7 +4421,7 @@ fn validate_params(
         }
         let Some(declared) = Type::from_name(&info.ty) else {
             bail!(
-                "error[E0402]: param '{}' has unknown type '{}' (expected float, int, vec2, vec3, color or bool)",
+                "error[E0402]: param '{}' has unknown type '{}' (expected float, int, vec2, vec3, vec4, color or bool)",
                 info.name,
                 info.ty
             );
@@ -3395,7 +4434,16 @@ fn validate_params(
                 info.name
             );
         }
-        if (info.min.is_some() || info.max.is_some()) && declared != Type::Float {
+        if matches!(declared, Type::Mat3 | Type::Mat4) {
+            bail!(
+                "error[E0402]: param '{}' of type {} is not supported                  (matrix params cannot be overridden; use vec params)",
+                info.name,
+                info.ty
+            );
+        }
+        if (info.min.is_some() || info.max.is_some())
+            && !matches!(declared, Type::Float | Type::Int)
+        {
             bail!(
                 "error[E0402]: param '{}' of type {} cannot declare a range (ranges are for float/int params)",
                 info.name,
@@ -3415,7 +4463,7 @@ fn validate_params(
             _ => None,
         };
         if let Some(value) = literal_number {
-            if declared != Type::Float {
+            if !matches!(declared, Type::Float | Type::Int) {
                 bail!(
                     "error[E0402]: param '{}' declared {} but its default is a number",
                     info.name,
@@ -3438,7 +4486,9 @@ fn validate_params(
                     info.ty
                 );
             }
-            (ExprKind::Bool(_), ty) if ty != Type::Bool && ty != Type::Float => {
+            (ExprKind::Bool(_), ty)
+                if !matches!(ty, Type::Bool | Type::Float | Type::Int) =>
+            {
                 bail!(
                     "error[E0402]: param '{}' declared {} but its default is a bool",
                     info.name,
@@ -3472,7 +4522,14 @@ fn validate_params(
         };
         let declared = Type::from_name(&info.ty).expect("validated above");
         let parsed = match declared {
-            Type::Float => {
+            Type::Mat3 | Type::Mat4 => {
+                bail!(
+                    "error[E0402]: param '{}' of type {} cannot be overridden                      (matrix params are not supported; use vec params)",
+                    info.name,
+                    info.ty
+                );
+            }
+            Type::Float | Type::Int => {
                 let number: f32 = value.trim().parse().map_err(|_| {
                     anyhow::anyhow!(
                         "error[E0402]: invalid value '{value}' for param '{}': expected {} {}",
@@ -3488,7 +4545,11 @@ fn validate_params(
                     );
                 }
                 check_param_range(info, "value", number)?;
-                ParamOverride::Float(number)
+                if declared == Type::Int {
+                    ParamOverride::Int(number as i64)
+                } else {
+                    ParamOverride::Float(number)
+                }
             }
             Type::Color => {
                 let color = LinearRgb::from_hex(value.trim()).map_err(|_| {
@@ -3499,8 +4560,12 @@ fn validate_params(
                 })?;
                 ParamOverride::Color([color.r, color.g, color.b])
             }
-            Type::Vec2 | Type::Vec3 => {
-                let want = if declared == Type::Vec2 { 2 } else { 3 };
+            Type::Vec2 | Type::Vec3 | Type::Vec4 => {
+                let want = match declared {
+                    Type::Vec2 => 2,
+                    Type::Vec3 => 3,
+                    _ => 4,
+                };
                 let parts: Vec<&str> = value.split(',').map(str::trim).collect();
                 if parts.len() != want {
                     bail!(
@@ -3509,7 +4574,7 @@ fn validate_params(
                         want
                     );
                 }
-                let mut numbers = [0.0f32; 3];
+                let mut numbers = [0.0f32; 4];
                 for (index, part) in parts.iter().enumerate() {
                     let number: f32 = part.parse().map_err(|_| {
                         anyhow::anyhow!(
@@ -3525,10 +4590,10 @@ fn validate_params(
                     }
                     numbers[index] = number;
                 }
-                if declared == Type::Vec2 {
-                    ParamOverride::Vec2([numbers[0], numbers[1]])
-                } else {
-                    ParamOverride::Vec3(numbers)
+                match declared {
+                    Type::Vec2 => ParamOverride::Vec2([numbers[0], numbers[1]]),
+                    Type::Vec3 => ParamOverride::Vec3([numbers[0], numbers[1], numbers[2]]),
+                    _ => ParamOverride::Vec4(numbers),
                 }
             }
             Type::Bool => match value.trim() {
@@ -3554,21 +4619,36 @@ fn compile_prelude(
     ast: &ProgramAst,
     overrides: &HashMap<String, ParamOverride>,
 ) -> Result<()> {
-    for (name, expr, _) in &ast.consts {
+    for (name, expr, _, annotation) in &ast.consts {
         let (reg, ty) = compiler.compile_expr(expr)?;
+        let ty = match annotation {
+            Some(type_name) => {
+                let declared = compiler.resolve_type(expr.span, type_name)?;
+                compiler.check_assignable(expr.span, declared, ty, &format!("const '{name}'"))?;
+                declared
+            }
+            None => ty,
+        };
         compiler.declare_var(name.clone(), (reg, ty, false));
     }
     for (info, default) in &ast.params {
         let (default_reg, default_ty) = compiler.compile_expr(default)?;
         let declared = Type::from_name(&info.ty).expect("validated before prelude");
-        if default_ty != declared && !(declared == Type::Float && default_ty == Type::Bool) {
+        // int defaults promote to float params; a float default
+        // for an int param truncates (literal defaults were
+        // already checked integral in validate_params).
+        let (default_reg, default_ty) = if declared == Type::Int && default_ty == Type::Float {
+            (compiler.trunc_reg(default_reg), Type::Int)
+        } else if declared.accepts(default_ty) {
+            (default_reg, declared)
+        } else {
             bail!(
                 "error[E0402]: param '{}' declared {} but its default has type {}",
                 info.name,
                 info.ty,
                 default_ty.name()
             );
-        }
+        };
         let (reg, ty) = match overrides.get(&info.name) {
             Some(override_value) => override_value.emit(compiler),
             None => (default_reg, default_ty),
@@ -4279,6 +5359,13 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
                     (Some(r), Some(g), Some(b)) => ConstVal::from_lanes([r, g, b, 1.0]),
                     _ => None,
                 },
+                53 => match (arg(0), arg(1), arg(2), arg(3)) {
+                    (Some(x), Some(y), Some(z), Some(w)) => {
+                        ConstVal::from_lanes([x, y, z, w])
+                    }
+                    _ => None,
+                },
+                54 | 55 => arg(0).and_then(|v| ConstVal::from_lanes([v.trunc(); 4])),
                 _ => None,
             }
         }
@@ -6410,7 +7497,10 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
         48 /* float */ => Value::scalar(a[0]),
         5 /* length */ => Value::scalar(a[0].hypot(a[1])),
         33 /* distance */ => Value::scalar((a[0] - b[0]).hypot(a[1] - b[1])),
-        31 /* dot */ => Value::scalar(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]),
+        // w term: zero for vec2/vec3, real for vec4 (V3 P2).
+        31 /* dot */ => {
+            Value::scalar(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
+        }
         32 /* normalize */ => {
             let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-9);
             Value {
@@ -6549,6 +7639,20 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
             let h = (0.5 + 0.5 * (b[0] - a[0]) / k).clamp(0.0, 1.0);
             Value::scalar(b[0] * (1.0 - h) + a[0] * h - k * h * (1.0 - h))
         }
+        // V3 P2 ids. The compiler lowers vec4/int/trunc to
+        // existing instructions; these forms exist so a .pfc
+        // carrying the ids still evaluates identically.
+        // Matrix constructors/helpers/transpose (56+) are
+        // compile-time lowering only and never emitted.
+        53 /* vec4 */ => Value {
+            v: match argc {
+                0 | 1 => [a[0], a[0], a[0], a[0]],
+                2 => [a[0], b[0], 0.0, 0.0],
+                3 => [a[0], b[0], c[0], 0.0],
+                _ => [a[0], b[0], c[0], d[0]],
+            },
+        },
+        54 /* int */ | 55 /* trunc */ => Value::scalar(a[0].trunc()),
         _ => Value::default(),
     }
 }
@@ -7587,7 +8691,7 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
                     "float" => format!("vec4<f32>({a}.x)"),
                     "length" => format!("vec4<f32>(length({a}.xy))"),
                     "distance" => format!("vec4<f32>(distance({a}.xy, {b}.xy))"),
-                    "dot" => format!("vec4<f32>(dot({a}.xyz, {b}.xyz))"),
+                    "dot" => format!("vec4<f32>(dot({a}, {b}))"),
                     "normalize" => format!("vec4<f32>(normalize({a}.xyz), 0.0)"),
                     "mix" | "lerp" => format!("mix({a}, {b}, vec4<f32>({c}.x))"),
                     "clamp" => format!("vec4<f32>(clamp({a}.x, {b}.x, {c}.x))"),
@@ -7601,6 +8705,16 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
                         }
                     }
                     "vec3" => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 0.0)"),
+                    "vec4" => {
+                        let d = reg(args[3]);
+                        match argc {
+                            0 | 1 => format!("vec4<f32>({a}.x)"),
+                            2 => format!("vec4<f32>({a}.x, {b}.x, 0.0, 0.0)"),
+                            3 => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 0.0)"),
+                            _ => format!("vec4<f32>({a}.x, {b}.x, {c}.x, {d}.x)"),
+                        }
+                    }
+                    "int" | "trunc" => format!("vec4<f32>(trunc({a}.x))"),
                     "rgb" => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 1.0)"),
                     "pow" => format!("vec4<f32>(pow({a}.x, {b}.x))"),
                     "min" => format!("vec4<f32>(min({a}.x, {b}.x))"),
@@ -8558,6 +9672,20 @@ scene "LoopPalette" {
             ("sample_field", "sample_field(uv)"),
             ("domain_warp", "domain_warp(uv, 1.0)"),
             ("palette", "palette(ramp, 0.5)"),
+            ("vec4", "vec4(0.5)"),
+            ("int", "int(1.5)"),
+            ("trunc", "trunc(1.5)"),
+            ("mat3", "mat3()"),
+            ("mat4", "mat4()"),
+            ("mat3_translate", "mat3_translate(uv)"),
+            ("mat3_rotate", "mat3_rotate(0.5)"),
+            ("mat3_scale", "mat3_scale(uv)"),
+            ("mat4_translate", "mat4_translate(vec3(1.0))"),
+            ("mat4_rotate_x", "mat4_rotate_x(0.5)"),
+            ("mat4_rotate_y", "mat4_rotate_y(0.5)"),
+            ("mat4_rotate_z", "mat4_rotate_z(0.5)"),
+            ("mat4_scale", "mat4_scale(vec3(1.0))"),
+            ("transpose", "transpose(mat3())"),
         ];
         let invalid: &[(&str, &str)] = &[
             ("sin", "sin(uv)"),
@@ -8613,6 +9741,20 @@ scene "LoopPalette" {
             ("sample_field", "sample_field(0.5)"),
             ("domain_warp", "domain_warp(0.5, 1.0)"),
             ("palette", "palette(ramp, uv)"),
+            ("vec4", "vec4(uv, uv, uv)"),
+            ("int", "int(uv)"),
+            ("trunc", "trunc(uv)"),
+            ("mat3", "mat3(uv)"),
+            ("mat4", "mat4(uv)"),
+            ("mat3_translate", "mat3_translate(0.5)"),
+            ("mat3_rotate", "mat3_rotate(uv)"),
+            ("mat3_scale", "mat3_scale(0.5)"),
+            ("mat4_translate", "mat4_translate(uv)"),
+            ("mat4_rotate_x", "mat4_rotate_x(uv)"),
+            ("mat4_rotate_y", "mat4_rotate_y(uv)"),
+            ("mat4_rotate_z", "mat4_rotate_z(uv)"),
+            ("mat4_scale", "mat4_scale(uv)"),
+            ("transpose", "transpose(0.5)"),
         ];
         let table_names = builtin_names();
         assert_eq!(
@@ -8896,5 +10038,192 @@ scene "LoopPalette" {
             (pixel.b - 0.53).abs() < 0.01,
             "outer i clobbered or loop wrong: {pixel:?}"
         );
+    }
+
+    /// Render a 1x1 layer body and return its pixel (V3 P2 tests
+    /// encode exact values into color channels).
+    fn pixel_of(body: &str) -> (f32, f32, f32) {
+        let source = format!(
+            "scene \"t\" {{ resolution 1 x 1; seed 1; layer m {{ {body} }} }}"
+        );
+        let program = compile(&source)
+            .unwrap_or_else(|error| panic!("body {body} rejected: {error}"));
+        let fb = render_scaled(&program, 1, 1);
+        (fb.pixels[0].r, fb.pixels[0].g, fb.pixels[0].b)
+    }
+
+    fn assert_pixel(body: &str, expected: (f32, f32, f32)) {
+        let pixel = pixel_of(body);
+        assert!(
+            (pixel.0 - expected.0).abs() < 1e-5
+                && (pixel.1 - expected.1).abs() < 1e-5
+                && (pixel.2 - expected.2).abs() < 1e-5,
+            "body {body}: got {pixel:?}, expected {expected:?}"
+        );
+    }
+
+    #[test]
+    fn int_semantics_truncating_division_and_remainder() {
+        // int / truncates toward zero; % keeps the dividend sign.
+        assert_pixel(
+            "color = rgb(float(7 / 2) * 0.1, float(-7 / 2) * 0.1 + 0.5, float(7 % 3) * 0.1);",
+            (0.3, 0.2, 0.1),
+        );
+        assert_pixel(
+            "color = rgb(float(-7 % 3) * 0.1 + 0.5, float(7 % -3) * 0.1, float(2 + 3 * 4) * 0.01);",
+            (0.4, 0.1, 0.14),
+        );
+        // Float division is unchanged; int promotes to float.
+        assert_pixel(
+            "let a: int = 7; let b = a / 2; let c = float(a) / 2.0; \
+             color = rgb(float(b) * 0.1, c * 0.1, a * 0.01 + 0.5);",
+            (0.3, 0.35, 0.57),
+        );
+        // int() truncates; for-loop counters over int bounds are int.
+        assert_pixel(
+            "var total: int = 0; for i in 0..5 { total += i / 2; } \
+             color = rgb(float(total) * 0.1, float(int(-1.9)) * 0.1 + 0.5, trunc(2.7) * 0.1);",
+            (0.4, 0.4, 0.2),
+        );
+        // Type errors: float into int, oversized literal.
+        for body in [
+            "let a: int = 1.5; color = #FF0000;",
+            "var a: int = 1; a = 2.5; color = #FF0000;",
+            "let a = 20000000; color = #FF0000;",
+            "let a: bogus = 1.0; color = #FF0000;",
+        ] {
+            let source = format!(
+                "scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}"
+            );
+            assert!(compile(&source).is_err(), "body {body} must be rejected");
+        }
+    }
+
+    #[test]
+    fn vec4_and_swizzles() {
+        assert_pixel(
+            "let v = vec4(1.0, 2.0, 3.0, 4.0); let s = v.wzyx; \
+             color = rgb(s.x * 0.1, s.y * 0.1, v.z * 0.1 + v.w * 0.0);",
+            (0.4, 0.3, 0.3),
+        );
+        assert_pixel(
+            "let c = #FF8040; let swapped = c.bgr; \
+             let q = vec4(c, 0.5); let p = vec2(0.25, 0.75).yx; \
+             color = rgb(q.a, p.x, p.y);",
+            (0.5, 0.75, 0.25),
+        );
+        assert_pixel(
+            "let a = vec4(1.0, 0.0, 0.0, 2.0); \
+             color = rgb(length(a) * 0.1, dot(a, a) * 0.02, normalize(a).w);",
+            (0.2236068, 0.1, 0.8944272),
+        );
+        assert_pixel(
+            "let m = mix(vec4(0.0), vec4(1.0), 0.25); \
+             color = rgb(m.x, m.y, distance(vec4(0.0), vec4(0.0, 0.0, 0.0, 2.0)) * 0.25);",
+            (0.25, 0.25, 0.5),
+        );
+        for body in [
+            "let s = uv.xyz; color = #FF0000;",
+            "let s = vec4(1.0).xg; color = #FF0000;",
+            "let s = vec4(1.0).xxxxx; color = #FF0000;",
+            "let s = (1.0).x; color = #FF0000;",
+            "let s = vec4(1.0) + vec3(1.0); color = #FF0000;",
+            "color = vec4(1.0);",
+        ] {
+            let source = format!(
+                "scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}"
+            );
+            assert!(compile(&source).is_err(), "body {body} must be rejected");
+        }
+    }
+
+    #[test]
+    fn matrices_transform_helpers_and_algebra() {
+        // mat3 * vec2 is a homogeneous point transform.
+        assert_pixel(
+            "let p = mat3_translate(vec2(0.5, 0.25)) * vec2(0.0, 0.0); \
+             color = rgb(p.x, p.y, 0.0);",
+            (0.5, 0.25, 0.0),
+        );
+        assert_pixel(
+            "let p = mat3_rotate(1.5707963) * vec2(1.0, 0.0); \
+             color = rgb(p.x + 0.5, p.y, 0.0);",
+            (0.5, 1.0, 0.0),
+        );
+        // Composition applies right-to-left; transpose inverts rotation.
+        assert_pixel(
+            "let m = mat3_translate(vec2(1.0, 0.0)) * mat3_scale(vec2(2.0, 3.0)); \
+             let p = m * vec2(0.25, 0.5); \
+             let back = transpose(mat3_rotate(0.0)) * vec2(0.5, 0.25); \
+             color = rgb(p.x * 0.25, p.y * 0.25, back.x);",
+            (0.375, 0.375, 0.5),
+        );
+        // mat4 * vec3 divides by w; columns read via .x/.y/.z/.w.
+        assert_pixel(
+            "let m = mat4_translate(vec3(0.5, 0.25, 0.0)); \
+             let p = m * vec3(0.0, 0.0, 0.0); \
+             color = rgb(p.x, m.w.y, m.x.x);",
+            (0.5, 0.25, 1.0),
+        );
+        // Scalar broadcast, mat + mat, mutable compound assignment.
+        assert_pixel(
+            "var m: mat3 = mat3_scale(vec2(2.0, 2.0)); m *= 0.5; \
+             let p = (m + mat3_translate(vec2(0.25, 0.0))) * vec2(1.0, 1.0); \
+             color = rgb(p.x * 0.25, p.y * 0.25, 0.0);",
+            (0.5625, 0.5, 0.0),
+        );
+        for body in [
+            "let p = mat3() * vec4(1.0); color = #FF0000;",
+            "let p = mat4() * vec2(1.0); color = #FF0000;",
+            "let p = mat3() / mat3(); color = #FF0000;",
+            "let p = mat3().w; color = #FF0000;",
+            "let m: mat3 = mat4(); color = #FF0000;",
+        ] {
+            let source = format!(
+                "scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}"
+            );
+            assert!(compile(&source).is_err(), "body {body} must be rejected");
+        }
+        // Flattened lowering: .pfc v3 roundtrip + O0-O3 identical.
+        let source = include_str!("../examples/vec4-matrices.pf");
+        let program = compile(source).expect("example compiles");
+        let decoded = decode(&encode(&program)).expect("v3 roundtrip");
+        assert_eq!(
+            framebuffer_hash(&render_scaled(&program, 64, 36)),
+            framebuffer_hash(&render_scaled(&decoded, 64, 36))
+        );
+        let mut hashes = Vec::new();
+        for level in 0..=3 {
+            let mut optimized = compile(source).unwrap();
+            optimize(&mut optimized, level);
+            hashes.push(framebuffer_hash(&render_scaled(&optimized, 64, 36)));
+        }
+        assert!(
+            hashes.windows(2).all(|pair| pair[0] == pair[1]),
+            "O0-O3 must agree on vec4/mat/int program: {hashes:?}"
+        );
+        // WGSL emission accepts the flattened program.
+        assert!(emit_wgsl(&program).is_ok());
+    }
+
+    #[test]
+    fn int_and_vec4_params_with_overrides() {
+        let source = "param n: int = 3 range(0, 10); \
+            param tint: vec4 = vec4(1.0, 0.5, 0.25, 1.0); \
+            scene \"t\" { resolution 1 x 1; layer m { \
+            color = rgb(float(n) * 0.1, tint.y, tint.w * 0.5); } }";
+        let program = compile(source).unwrap();
+        let fb = render_scaled(&program, 1, 1);
+        assert!((fb.pixels[0].r - 0.3).abs() < 1e-5);
+        let mut overrides = HashMap::new();
+        overrides.insert("n".to_string(), "7".to_string());
+        overrides.insert("tint".to_string(), "0.0,0.25,0.75,0.5".to_string());
+        let program = compile_with(source, &overrides).unwrap();
+        let fb = render_scaled(&program, 1, 1);
+        assert!((fb.pixels[0].r - 0.7).abs() < 1e-5, "{:?}", fb.pixels[0]);
+        assert!((fb.pixels[0].g - 0.25).abs() < 1e-5);
+        let mut bad = HashMap::new();
+        bad.insert("n".to_string(), "2.5".to_string());
+        assert!(compile_with(source, &bad).is_err());
     }
 }

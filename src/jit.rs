@@ -1130,6 +1130,25 @@ impl Emitter<'_, '_> {
                 let one = self.fconst(1.0);
                 self.store_reg(out, [r, g, b, one]);
             }
+            53 => {
+                // vec4(x[, y, z, w]) — compiler lowers vec4 to
+                // existing instructions; this covers .pfc ids.
+                let x = lane0(self, 0);
+                let zero = self.fconst(0.0);
+                let lanes = match argc {
+                    0 | 1 => [x, x, x, x],
+                    2 => [x, lane0(self, 1), zero, zero],
+                    3 => [x, lane0(self, 1), lane0(self, 2), zero],
+                    _ => [x, lane0(self, 1), lane0(self, 2), lane0(self, 3)],
+                };
+                self.store_reg(out, lanes);
+            }
+            54 | 55 => {
+                // int(x) / trunc(x): exact trunc toward zero.
+                let x = lane0(self, 0);
+                let result = self.fb.ins().trunc(x);
+                self.store_splat(out, result);
+            }
             _ => {
                 self.call_host(
                     "pf_builtin",
@@ -1504,6 +1523,56 @@ scene "Control" {
             (
                 "domain_warp",
                 "rgb(domain_warp(p, 1.5).x * 0.4 + 0.5, domain_warp(p, 1.5).y * 0.4 + 0.5, 0.25)",
+            ),
+            (
+                "vec4",
+                "rgb(vec4(p, x, 0.5).z * 0.3 + 0.5, vec4(0.25).w, vec4(vec3(0.1, 0.2, 0.3), 0.4).y)",
+            ),
+            ("int", "rgb(float(int(x * 3.0)) * 0.2 + 0.5, uv.y, 0.25)"),
+            ("trunc", "rgb(trunc(x * 3.0) * 0.2 + 0.5, uv.y, 0.25)"),
+            (
+                "mat3",
+                "rgb((mat3() * vec3(p, 1.0)).x * 0.4 + 0.5, (mat3(2.0) * p).y * 0.2 + 0.5, 0.25)",
+            ),
+            (
+                "mat4",
+                "rgb((mat4() * vec4(p, 0.0, 1.0)).x * 0.4 + 0.5, (mat4(2.0) * vec3(p, 0.0)).y * 0.2 + 0.5, 0.25)",
+            ),
+            (
+                "mat3_translate",
+                "rgb((mat3_translate(vec2(0.2, -0.1)) * p).x * 0.4 + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "mat3_rotate",
+                "rgb((mat3_rotate(x) * p).x * 0.4 + 0.5, (mat3_rotate(0.7) * p).y * 0.4 + 0.5, 0.25)",
+            ),
+            (
+                "mat3_scale",
+                "rgb((mat3_scale(vec2(1.5, 0.5)) * p).x * 0.3 + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "mat4_translate",
+                "rgb((mat4_translate(vec3(0.2, 0.0, 0.0)) * vec3(p, 0.0)).x * 0.4 + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "mat4_rotate_x",
+                "rgb((mat4_rotate_x(x) * vec3(p, 0.0)).y * 0.4 + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "mat4_rotate_y",
+                "rgb((mat4_rotate_y(x) * vec3(p, 0.0)).x * 0.4 + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "mat4_rotate_z",
+                "rgb((mat4_rotate_z(x) * vec3(p, 0.0)).x * 0.4 + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "mat4_scale",
+                "rgb((mat4_scale(vec3(1.5, 0.5, 1.0)) * vec3(p, 0.0)).x * 0.3 + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "transpose",
+                "rgb((transpose(mat3_rotate(x)) * p).x * 0.4 + 0.5, uv.y, 0.25)",
             ),
         ];
         // The table must cover the whole builtin table except

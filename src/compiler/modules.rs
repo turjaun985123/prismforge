@@ -403,7 +403,7 @@ fn module_exports(ast: &ProgramAst, path: &Path) -> Result<Vec<Export>> {
     for function in &ast.functions {
         add(&mut exports, &function.name, "function", function.public)?;
     }
-    for (name, _, public) in &ast.consts {
+    for (name, _, public, _) in &ast.consts {
         add(&mut exports, name, "const", *public)?;
     }
     for (info, _) in &ast.params {
@@ -689,7 +689,7 @@ impl Rewriter<'_> {
         let mut bound = bound.clone();
         for stmt in stmts.iter_mut() {
             match stmt {
-                Stmt::Let(name, _, init, _) => {
+                Stmt::Let(name, _, _, init, _) => {
                     self.expr(init, &bound)?;
                     bound.insert(name.clone());
                 }
@@ -742,7 +742,7 @@ fn adjust_expr(expr: &mut Expr, offset: usize) {
 fn adjust_stmts(stmts: &mut [Stmt], offset: usize) {
     for stmt in stmts {
         match stmt {
-            Stmt::Let(_, _, init, span) => {
+            Stmt::Let(_, _, _, init, span) => {
                 adjust_span(span, offset);
                 adjust_expr(init, offset);
             }
@@ -996,7 +996,7 @@ fn compile_inner(
                 function.name = mangle(*id, &function.name);
             }
         }
-        for (name, expr, _) in &mut ast.consts {
+        for (name, expr, _, _) in &mut ast.consts {
             rewriter.expr(expr, &HashSet::new())?;
             adjust_expr(expr, offset);
             if *id != 0 {

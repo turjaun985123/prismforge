@@ -9,6 +9,20 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P2 slice 1: vec4/matrices/swizzles/int (landed)
+`vec4` + constructors, column-major `mat3`/`mat4` with transform
+helpers (`mat3_translate/rotate/scale`,
+`mat4_translate/rotate_x/y/z/scale`, `transpose`) and typed
+matrix algebra, multi-component xyzw/rgba swizzles, true `int`
+(truncating `/`, dividend-sign `%`, exact to 2^24, float
+promotion only), checked annotations, int/vec4 params. All
+lowered to existing register IR (aggregates flatten to
+consecutive `[f32;4]` registers): VM/JIT/WGSL/`.pfc` v3
+unchanged, roundtrip + O0-O3 identical asserted. Limits:
+vec2/vec3 `length` keeps legacy xy form (vec4 is full 4-lane);
+matrix params rejected; `mat4(s)` diagonal keeps w=1.
+Example `examples/vec4-matrices.pf`.
+
 ### V3 P1 slice 5: stdlib namespaces (landed)
 Qualified builtin access (`noise.fbm`, `math.sin`, `color.hsv`,
 `sdf.sd_circle`, `vector.*`, `geometry.*`, `sampling.*`,

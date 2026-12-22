@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — V3 P2 slice 1: vec4, matrices, swizzles, true int
+
+- `vec4` type + constructors (`vec4(s)`, `vec4(x,y,z,w)`,
+  `vec4(vec3,w)`, `vec4(color,a)`, `vec4(vec2,vec2)`,
+  `vec4(vec2,z,w)`); full 4-lane `length`/`distance`/`normalize`/
+  `dot` (vec2/vec3 length keeps legacy xy form).
+- `mat3`/`mat4` column-major: identity/diagonal/column/scalar
+  constructors, `mat3_translate/rotate/scale`,
+  `mat4_translate/rotate_x/y/z/scale`, `transpose`, typed
+  `mat*vec` / `vec*mat` / `mat*mat` / columnwise `+`/`-` /
+  scalar broadcast; column access `.x/.y/.z/.w`.
+- Multi-component swizzles xyzw/rgba (lane-checked, unmixed;
+  `c.rgb` is a color).
+- True `int`: truncating division, dividend-sign remainder,
+  exact to 2^24, promotion to float only, `int(x)`/`trunc(x)`,
+  int loop counters, int/vec4 params with enforced overrides,
+  checked type annotations on let/var/const/fn.
+- Everything lowers to existing register instructions: VM, JIT,
+  WGSL and `.pfc` v3 encoding unchanged (roundtrip + O0-O3
+  pixel-identical tests). Example `examples/vec4-matrices.pf`.
+
 ## Unreleased — V3 P1 slice 5: stdlib namespaces
 
 - Namespace-qualified builtin access with no import:

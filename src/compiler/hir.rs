@@ -19,9 +19,12 @@ use crate::script::{Instr, Program};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HirType {
     Float,
+    Int,
     Vec2,
     Vec3,
+    Vec4,
     Color,
+    Mat,
     Bool,
     Unknown,
 }
@@ -30,9 +33,12 @@ impl HirType {
     pub fn name(self) -> &'static str {
         match self {
             HirType::Float => "float",
+            HirType::Int => "int",
             HirType::Vec2 => "vec2",
             HirType::Vec3 => "vec3",
+            HirType::Vec4 => "vec4",
             HirType::Color => "color",
+            HirType::Mat => "mat",
             HirType::Bool => "bool",
             HirType::Unknown => "unknown",
         }
@@ -177,6 +183,7 @@ fn infer_type(instr: Instr, types: &[HirType]) -> Option<HirType> {
         Add(_, a, b) | Sub(_, a, b) | Mul(_, a, b) | Div(_, a, b) | Mod(_, a, b) => {
             match (get(a), get(b)) {
                 (HirType::Color, _) | (_, HirType::Color) => HirType::Color,
+                (HirType::Vec4, _) | (_, HirType::Vec4) => HirType::Vec4,
                 (HirType::Vec3, _) | (_, HirType::Vec3) => HirType::Vec3,
                 (HirType::Vec2, _) | (_, HirType::Vec2) => HirType::Vec2,
                 (HirType::Unknown, other) | (other, HirType::Unknown) => other,
@@ -188,9 +195,12 @@ fn infer_type(instr: Instr, types: &[HirType]) -> Option<HirType> {
             match table.get(id as usize) {
                 Some(sig) => match sig.return_type {
                     "float" => HirType::Float,
+                    "int" => HirType::Int,
                     "vec2" => HirType::Vec2,
                     "vec3" => HirType::Vec3,
+                    "vec4" => HirType::Vec4,
                     "color" => HirType::Color,
+                    "mat3" | "mat4" => HirType::Mat,
                     _ => get(args[0]),
                 },
                 None => HirType::Unknown,

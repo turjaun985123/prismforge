@@ -143,6 +143,20 @@ scene "Warped Marble" {
 
 Expected: Domain-warped gold marble. Drag the strength slider in the playground.
 
+Types include `vec4`, `mat3`/`mat4` (column-major) and a true
+`int` (truncating `7 / 2 == 3`, remainder `-7 % 3 == -1`, exact to
+2^24; `int(x)` truncates, int promotes to float, never the
+reverse silently). Swizzles are multi-component (`p.yx`, `c.rgb`,
+`v.wzyx`, lane-checked, xyzw/rgba unmixed). Transform helpers
+build matrices — `mat3_translate(vec2)`, `mat3_rotate(angle)`,
+`mat3_scale(vec2)`, `mat4_translate(vec3)`,
+`mat4_rotate_x/y/z(angle)`, `mat4_scale(vec3)`, `transpose(m)` —
+and `mat * vec`, `vec * mat`, `mat * mat` compose them (vec2
+under mat3 / vec3 under mat4 are homogeneous points). Params can
+be `int` or `vec4`. Everything lowers to the existing register
+IR, so CPU/JIT/GPU and `.pfc` v3 support it unchanged. See
+`examples/vec4-matrices.pf`.
+
 Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (`sin(uv)` and `clamp(x: 0.5, min: 0.0)` are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — `clamp(max: 1.0, x: v, min: 0.0)`, `gradient(t: 0.5, palette: ramp)` — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI `--param`, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take `#RRGGBB`, vec2/vec3 take `x,y` / `x,y,z`, bool takes `true`/`false`. `--param` with a `.pfc` file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.
 
 ### 6. Layers, blending, effects

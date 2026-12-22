@@ -157,10 +157,17 @@ programs; they cover every feature and all render in CI.
   sphere/box/cylinder/torus/area_light/point_light/render { samples }`),
   `particles`, `simulation`, `effects { … }`, `metadata { … }`,
   `export "file.png";`
-- Types: `float int bool vec2 vec3 color` (linear RGB inside; hex
-  literals `#RGB #RRGGBB #RRGGBBAA` are sRGB, converted). Member access
-  `.x/.y/.z .r/.g/.b`. No implicit vec→scalar. `color` must be assigned
-  a color in every layer.
+- Types: `float int bool vec2 vec3 vec4 color mat3 mat4`
+  (linear RGB inside; hex literals `#RGB #RRGGBB #RRGGBBAA` are
+  sRGB, converted; matrices column-major). `int` is true integer:
+  truncating `/`, dividend-sign `%`, exact to 2^24, promotes to
+  float (never reverse silently); `int(x)` truncates. Swizzles
+  multi-component `.yx .rgb .wzyx` (lane-checked, xyzw/rgba
+  unmixed). Helpers `mat3_translate/rotate/scale`,
+  `mat4_translate/rotate_x/y/z/scale`, `transpose`; `mat*vec`,
+  `vec*mat`, `mat*mat` (homogeneous vec2/mat3, vec3/mat4).
+  No implicit vec→scalar. `color` must be assigned a color in
+  every layer. Example: `examples/vec4-matrices.pf`.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.
@@ -169,7 +176,8 @@ programs; they cover every feature and all render in CI.
   yield bool/float conditions. Named args: `fbm(p, octaves: 6)`.
 - Stdlib: math (sin cos tan atan2 abs exp log sqrt pow min max clamp
   saturate floor ceil round fract sign step smoothstep mix lerp remap),
-  vector (length distance dot normalize rotate vec2 vec3), color
+  vector (length distance dot normalize rotate vec2 vec3 vec4
+  mat3 mat4 mat3_*/mat4_* transpose), color
   (rgb hsv luminance gradient(palette,t)), noise (noise fbm ridged
   worley curl domain_warp random(cell,seed)), SDF (sd_circle sd_box
   sd_ring sd_segment sdf_union/intersection/difference/smooth_union

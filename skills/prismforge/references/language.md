@@ -33,8 +33,12 @@ scene "Name" {
 
 ## Types and values
 
-- `float`, `int` (float-backed), `bool`, `vec2`, `vec3`, `color`
-  (linear RGB internally).
+- `float`, `int` (true integer: truncating `/`, dividend-sign
+  `%`, exact to 2^24, promotes to float), `bool`, `vec2`, `vec3`,
+  `vec4`, `color` (linear RGB internally), `mat3`, `mat4`
+  (column-major; `mat3_translate/rotate/scale`,
+  `mat4_translate/rotate_x/y/z/scale`, `transpose`, `mat*vec`,
+  `vec*mat`, `mat*mat`; multi-component swizzles `.yx/.rgb/.wzyx`).
 - Hex colors `#RGB`, `#RRGGBB`, `#RRGGBBAA` are sRGB, converted to
   linear. Color arithmetic: `color+color`, `color*float`,
   `float*color`. No implicit vec→scalar, no color↔vec4.

@@ -1,0 +1,32 @@
+// V3 P2: vec4, mat3/mat4, swizzles, transform helpers, int math.
+// A rotated/translated grid of rings, tinted through a vec4 whose
+// alpha lane drives the layer alpha; int division makes the cells.
+param angle: float = 0.6 range(-3.14159, 3.14159);
+param tint: vec4 = vec4(0.2, 0.8, 1.0, 0.85);
+param cells: int = 6 range(2, 16);
+
+fn warp(p: vec2, m: mat3) -> vec2 {
+    return m * p;
+}
+
+scene "Vec4 Matrices" {
+    resolution 1280 x 720;
+    seed 4242;
+    background #060812;
+    layer rings {
+        let spin = mat3_rotate(angle) * mat3_scale(vec2(1.4, 0.8));
+        let shift = mat3_translate(vec2(0.15, -0.1));
+        let q = warp(centered_uv, shift * spin);
+        let cell = vec2(float(int(q.x * float(cells))), float(int(q.y * float(cells))));
+        let checker = float((int(cell.x) + int(cell.y)) % 2);
+        let d = length(q.yx) + checker * 0.08;
+        let ring = glow(abs(fract(d * 3.0) - 0.5), 0.06);
+        let lifted = mat4_translate(vec3(0.0, 0.0, 0.5)) * vec3(q, 0.0);
+        let rgba = vec4(tint.rgb, tint.a) * vec4(vec3(0.4 + ring), 1.0);
+        let swapped = rgba.bgra;
+        color = mix(rgb(swapped.r, swapped.g, swapped.b), hsv(fract(lifted.z + d * 0.2), 0.7, 0.9), ring);
+        alpha = rgba.a;
+    }
+    effects { vignette(0.25); }
+    export "vec4-matrices.png";
+}

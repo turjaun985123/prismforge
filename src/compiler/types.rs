@@ -43,10 +43,15 @@ pub const KEYWORDS: &[&str] = &[
     "bool",
     "vec2",
     "vec3",
+    "vec4",
     "color",
+    "mat3",
+    "mat4",
 ];
 
-pub const TYPE_NAMES: &[&str] = &["float", "int", "bool", "vec2", "vec3", "color"];
+pub const TYPE_NAMES: &[&str] = &[
+    "float", "int", "bool", "vec2", "vec3", "vec4", "color", "mat3", "mat4",
+];
 
 /// Builtin variables available inside layers and functions.
 pub const BUILTIN_VARIABLES: &[(&str, &str)] = &[
@@ -132,15 +137,29 @@ const MATH: &[&str] = &[
     "lerp",
     "remap",
     "float",
+    "int",
+    "trunc",
 ];
 const VECTOR: &[&str] = &[
     "vec2",
     "vec3",
+    "vec4",
     "length",
     "dot",
     "distance",
     "normalize",
     "rotate",
+    "mat3",
+    "mat4",
+    "mat3_translate",
+    "mat3_rotate",
+    "mat3_scale",
+    "mat4_translate",
+    "mat4_rotate_x",
+    "mat4_rotate_y",
+    "mat4_rotate_z",
+    "mat4_scale",
+    "transpose",
 ];
 const COLOR: &[&str] = &["rgb", "hsv", "luminance", "gradient", "palette"];
 const NOISE: &[&str] = &["noise", "fbm", "worley", "ridged", "curl", "domain_warp"];

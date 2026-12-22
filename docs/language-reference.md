@@ -59,9 +59,40 @@ compiled programs by content hash (bounded, clearable;
 `alias.name`.
 
 ## Types
-`float`, `int` (float-backed), `bool`, `vec2`, `vec3`, `color`
-(linear RGB internally; hex literals are sRGB and converted).
-Member access: `.x/.y/.z`, `.r/.g/.b`. No implicit vec->scalar.
+`float`, `int`, `bool`, `vec2`, `vec3`, `vec4`, `color` (linear
+RGB internally; hex literals are sRGB and converted), `mat3`,
+`mat4` (column-major, like WGSL). Type annotations on
+`let`/`var`/`const`/`param`/`fn` are checked
+(`let m: mat3 = mat3_rotate(0.5);`).
+
+`int` is a true integer type: `7 / 2 == 3`, `-7 / 2 == -3`
+(truncation toward zero), `-7 % 3 == -1` (remainder keeps the
+dividend's sign), exact for |value| <= 2^24 (f32 storage bound;
+larger literals are E0801). `int(x)` truncates, `float(i)`
+promotes; int promotes to float in mixed arithmetic, float never
+silently becomes int. `for i in 0..8` gives an int counter.
+Params may be `int` (range-checked, `--param n=7`) or `vec4`
+(`--param tint=0.2,0.8,1.0,0.85`); matrix params are rejected.
+
+Swizzles: `.x/.y/.z/.w` and `.r/.g/.b/.a`, multi-component
+(`p.yx`, `c.rgb` -> color, `v.wzyx` -> vec4), lane-checked,
+xyzw/rgba never mixed. `vec4` forms: `vec4(s)`, `vec4(x,y,z,w)`,
+`vec4(vec3, w)`, `vec4(color, a)`, `vec4(vec2, vec2)`,
+`vec4(vec2, z, w)`. `length`/`distance`/`normalize`/`dot` cover
+vec4 fully (vec2/vec3 `length` keeps its legacy xy form).
+
+Matrices: `mat3()`/`mat4()` identity, `mat3(s)` diagonal
+(`mat4(s)` keeps w = 1), column constructors
+`mat3(c0, c1, c2)`, scalar lists column-major, helpers
+`mat3_translate(vec2)`, `mat3_rotate(angle)`, `mat3_scale(vec2)`,
+`mat4_translate(vec3)`, `mat4_rotate_x/y/z(angle)`,
+`mat4_scale(vec3)`, `transpose(m)`. Algebra: `mat * vec`
+(vec2 under mat3 and vec3 under mat4 are homogeneous points;
+`mat4 * vec3` divides by w), `vec * mat`, `mat * mat`,
+columnwise `mat + mat` / `mat - mat`, scalar broadcast.
+Matrix `.x/.y/.z/.w` reads a column. All of it lowers to the
+existing register IR, so VM/JIT/WGSL and `.pfc` v3 all support
+it unchanged. See `examples/vec4-matrices.pf`.
 
 ## Built-in coordinates
 - `uv` — 0..1, origin top-left
@@ -86,8 +117,10 @@ promotes); `dot`/`distance` operands must be the same vector
 type. Parameter names: `random(p, [salt])`, `hsv(h, s, v)`,
 `sample_field(p)`.
 Math: sin cos tan atan2 abs exp log sqrt pow min max clamp saturate
-floor ceil round fract sign step smoothstep mix lerp remap
-Vector: length distance dot normalize rotate vec2 vec3
+floor ceil round fract sign step smoothstep mix lerp remap int trunc
+Vector: length distance dot normalize rotate vec2 vec3 vec4 mat3 mat4
+mat3_translate/rotate/scale mat4_translate/rotate_x/rotate_y/rotate_z/
+scale transpose
 Color: rgb hsv luminance gradient(palette, t)
 Noise: noise fbm ridged worley curl domain_warp random(p, [salt])
 SDF: sd_circle sd_box sd_ring sd_segment sdf_union
