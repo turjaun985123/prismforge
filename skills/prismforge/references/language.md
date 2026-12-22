@@ -45,6 +45,15 @@ scene "Name" {
 - Member access `.x/.y/.z`, `.r/.g/.b`. Constructors `vec2(x,y)`,
   `vec2(s)`, `vec3(x,y,z)`, `rgb(r,g,b)`, `hsv(h,s,v)`.
 - Type inference on `let`; annotations optional (`let x: float = …`).
+- Structs: `struct T { pos: vec2, rot: float }`, literal
+  `T { pos: p, rot: r }` (all fields, checked), `t.pos`, path
+  assignment on `var` (`t.rot += a;`, `t.pos.x = 0.5;`). Fixed
+  arrays: `[a, b, c]`, type `[color; 3]`, `a[i]` (const index
+  bounds-checked, dynamic clamped), `a.len`. Arrays of structs
+  and array fields OK; nested arrays no. Caps: 16 fields, len
+  1..=64, 64 flattened registers, no recursive structs, no
+  aggregate params/arithmetic. Lane assignment `v.x = 1.0;`,
+  `c.rgb = …;`.
 
 ## Built-in coordinates
 

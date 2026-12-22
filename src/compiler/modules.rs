@@ -403,6 +403,9 @@ fn module_exports(ast: &ProgramAst, path: &Path) -> Result<Vec<Export>> {
     for function in &ast.functions {
         add(&mut exports, &function.name, "function", function.public)?;
     }
+    for def in &ast.structs {
+        add(&mut exports, &def.name, "struct", def.public)?;
+    }
     for (name, _, public, _) in &ast.consts {
         add(&mut exports, name, "const", *public)?;
     }
@@ -614,6 +617,29 @@ impl Rewriter<'_> {
         }
     }
 
+    /// Rewrite a written type name: struct names follow the
+    /// same unqualified/qualified rules as values; array element
+    /// types recurse.
+    fn type_name(&self, span: Span, name: &str) -> Result<String> {
+        if let Some(inner) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if let Some((elem, count)) = inner.rsplit_once(';') {
+                let elem = self.type_name(span, elem.trim())?;
+                return Ok(format!("[{elem}; {}]", count.trim()));
+            }
+            return Ok(name.to_string());
+        }
+        if let Some((alias, member)) = name.split_once('.') {
+            if let Some(replacement) = self.qualified(span, alias, member)? {
+                return Ok(replacement);
+            }
+            return Ok(name.to_string());
+        }
+        if let Some(replacement) = self.scopes[self.module_id].unqualified.get(name) {
+            return Ok(replacement.clone());
+        }
+        Ok(name.to_string())
+    }
+
     fn expr(&self, expr: &mut Expr, bound: &HashSet<String>) -> Result<()> {
         match &mut expr.kind {
             ExprKind::Ident(name) => {
@@ -680,6 +706,21 @@ impl Rewriter<'_> {
                 self.expr(left, bound)?;
                 self.expr(right, bound)?;
             }
+            ExprKind::ArrayLit(elems) => {
+                for elem in elems {
+                    self.expr(elem, bound)?;
+                }
+            }
+            ExprKind::StructLit(name, fields) => {
+                *name = self.type_name(expr.span, name)?;
+                for (_, value) in fields {
+                    self.expr(value, bound)?;
+                }
+            }
+            ExprKind::Index(object, index) => {
+                self.expr(object, bound)?;
+                self.expr(index, bound)?;
+            }
             _ => {}
         }
         Ok(())
@@ -689,9 +730,20 @@ impl Rewriter<'_> {
         let mut bound = bound.clone();
         for stmt in stmts.iter_mut() {
             match stmt {
-                Stmt::Let(name, _, _, init, _) => {
+                Stmt::Let(name, _, annotation, init, span) => {
+                    if let Some(annotation) = annotation {
+                        *annotation = self.type_name(*span, annotation)?;
+                    }
                     self.expr(init, &bound)?;
                     bound.insert(name.clone());
+                }
+                Stmt::AssignPath(_, path, _, expr, _) => {
+                    for seg in path {
+                        if let crate::script::PathSeg::Index(index) = seg {
+                            self.expr(index, &bound)?;
+                        }
+                    }
+                    self.expr(expr, &bound)?;
                 }
                 Stmt::Assign(_, _, expr, _)
                 | Stmt::AssignColor(expr)
@@ -735,6 +787,20 @@ fn adjust_expr(expr: &mut Expr, offset: usize) {
             }
         }
         ExprKind::Member(object, _) => adjust_expr(object, offset),
+        ExprKind::ArrayLit(elems) => {
+            for elem in elems {
+                adjust_expr(elem, offset);
+            }
+        }
+        ExprKind::StructLit(_, fields) => {
+            for (_, value) in fields {
+                adjust_expr(value, offset);
+            }
+        }
+        ExprKind::Index(object, index) => {
+            adjust_expr(object, offset);
+            adjust_expr(index, offset);
+        }
         _ => {}
     }
 }
@@ -748,6 +814,15 @@ fn adjust_stmts(stmts: &mut [Stmt], offset: usize) {
             }
             Stmt::Assign(_, _, expr, span) => {
                 adjust_span(span, offset);
+                adjust_expr(expr, offset);
+            }
+            Stmt::AssignPath(_, path, _, expr, span) => {
+                adjust_span(span, offset);
+                for seg in path {
+                    if let crate::script::PathSeg::Index(index) = seg {
+                        adjust_expr(index, offset);
+                    }
+                }
                 adjust_expr(expr, offset);
             }
             Stmt::AssignColor(expr)
@@ -984,7 +1059,20 @@ fn compile_inner(
             module_id: *id,
         };
         let mut ast = (*module.ast).clone();
+        for def in &mut ast.structs {
+            for (_, ty) in &mut def.fields {
+                *ty = rewriter.type_name(def.span, ty)?;
+            }
+            if *id != 0 {
+                def.name = mangle(*id, &def.name);
+            }
+        }
+        merged.structs.extend(ast.structs);
         for function in &mut ast.functions {
+            for (_, ty) in &mut function.params {
+                *ty = rewriter.type_name(Span::default(), ty)?;
+            }
+            function.return_type = rewriter.type_name(Span::default(), &function.return_type)?;
             let bound: HashSet<String> = function
                 .params
                 .iter()
@@ -996,7 +1084,10 @@ fn compile_inner(
                 function.name = mangle(*id, &function.name);
             }
         }
-        for (name, expr, _, _) in &mut ast.consts {
+        for (name, expr, _, annotation) in &mut ast.consts {
+            if let Some(annotation) = annotation {
+                *annotation = rewriter.type_name(Span::default(), annotation)?;
+            }
             rewriter.expr(expr, &HashSet::new())?;
             adjust_expr(expr, offset);
             if *id != 0 {
@@ -1445,5 +1536,42 @@ scene "M" {
         assert!(compile_file(&entry, &overrides, None).is_ok());
         let bad = HashMap::from([("gain".to_string(), "2.0".to_string())]);
         assert!(compile_file(&entry, &bad, None).is_err());
+    }
+
+    #[test]
+    fn structs_cross_module_boundaries() {
+        let dir = project(&[
+            (
+                "geom.pf",
+                "pub struct Transform2D { position: vec2, rotation: float }\n\
+                 pub fn identity() -> Transform2D { \
+                   return Transform2D { position: vec2(0.0, 0.0), rotation: 0.0 }; }\n",
+            ),
+            (
+                "main.pf",
+                "import \"geom.pf\" as geom;\n\
+                 scene \"t\" { resolution 8 x 8; layer m { \
+                   var t: geom.Transform2D = geom.identity(); \
+                   t.rotation = 0.5; \
+                   let pts: [vec2; 2] = [t.position, vec2(1.0, 1.0)]; \
+                   color = rgb(t.rotation, pts[1].x, pts.len * 0.25); } }\n",
+            ),
+        ]);
+        assert!(compile(dir.path(), "main.pf").is_ok());
+        // Private struct access is an error.
+        let dir = project(&[
+            (
+                "geom.pf",
+                "pub fn one() -> float { return 1.0; }\n\
+                 struct Hidden { x: float }\n",
+            ),
+            (
+                "main.pf",
+                "import \"geom.pf\" as geom;\n\
+                 scene \"t\" { layer m { let t = geom.Hidden { x: 1.0 }; color = #FF0000; } }\n",
+            ),
+        ]);
+        let error = compile(dir.path(), "main.pf").unwrap_err().to_string();
+        assert!(error.contains("private"), "{error}");
     }
 }

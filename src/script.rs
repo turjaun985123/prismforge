@@ -470,6 +470,19 @@ pub(crate) enum ExprKind {
     Binary(Box<Expr>, &'static str, Box<Expr>),
     Call(String, Vec<(Option<String>, Expr)>),
     Member(Box<Expr>, String),
+    /// Fixed array literal `[a, b, c]` (V3 P2).
+    ArrayLit(Vec<Expr>),
+    /// Struct literal `Transform2D { position: p, rotation: r }`.
+    StructLit(String, Vec<(String, Expr)>),
+    /// Indexing `colors[i]`, `points[0]`, `v[1]`.
+    Index(Box<Expr>, Box<Expr>),
+}
+
+/// One segment of an assignment path `t.position.x`, `colors[i]`.
+#[derive(Clone, Debug)]
+pub(crate) enum PathSeg {
+    Field(String),
+    Index(Expr),
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +496,8 @@ pub(crate) enum Stmt {
     /// name, mutable, optional type annotation, init
     Let(String, bool, Option<String>, Expr, Span),
     Assign(String, &'static str, Expr, Span),
+    /// Path assignment: root variable, segments, operator, value.
+    AssignPath(String, Vec<PathSeg>, &'static str, Expr, Span),
     AssignColor(Expr),
     AssignAlpha(Expr),
     /// Material texture output: "albedo" | "height" | "roughness" |
@@ -625,8 +640,19 @@ pub(crate) struct SceneAst {
     pub(crate) scene3d: Option<Scene3d>,
 }
 
+/// `struct Name { field: type, ... }` declaration (V3 P2).
+/// Values flatten to consecutive registers at compile time.
+#[derive(Clone, Debug)]
+pub(crate) struct StructDef {
+    pub(crate) name: String,
+    pub(crate) public: bool,
+    pub(crate) fields: Vec<(String, String)>,
+    pub(crate) span: Span,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ProgramAst {
+    pub(crate) structs: Vec<StructDef>,
     pub(crate) functions: Vec<Function>,
     pub(crate) params: Vec<(ParamInfo, Expr)>,
     /// (name, initializer, is `pub`, optional type annotation)
@@ -751,6 +777,10 @@ impl<'a> Parser<'a> {
             _ => Err(self.error(token.span, "expected identifier")),
         }
     }
+    fn peek_symbol(&self, symbol: char) -> bool {
+        self.peek().kind == TokenKind::Symbol(symbol)
+    }
+
     fn peek_ident(&self) -> Option<&str> {
         match &self.peek().kind {
             TokenKind::Ident(name) => Some(name),
@@ -840,6 +870,11 @@ impl<'a> Parser<'a> {
                     function.public = public;
                     ast.functions.push(function);
                 }
+                Some("struct") => {
+                    let mut def = self.parse_struct()?;
+                    def.public = public;
+                    ast.structs.push(def);
+                }
                 Some("param") => {
                     self.next();
                     let (name, _) = self.expect_ident()?;
@@ -911,7 +946,7 @@ impl<'a> Parser<'a> {
                     let token = self.peek().clone();
                     return Err(self.error(
                         token.span,
-                        "expected [pub] import, fn, param, const, material or scene",
+                        "expected [pub] import, struct, fn, param, const, material or scene",
                     ));
                 }
             }
@@ -932,7 +967,37 @@ impl<'a> Parser<'a> {
             self.expect_symbol(']')?;
             return Ok(format!("[{inner}; {count}]"));
         }
-        Ok(self.expect_ident()?.0)
+        let (mut name, _) = self.expect_ident()?;
+        // Qualified struct type `alias.Transform2D` (modules).
+        if self.peek_symbol('.') {
+            self.next();
+            let (member, _) = self.expect_ident()?;
+            name = format!("{name}.{member}");
+        }
+        Ok(name)
+    }
+
+    fn parse_struct(&mut self) -> Result<StructDef> {
+        let span = self.expect_keyword("struct")?;
+        let (name, _) = self.expect_ident()?;
+        self.expect_symbol('{')?;
+        let mut fields = Vec::new();
+        while !self.accept_symbol('}') {
+            let (field, _) = self.expect_ident()?;
+            self.expect_symbol(':')?;
+            let ty = self.parse_type_name()?;
+            fields.push((field, ty));
+            if !self.accept_symbol(',') {
+                self.expect_symbol('}')?;
+                break;
+            }
+        }
+        Ok(StructDef {
+            name,
+            public: false,
+            fields,
+            span,
+        })
     }
 
     fn parse_number(&mut self) -> Result<f32> {
@@ -1601,7 +1666,24 @@ impl<'a> Parser<'a> {
                 Ok(Stmt::For(name, start, end, body, span))
             }
             name => {
-                // Assignment to an existing variable.
+                // Assignment to a variable or a path into an
+                // aggregate: `t.position = p;`, `colors[i] += c;`
+                let mut path = Vec::new();
+                loop {
+                    if self.peek_symbol('.')
+                        && self.peek2().kind != TokenKind::Symbol('.')
+                    {
+                        self.next();
+                        let (field, _) = self.expect_ident()?;
+                        path.push(PathSeg::Field(field));
+                    } else if self.accept_symbol('[') {
+                        let index = self.parse_expr(0)?;
+                        self.expect_symbol(']')?;
+                        path.push(PathSeg::Index(index));
+                    } else {
+                        break;
+                    }
+                }
                 let op: &'static str = if self.accept_symbol('=') {
                     "="
                 } else if self.accept_op("+=") {
@@ -1620,7 +1702,11 @@ impl<'a> Parser<'a> {
                 };
                 let expr = self.parse_expr(0)?;
                 self.expect_symbol(';')?;
-                Ok(Stmt::Assign(name.to_string(), op, expr, span))
+                if path.is_empty() {
+                    Ok(Stmt::Assign(name.to_string(), op, expr, span))
+                } else {
+                    Ok(Stmt::AssignPath(name.to_string(), path, op, expr, span))
+                }
             }
         }
     }
@@ -1714,11 +1800,33 @@ impl<'a> Parser<'a> {
                     },
                     kind: ExprKind::Member(Box::new(expr), member),
                 };
+            } else if self.accept_symbol('[') {
+                let index = self.parse_expr(0)?;
+                let end = index.span.end;
+                self.expect_symbol(']')?;
+                expr = Expr {
+                    span: Span {
+                        start: expr.span.start,
+                        end,
+                    },
+                    kind: ExprKind::Index(Box::new(expr), Box::new(index)),
+                };
             } else {
                 break;
             }
         }
         Ok(expr)
+    }
+
+    /// True when tokens at `pos` start a struct literal body:
+    /// `{ field: ... }` or `{ }`. Guards `if x { ... }` from
+    /// being misread as a struct literal.
+    fn struct_lit_ahead(&self, pos: usize, allow_empty: bool) -> bool {
+        let kind = |offset: usize| self.tokens.get(pos + offset).map(|token| &token.kind);
+        kind(0) == Some(&TokenKind::Symbol('{'))
+            && ((allow_empty && kind(1) == Some(&TokenKind::Symbol('}')))
+                || (matches!(kind(1), Some(TokenKind::Ident(_)))
+                    && kind(2) == Some(&TokenKind::Symbol(':'))))
     }
 
     fn parse_primary(&mut self) -> Result<Expr> {
@@ -1741,6 +1849,25 @@ impl<'a> Parser<'a> {
                 self.expect_symbol(')')?;
                 Ok(expr)
             }
+            TokenKind::Symbol('[') => {
+                let mut elems = Vec::new();
+                if !self.accept_symbol(']') {
+                    loop {
+                        elems.push(self.parse_expr(0)?);
+                        if self.accept_symbol(']') {
+                            break;
+                        }
+                        self.expect_symbol(',')?;
+                        if self.accept_symbol(']') {
+                            break;
+                        }
+                    }
+                }
+                Ok(Expr {
+                    kind: ExprKind::ArrayLit(elems),
+                    span: token.span,
+                })
+            }
             TokenKind::Ident(name) => {
                 if name == "true" || name == "false" {
                     return Ok(Expr {
@@ -1757,7 +1884,9 @@ impl<'a> Parser<'a> {
                 {
                     // Look ahead for '(' after the member name.
                     let after_member = self.tokens.get(self.pos + 2).map(|token| &token.kind);
-                    if after_member == Some(&TokenKind::Symbol('(')) {
+                    if after_member == Some(&TokenKind::Symbol('('))
+                        || self.struct_lit_ahead(self.pos + 2, true)
+                    {
                         self.next(); // '.'
                         let (member, _) = self.expect_ident()?;
                         name = format!("{name}.{member}");
@@ -1781,7 +1910,28 @@ impl<'a> Parser<'a> {
                     }
                     break;
                 }
-                if self.accept_symbol('(') {
+                if self.struct_lit_ahead(
+                    self.pos,
+                    name.rsplit('.')
+                        .next()
+                        .is_some_and(|last| last.starts_with(char::is_uppercase)),
+                ) {
+                    self.expect_symbol('{')?;
+                    let mut fields = Vec::new();
+                    while !self.accept_symbol('}') {
+                        let (field, _) = self.expect_ident()?;
+                        self.expect_symbol(':')?;
+                        fields.push((field, self.parse_expr(0)?));
+                        if !self.accept_symbol(',') {
+                            self.expect_symbol('}')?;
+                            break;
+                        }
+                    }
+                    Ok(Expr {
+                        kind: ExprKind::StructLit(name, fields),
+                        span: token.span,
+                    })
+                } else if self.accept_symbol('(') {
                     let mut args = Vec::new();
                     if !self.accept_symbol(')') {
                         loop {
@@ -1872,6 +2022,11 @@ enum Type {
     Bool,
     Mat3,
     Mat4,
+    /// User struct by index into the program's struct table.
+    Struct(u16),
+    /// Fixed array: element type code (see `Type::code`) and
+    /// compile-time length. Element is never itself an array.
+    Array(u16, u16),
 }
 
 impl Type {
@@ -1886,6 +2041,8 @@ impl Type {
             Type::Bool => "bool",
             Type::Mat3 => "mat3",
             Type::Mat4 => "mat4",
+            Type::Struct(_) => "struct",
+            Type::Array(_, _) => "array",
         }
     }
     fn from_name(name: &str) -> Option<Type> {
@@ -1902,13 +2059,75 @@ impl Type {
             _ => return None,
         })
     }
-    /// Consecutive registers this value occupies.
-    fn width(self) -> u16 {
+    /// Consecutive registers this value occupies: matrices are
+    /// one register per column, structs/arrays flatten to the
+    /// sum/product of their parts (V3 P2). Recursive structs are
+    /// rejected by validation before this is trusted; the depth
+    /// cap keeps a bad table from recursing forever.
+    fn width(self, structs: &[StructDef]) -> u16 {
+        self.width_depth(structs, 0)
+    }
+
+    fn width_depth(self, structs: &[StructDef], depth: u32) -> u16 {
+        if depth > 32 {
+            return 1024;
+        }
         match self {
             Type::Mat3 => 3,
             Type::Mat4 => 4,
+            Type::Struct(index) => structs
+                .get(index as usize)
+                .map(|def| {
+                    def.fields
+                        .iter()
+                        .filter_map(|(_, ty)| resolve_type_name(structs, ty).ok())
+                        .map(|ty| ty.width_depth(structs, depth + 1))
+                        .sum()
+                })
+                .unwrap_or(1),
+            Type::Array(code, len) => Type::from_code(code)
+                .map(|elem| elem.width_depth(structs, depth + 1) * len)
+                .unwrap_or(1),
             _ => 1,
         }
+    }
+
+    /// Small code for array element types; `None` for arrays
+    /// themselves (no nested arrays).
+    fn code(self) -> Option<u16> {
+        Some(match self {
+            Type::Float => 0,
+            Type::Int => 1,
+            Type::Bool => 2,
+            Type::Vec2 => 3,
+            Type::Vec3 => 4,
+            Type::Vec4 => 5,
+            Type::Color => 6,
+            Type::Mat3 => 7,
+            Type::Mat4 => 8,
+            Type::Struct(index) => 16 + index,
+            Type::Array(_, _) => return None,
+        })
+    }
+
+    fn from_code(code: u16) -> Option<Type> {
+        Some(match code {
+            0 => Type::Float,
+            1 => Type::Int,
+            2 => Type::Bool,
+            3 => Type::Vec2,
+            4 => Type::Vec3,
+            5 => Type::Vec4,
+            6 => Type::Color,
+            7 => Type::Mat3,
+            8 => Type::Mat4,
+            16..=1023 => Type::Struct(code - 16),
+            _ => return None,
+        })
+    }
+
+    fn is_aggregate(self) -> bool {
+        matches!(self, Type::Struct(_) | Type::Array(_, _))
     }
     fn is_scalar(self) -> bool {
         matches!(self, Type::Float | Type::Int | Type::Bool)
@@ -2585,6 +2804,47 @@ pub struct Program {
     pub scene3d: Option<Scene3d>,
 }
 
+/// Assignment path segment with dynamic indices precompiled.
+enum CompiledSeg {
+    Field(String),
+    Index(u16, Option<i64>),
+}
+
+/// Constant index value of an index expression, if literal.
+fn const_index(expr: &Expr) -> Option<i64> {
+    match &expr.kind {
+        ExprKind::Int(value) => Some(*value),
+        ExprKind::Unary("-", inner) => match &inner.kind {
+            ExprKind::Int(value) => Some(-*value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Swizzle lanes for `xyzw`/`rgba` (no mixing), 1-4 components.
+fn parse_swizzle(member: &str) -> Option<Vec<u8>> {
+    if member.is_empty() || member.len() > 4 {
+        return None;
+    }
+    let xyzw = member.chars().all(|c| "xyzw".contains(c));
+    let rgba = member.chars().all(|c| "rgba".contains(c));
+    if !(xyzw || rgba) {
+        return None;
+    }
+    Some(
+        member
+            .chars()
+            .map(|c| match c {
+                'x' | 'r' => 0,
+                'y' | 'g' => 1,
+                'z' | 'b' => 2,
+                _ => 3,
+            })
+            .collect(),
+    )
+}
+
 struct Compiler<'a> {
     source: &'a str,
     map: SourceMap,
@@ -2595,6 +2855,7 @@ struct Compiler<'a> {
     scopes: Vec<HashMap<String, (u16, Type, bool)>>,
     next_reg: u16,
     functions: &'a [Function],
+    structs: &'a [StructDef],
     /// Name -> index into `functions` (no linear scan per call).
     function_index: &'a HashMap<String, usize>,
     palettes: &'a [(String, Vec<[f32; 3]>)],
@@ -2678,15 +2939,25 @@ impl<'a> Compiler<'a> {
         out
     }
     fn resolve_type(&self, span: Span, name: &str) -> Result<Type> {
-        Type::from_name(name).ok_or_else(|| {
-            self.error(
-                span,
-                "E0402",
-                &format!(
-                    "unknown type '{name}' (float, int, bool, vec2, vec3, vec4, color, mat3, mat4)"
-                ),
-            )
-        })
+        resolve_type_name(self.structs, name)
+            .map_err(|message| self.error(span, "E0402", &message))
+    }
+
+    fn type_name(&self, ty: Type) -> String {
+        match ty {
+            Type::Struct(index) => self
+                .structs
+                .get(index as usize)
+                .map(|def| def.name.clone())
+                .unwrap_or_else(|| "struct".to_string()),
+            Type::Array(code, len) => {
+                let elem = Type::from_code(code)
+                    .map(|elem| self.type_name(elem))
+                    .unwrap_or_else(|| "?".to_string());
+                format!("[{elem}; {len}]")
+            }
+            other => other.name().to_string(),
+        }
     }
     fn check_assignable(&self, span: Span, dst: Type, src: Type, what: &str) -> Result<()> {
         if dst.accepts(src) {
@@ -2695,7 +2966,11 @@ impl<'a> Compiler<'a> {
             Err(self.error(
                 span,
                 "E0402",
-                &format!("{what}: cannot use {} as {}", src.name(), dst.name()),
+                &format!(
+                    "{what}: cannot use {} as {}",
+                    self.type_name(src),
+                    self.type_name(dst)
+                ),
             ))
         }
     }
@@ -2748,10 +3023,11 @@ impl<'a> Compiler<'a> {
                     None => ty,
                 };
                 // Mutable vars get their own registers so += does
-                // not clobber the initializer's registers.
-                let reg = if *mutable {
-                    let own = self.alloc_n(ty.width());
-                    self.copy_regs(own, reg, ty.width());
+                // not clobber the initializer's registers;
+                // aggregates always copy (value semantics).
+                let reg = if *mutable || ty.width(self.structs) > 1 {
+                    let own = self.alloc_n(ty.width(self.structs));
+                    self.copy_regs(own, reg, ty.width(self.structs));
                     own
                 } else {
                     reg
@@ -2775,7 +3051,7 @@ impl<'a> Compiler<'a> {
                 match *op {
                     "=" => {
                         self.check_assignable(*span, ty, value_ty, &format!("variable '{name}'"))?;
-                        self.copy_regs(reg, value_reg, ty.width());
+                        self.copy_regs(reg, value_reg, ty.width(self.structs));
                     }
                     compound => {
                         // Compound assignment uses binary-operator
@@ -2790,9 +3066,43 @@ impl<'a> Compiler<'a> {
                         let (result_reg, result_ty) = self
                             .compile_binary_regs(*span, binary_op, reg, ty, value_reg, value_ty)?;
                         self.check_assignable(*span, ty, result_ty, &format!("variable '{name}'"))?;
-                        self.copy_regs(reg, result_reg, ty.width());
+                        self.copy_regs(reg, result_reg, ty.width(self.structs));
                     }
                 }
+                Ok(None)
+            }
+            Stmt::AssignPath(name, path, op, expr, span) => {
+                let Some((reg, ty, mutable)) = self.lookup_var(name) else {
+                    return Err(self.error(*span, "E0301", &format!("unknown variable '{name}'")));
+                };
+                if !mutable {
+                    return Err(self.error(
+                        *span,
+                        "E0504",
+                        &format!("variable '{name}' is immutable; declare it with `var`"),
+                    ));
+                }
+                self.used_vars.insert(name.clone());
+                // Compile dynamic indices once, before the value.
+                let mut segments = Vec::new();
+                for seg in path {
+                    segments.push(match seg {
+                        PathSeg::Field(field) => CompiledSeg::Field(field.clone()),
+                        PathSeg::Index(index) => {
+                            let (index_reg, index_ty) = self.compile_expr(index)?;
+                            if !index_ty.is_scalar() {
+                                return Err(self.error(
+                                    index.span,
+                                    "E0402",
+                                    "array index must be an int",
+                                ));
+                            }
+                            CompiledSeg::Index(index_reg, const_index(index))
+                        }
+                    });
+                }
+                let (value_reg, value_ty) = self.compile_expr(expr)?;
+                self.assign_path(*span, reg, ty, &segments, op, value_reg, value_ty)?;
                 Ok(None)
             }
             Stmt::AssignColor(expr) => {
@@ -2859,12 +3169,12 @@ impl<'a> Compiler<'a> {
                     // The slot owns its registers: a later return
                     // (or the caller) must not alias a branch-local
                     // temporary that another path overwrites.
-                    let slot = self.alloc_n(result.1.width());
-                    self.copy_regs(slot, result.0, result.1.width());
+                    let slot = self.alloc_n(result.1.width(self.structs));
+                    self.copy_regs(slot, result.0, result.1.width(self.structs));
                     self.return_slot = Some((slot, result.1));
                 } else if let Some((slot_reg, slot_ty)) = self.return_slot {
                     self.check_assignable(expr.span, slot_ty, result.1, "return value")?;
-                    self.copy_regs(slot_reg, result.0, slot_ty.width());
+                    self.copy_regs(slot_reg, result.0, slot_ty.width(self.structs));
                 }
                 self.return_jumps.push(self.instrs.len());
                 self.instrs.push(Instr::Jump(0));
@@ -3028,8 +3338,15 @@ impl<'a> Compiler<'a> {
                     self.instrs.push(Instr::Not(out, reg));
                     Ok((out, Type::Bool))
                 } else {
-                    let out = self.alloc_n(ty.width());
-                    for offset in 0..ty.width() {
+                    if ty.is_aggregate() {
+                        return Err(self.error(
+                            expr.span,
+                            "E0402",
+                            &format!("cannot negate {}", self.type_name(ty)),
+                        ));
+                    }
+                    let out = self.alloc_n(ty.width(self.structs));
+                    for offset in 0..ty.width(self.structs) {
                         self.instrs.push(Instr::Neg(out + offset, reg + offset));
                     }
                     Ok((out, ty))
@@ -3042,7 +3359,587 @@ impl<'a> Compiler<'a> {
                 self.compile_binary_regs(expr.span, op, lreg, lty, rreg, rty)
             }
             ExprKind::Call(name, args) => self.compile_call(expr.span, name, args),
+            ExprKind::ArrayLit(elems) => {
+                if elems.is_empty() {
+                    return Err(self.error(
+                        expr.span,
+                        "E0402",
+                        "empty array literal has no element type (write [a, b, ...])",
+                    ));
+                }
+                if elems.len() > 64 {
+                    return Err(self.error(
+                        expr.span,
+                        "E0801",
+                        &format!("array literal has {} elements (max 64)", elems.len()),
+                    ));
+                }
+                let mut values = Vec::new();
+                let mut elem_ty: Option<Type> = None;
+                for elem in elems {
+                    let value = self.compile_expr(elem)?;
+                    match elem_ty {
+                        None => elem_ty = Some(value.1),
+                        Some(current) => {
+                            if current == Type::Int && value.1 == Type::Float {
+                                elem_ty = Some(Type::Float);
+                            } else if !current.accepts(value.1) {
+                                return Err(self.error(
+                                    elem.span,
+                                    "E0402",
+                                    &format!(
+                                        "array elements must share a type: {} vs {}",
+                                        self.type_name(current),
+                                        self.type_name(value.1)
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    values.push(value);
+                }
+                let elem_ty = elem_ty.expect("non-empty literal");
+                let Some(code) = elem_ty.code() else {
+                    return Err(self.error(
+                        expr.span,
+                        "E0402",
+                        "nested arrays are not supported (array of structs is)",
+                    ));
+                };
+                let width = elem_ty.width(self.structs);
+                if width * elems.len() as u16 > 64 {
+                    return Err(self.error(
+                        expr.span,
+                        "E0801",
+                        "array flattens to more than 64 registers (max 64)",
+                    ));
+                }
+                let out = self.alloc_n(width * elems.len() as u16);
+                for (index, value) in values.iter().enumerate() {
+                    self.copy_regs(out + index as u16 * width, value.0, width);
+                }
+                Ok((out, Type::Array(code, elems.len() as u16)))
+            }
+            ExprKind::StructLit(name, fields) => {
+                let Some(index) = self.structs.iter().position(|def| &def.name == name) else {
+                    return Err(self.error(
+                        expr.span,
+                        "E0301",
+                        &format!("unknown struct '{name}'"),
+                    ));
+                };
+                let def = self.structs[index].clone();
+                let mut provided: HashMap<&str, &Expr> = HashMap::new();
+                for (field, value) in fields {
+                    if provided.insert(field.as_str(), value).is_some() {
+                        return Err(self.error(
+                            expr.span,
+                            "E0901",
+                            &format!("duplicate field '{field}' in {name} literal"),
+                        ));
+                    }
+                    if !def.fields.iter().any(|(known, _)| known == field) {
+                        return Err(self.error(
+                            expr.span,
+                            "E0402",
+                            &format!("struct {name} has no field '{field}'"),
+                        ));
+                    }
+                }
+                let ty = Type::Struct(index as u16);
+                let out = self.alloc_n(ty.width(self.structs));
+                let mut offset = 0;
+                for (field, field_ty_name) in &def.fields {
+                    let Some(value_expr) = provided.get(field.as_str()) else {
+                        return Err(self.error(
+                            expr.span,
+                            "E0402",
+                            &format!("{name} literal is missing field '{field}'"),
+                        ));
+                    };
+                    let field_ty = self.resolve_type(expr.span, field_ty_name)?;
+                    let (value_reg, value_ty) = self.compile_expr(value_expr)?;
+                    self.check_assignable(
+                        value_expr.span,
+                        field_ty,
+                        value_ty,
+                        &format!("field '{field}'"),
+                    )?;
+                    self.copy_regs(out + offset, value_reg, field_ty.width(self.structs));
+                    offset += field_ty.width(self.structs);
+                }
+                Ok((out, ty))
+            }
+            ExprKind::Index(object, index) => {
+                let (reg, ty) = self.compile_expr(object)?;
+                self.compile_index(expr.span, reg, ty, index)
+            }
         }
+    }
+
+    /// Indexing (V3 P2): arrays (constant index bounds-checked
+    /// at compile time; dynamic index clamped to range and
+    /// lowered to a compare/select chain — no dynamic
+    /// allocation), vector/color lanes, matrix columns.
+    fn compile_index(
+        &mut self,
+        span: Span,
+        reg: u16,
+        ty: Type,
+        index: &Expr,
+    ) -> Result<(u16, Type)> {
+        match ty {
+            Type::Array(code, len) => {
+                let elem_ty = Type::from_code(code).expect("array elem code");
+                let width = elem_ty.width(self.structs);
+                if let Some(constant) = const_index(index) {
+                    if constant < 0 || constant >= i64::from(len) {
+                        return Err(self.error(
+                            span,
+                            "E0801",
+                            &format!(
+                                "index {constant} out of bounds for {} (length {len})",
+                                self.type_name(ty)
+                            ),
+                        ));
+                    }
+                    return Ok((reg + constant as u16 * width, elem_ty));
+                }
+                let (index_reg, index_ty) = self.compile_expr(index)?;
+                if !index_ty.is_scalar() {
+                    return Err(self.error(index.span, "E0402", "array index must be an int"));
+                }
+                let clamped = self.clamp_index(index_reg, len);
+                let out = self.alloc_n(width);
+                for element in 0..len {
+                    let is_element = self.compare_const(clamped, f32::from(element));
+                    let next = self.instrs.len();
+                    self.instrs.push(Instr::JumpIfFalse(is_element, 0));
+                    self.copy_regs(out, reg + element * width, width);
+                    let after = self.instrs.len();
+                    self.instrs[next] = Instr::JumpIfFalse(is_element, after as u32);
+                }
+                Ok((out, elem_ty))
+            }
+            Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color => {
+                let lanes = ty.lanes();
+                if let Some(constant) = const_index(index) {
+                    if constant < 0 || constant >= i64::from(lanes) {
+                        return Err(self.error(
+                            span,
+                            "E0801",
+                            &format!("lane index {constant} out of bounds for {}", ty.name()),
+                        ));
+                    }
+                    let out = self.member_reg(reg, constant as u8);
+                    return Ok((out, Type::Float));
+                }
+                let (index_reg, index_ty) = self.compile_expr(index)?;
+                if !index_ty.is_scalar() {
+                    return Err(self.error(index.span, "E0402", "index must be an int"));
+                }
+                let clamped = self.clamp_index(index_reg, lanes);
+                let out = self.alloc();
+                for lane in 0..lanes {
+                    let is_lane = self.compare_const(clamped, f32::from(lane));
+                    let next = self.instrs.len();
+                    self.instrs.push(Instr::JumpIfFalse(is_lane, 0));
+                    let lane_reg = self.member_reg(reg, lane as u8);
+                    self.instrs.push(Instr::Move(out, lane_reg));
+                    let after = self.instrs.len();
+                    self.instrs[next] = Instr::JumpIfFalse(is_lane, after as u32);
+                }
+                Ok((out, Type::Float))
+            }
+            Type::Mat3 | Type::Mat4 => {
+                let dim = ty.mat_dim().expect("matrix");
+                let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
+                if let Some(constant) = const_index(index) {
+                    if constant < 0 || constant >= i64::from(dim) {
+                        return Err(self.error(
+                            span,
+                            "E0801",
+                            &format!("column index {constant} out of bounds for {}", ty.name()),
+                        ));
+                    }
+                    return Ok((reg + constant as u16, column_ty));
+                }
+                let (index_reg, index_ty) = self.compile_expr(index)?;
+                if !index_ty.is_scalar() {
+                    return Err(self.error(index.span, "E0402", "index must be an int"));
+                }
+                let clamped = self.clamp_index(index_reg, dim);
+                let out = self.alloc();
+                for column in 0..dim {
+                    let is_column = self.compare_const(clamped, f32::from(column));
+                    let next = self.instrs.len();
+                    self.instrs.push(Instr::JumpIfFalse(is_column, 0));
+                    self.instrs.push(Instr::Move(out, reg + column));
+                    let after = self.instrs.len();
+                    self.instrs[next] = Instr::JumpIfFalse(is_column, after as u32);
+                }
+                Ok((out, column_ty))
+            }
+            other => Err(self.error(
+                span,
+                "E0402",
+                &format!("{} cannot be indexed", self.type_name(other)),
+            )),
+        }
+    }
+
+    /// trunc(clamp(index, 0, len-1)) as a register.
+    fn clamp_index(&mut self, index_reg: u16, len: u16) -> u16 {
+        let zero = self.const_float(0.0);
+        let max = self.const_float(f32::from(len - 1));
+        let low = self.alloc();
+        self.instrs.push(Instr::Max(low, index_reg, zero));
+        let high = self.alloc();
+        self.instrs.push(Instr::Min(high, low, max));
+        self.trunc_reg(high)
+    }
+
+    fn compare_const(&mut self, reg: u16, value: f32) -> u16 {
+        let constant = self.const_float(value);
+        let out = self.alloc();
+        self.instrs.push(Instr::CmpEq(out, reg, constant));
+        out
+    }
+
+    /// Field offset/type inside a struct value.
+    fn struct_field(&self, span: Span, index: u16, field: &str) -> Result<(u16, Type)> {
+        let def = &self.structs[index as usize];
+        let mut offset = 0;
+        for (name, ty_name) in &def.fields {
+            let ty = resolve_type_name(self.structs, ty_name)
+                .map_err(|message| self.error(span, "E0402", &message))?;
+            if name == field {
+                return Ok((offset, ty));
+            }
+            offset += ty.width(self.structs);
+        }
+        Err(self.error(
+            span,
+            "E0402",
+            &format!("struct {} has no field '{field}'", def.name),
+        ))
+    }
+
+    /// Write `value` into `dst` (plain or compound operator).
+    fn assign_value(
+        &mut self,
+        span: Span,
+        dst_reg: u16,
+        dst_ty: Type,
+        op: &str,
+        value_reg: u16,
+        value_ty: Type,
+    ) -> Result<()> {
+        match op {
+            "=" => {
+                self.check_assignable(span, dst_ty, value_ty, "assignment")?;
+                self.copy_regs(dst_reg, value_reg, dst_ty.width(self.structs));
+            }
+            compound => {
+                let binary_op = match compound {
+                    "+=" => "+",
+                    "-=" => "-",
+                    "*=" => "*",
+                    "/=" => "/",
+                    _ => unreachable!(),
+                };
+                let (result_reg, result_ty) =
+                    self.compile_binary_regs(span, binary_op, dst_reg, dst_ty, value_reg, value_ty)?;
+                self.check_assignable(span, dst_ty, result_ty, "assignment")?;
+                self.copy_regs(dst_reg, result_reg, dst_ty.width(self.structs));
+            }
+        }
+        Ok(())
+    }
+
+    /// Recursive path assignment: struct fields and constant
+    /// indices are offsets; a dynamic index branches per element
+    /// (clamped), so nested paths work without allocation.
+    /// Vector lane paths rebuild the vector with replaced lanes.
+    fn assign_path(
+        &mut self,
+        span: Span,
+        reg: u16,
+        ty: Type,
+        path: &[CompiledSeg],
+        op: &str,
+        value_reg: u16,
+        value_ty: Type,
+    ) -> Result<()> {
+        let Some((first, rest)) = path.split_first() else {
+            return self.assign_value(span, reg, ty, op, value_reg, value_ty);
+        };
+        match (ty, first) {
+            (Type::Struct(index), CompiledSeg::Field(field)) => {
+                let (offset, field_ty) = self.struct_field(span, index, field)?;
+                self.assign_path(span, reg + offset, field_ty, rest, op, value_reg, value_ty)
+            }
+            (Type::Array(_, _), CompiledSeg::Field(field)) if field == "len" => {
+                Err(self.error(span, "E0504", "array length is read-only"))
+            }
+            (Type::Array(code, len), CompiledSeg::Index(index_reg, constant)) => {
+                let elem_ty = Type::from_code(code).expect("array elem code");
+                let width = elem_ty.width(self.structs);
+                if let Some(constant) = constant {
+                    if *constant < 0 || *constant >= i64::from(len) {
+                        return Err(self.error(
+                            span,
+                            "E0801",
+                            &format!("index {constant} out of bounds (length {len})"),
+                        ));
+                    }
+                    return self.assign_path(
+                        span,
+                        reg + *constant as u16 * width,
+                        elem_ty,
+                        rest,
+                        op,
+                        value_reg,
+                        value_ty,
+                    );
+                }
+                let clamped = self.clamp_index(*index_reg, len);
+                let mut end_jumps = Vec::new();
+                for element in 0..len {
+                    let is_element = self.compare_const(clamped, f32::from(element));
+                    let next = self.instrs.len();
+                    self.instrs.push(Instr::JumpIfFalse(is_element, 0));
+                    self.assign_path(
+                        span,
+                        reg + element * width,
+                        elem_ty,
+                        rest,
+                        op,
+                        value_reg,
+                        value_ty,
+                    )?;
+                    end_jumps.push(self.instrs.len());
+                    self.instrs.push(Instr::Jump(0));
+                    let after = self.instrs.len();
+                    self.instrs[next] = Instr::JumpIfFalse(is_element, after as u32);
+                }
+                let end = self.instrs.len() as u32;
+                for jump in end_jumps {
+                    self.instrs[jump] = Instr::Jump(end);
+                }
+                Ok(())
+            }
+            (Type::Mat3 | Type::Mat4, CompiledSeg::Field(field)) => {
+                let dim = ty.mat_dim().expect("matrix");
+                let column = match field.as_str() {
+                    "x" => 0,
+                    "y" => 1,
+                    "z" => 2,
+                    "w" if dim == 4 => 3,
+                    _ => {
+                        return Err(self.error(
+                            span,
+                            "E0402",
+                            &format!("{} has no column '{field}'", ty.name()),
+                        ));
+                    }
+                };
+                let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
+                self.assign_path(span, reg + column, column_ty, rest, op, value_reg, value_ty)
+            }
+            (Type::Mat3 | Type::Mat4, CompiledSeg::Index(index_reg, constant)) => {
+                let dim = ty.mat_dim().expect("matrix");
+                let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
+                if let Some(constant) = constant {
+                    if *constant < 0 || *constant >= i64::from(dim) {
+                        return Err(self.error(span, "E0801", "column index out of bounds"));
+                    }
+                    return self.assign_path(
+                        span,
+                        reg + *constant as u16,
+                        column_ty,
+                        rest,
+                        op,
+                        value_reg,
+                        value_ty,
+                    );
+                }
+                let clamped = self.clamp_index(*index_reg, dim);
+                let mut end_jumps = Vec::new();
+                for column in 0..dim {
+                    let is_column = self.compare_const(clamped, f32::from(column));
+                    let next = self.instrs.len();
+                    self.instrs.push(Instr::JumpIfFalse(is_column, 0));
+                    self.assign_path(
+                        span,
+                        reg + column,
+                        column_ty,
+                        rest,
+                        op,
+                        value_reg,
+                        value_ty,
+                    )?;
+                    end_jumps.push(self.instrs.len());
+                    self.instrs.push(Instr::Jump(0));
+                    let after = self.instrs.len();
+                    self.instrs[next] = Instr::JumpIfFalse(is_column, after as u32);
+                }
+                let end = self.instrs.len() as u32;
+                for jump in end_jumps {
+                    self.instrs[jump] = Instr::Jump(end);
+                }
+                Ok(())
+            }
+            (Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color, CompiledSeg::Field(field)) => {
+                if !rest.is_empty() {
+                    return Err(self.error(
+                        span,
+                        "E0402",
+                        "cannot assign through a vector lane",
+                    ));
+                }
+                self.assign_lanes(span, reg, ty, field, op, value_reg, value_ty)
+            }
+            (Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color, CompiledSeg::Index(index_reg, constant)) => {
+                if !rest.is_empty() {
+                    return Err(self.error(
+                        span,
+                        "E0402",
+                        "cannot assign through a vector lane",
+                    ));
+                }
+                let lanes = ty.lanes();
+                if let Some(constant) = constant {
+                    if *constant < 0 || *constant >= i64::from(lanes) {
+                        return Err(self.error(span, "E0801", "lane index out of bounds"));
+                    }
+                    let lane = "xyzw".chars().nth(*constant as usize).expect("lane");
+                    return self.assign_lanes(
+                        span,
+                        reg,
+                        ty,
+                        &lane.to_string(),
+                        op,
+                        value_reg,
+                        value_ty,
+                    );
+                }
+                let clamped = self.clamp_index(*index_reg, lanes);
+                let mut end_jumps = Vec::new();
+                for lane in 0..lanes {
+                    let is_lane = self.compare_const(clamped, f32::from(lane));
+                    let next = self.instrs.len();
+                    self.instrs.push(Instr::JumpIfFalse(is_lane, 0));
+                    let name = "xyzw".chars().nth(lane as usize).expect("lane");
+                    self.assign_lanes(span, reg, ty, &name.to_string(), op, value_reg, value_ty)?;
+                    end_jumps.push(self.instrs.len());
+                    self.instrs.push(Instr::Jump(0));
+                    let after = self.instrs.len();
+                    self.instrs[next] = Instr::JumpIfFalse(is_lane, after as u32);
+                }
+                let end = self.instrs.len() as u32;
+                for jump in end_jumps {
+                    self.instrs[jump] = Instr::Jump(end);
+                }
+                Ok(())
+            }
+            _ => Err(self.error(
+                span,
+                "E0402",
+                &format!("cannot assign into {} this way", self.type_name(ty)),
+            )),
+        }
+    }
+
+    /// `v.x = 1.0`, `c.rgb = rgb(...)`, `p.yx += q`: rebuild the
+    /// vector register with the named lanes replaced.
+    fn assign_lanes(
+        &mut self,
+        span: Span,
+        reg: u16,
+        ty: Type,
+        field: &str,
+        op: &str,
+        value_reg: u16,
+        value_ty: Type,
+    ) -> Result<()> {
+        let lanes = parse_swizzle(field).ok_or_else(|| {
+            self.error(span, "E0402", &format!("{} has no member '{field}'", ty.name()))
+        })?;
+        if lanes.iter().any(|lane| *lane >= ty.lanes()) {
+            return Err(self.error(
+                span,
+                "E0402",
+                &format!("swizzle '{field}' exceeds {} lanes", ty.name()),
+            ));
+        }
+        let mut seen = [false; 4];
+        for lane in &lanes {
+            if seen[*lane as usize] {
+                return Err(self.error(
+                    span,
+                    "E0402",
+                    &format!("swizzle assignment '{field}' repeats a lane"),
+                ));
+            }
+            seen[*lane as usize] = true;
+        }
+        let value_ty_expected = match lanes.len() {
+            1 => Type::Float,
+            2 => Type::Vec2,
+            3 => {
+                if ty == Type::Color {
+                    Type::Color
+                } else {
+                    Type::Vec3
+                }
+            }
+            _ => Type::Vec4,
+        };
+        // Current lane values, then apply the operator.
+        let current = if lanes.len() == 1 {
+            self.member_reg(reg, lanes[0])
+        } else {
+            let regs: Vec<u16> = lanes.iter().map(|lane| self.member_reg(reg, *lane)).collect();
+            self.make_vec(&regs)
+        };
+        let computed = match op {
+            "=" => {
+                self.check_assignable(span, value_ty_expected, value_ty, "lane assignment")?;
+                value_reg
+            }
+            compound => {
+                let binary_op = match compound {
+                    "+=" => "+",
+                    "-=" => "-",
+                    "*=" => "*",
+                    "/=" => "/",
+                    _ => unreachable!(),
+                };
+                let (result_reg, result_ty) = self.compile_binary_regs(
+                    span,
+                    binary_op,
+                    current,
+                    value_ty_expected,
+                    value_reg,
+                    value_ty,
+                )?;
+                self.check_assignable(span, value_ty_expected, result_ty, "lane assignment")?;
+                result_reg
+            }
+        };
+        let mut lane_regs: Vec<u16> = (0..ty.lanes()).map(|lane| self.member_reg(reg, lane)).collect();
+        for (position, lane) in lanes.iter().enumerate() {
+            lane_regs[*lane as usize] = if lanes.len() == 1 {
+                computed
+            } else {
+                self.member_reg(computed, position as u8)
+            };
+        }
+        // Color rebuilds all four lanes (alpha lives in w).
+        let rebuilt = self.make_vec(&lane_regs[..ty.lanes() as usize]);
+        self.instrs.push(Instr::Move(reg, rebuilt));
+        Ok(())
     }
 
     /// Member access and swizzles (V3 P2): `.x/.y/.z/.w` and
@@ -3052,6 +3949,20 @@ impl<'a> Compiler<'a> {
     /// mix xyzw with rgba. Matrix `.x/.y/.z/.w` reads a column.
     fn compile_member(&mut self, span: Span, object: &Expr, member: &str) -> Result<(u16, Type)> {
         let (reg, ty) = self.compile_expr(object)?;
+        if let Type::Struct(index) = ty {
+            let (offset, field_ty) = self.struct_field(span, index, member)?;
+            return Ok((reg + offset, field_ty));
+        }
+        if let Type::Array(_, len) = ty {
+            if member == "len" {
+                return Ok((self.const_float(f32::from(len)), Type::Int));
+            }
+            return Err(self.error(
+                span,
+                "E0402",
+                &format!("{} has no member '{member}' (only .len)", self.type_name(ty)),
+            ));
+        }
         if let Some(dim) = ty.mat_dim() {
             let lane = match member {
                 "x" => 0,
@@ -3296,7 +4207,11 @@ impl<'a> Compiler<'a> {
             compiler.error(
                 span,
                 "E0402",
-                &format!("incompatible types: {} {op} {}", lty.name(), rty.name()),
+                &format!(
+                    "incompatible types: {} {op} {}",
+                    compiler.type_name(lty),
+                    compiler.type_name(rty)
+                ),
             )
         };
         match op {
@@ -3329,6 +4244,17 @@ impl<'a> Compiler<'a> {
                 return Ok((out, Type::Bool));
             }
             _ => {}
+        }
+        if lty.is_aggregate() || rty.is_aggregate() {
+            return Err(self.error(
+                span,
+                "E0402",
+                &format!(
+                    "operator {op} does not apply to {} and {} (structs/arrays have no arithmetic)",
+                    self.type_name(lty),
+                    self.type_name(rty)
+                ),
+            ));
         }
         // int op int: true integer semantics.
         if lty == Type::Int && rty == Type::Int {
@@ -4452,6 +5378,113 @@ fn check_param_range(info: &ParamInfo, what: &str, value: f32) -> Result<()> {
 /// non-finite ranges, literal defaults outside their range, and
 /// overrides that are unknown, wrongly typed, non-finite or out
 /// of range all fail with clear errors before any layer compiles.
+/// Resolve a written type name against the struct table:
+/// builtin types, struct names, `[elem; n]` fixed arrays
+/// (length 1..=64, element never an array).
+fn resolve_type_name(structs: &[StructDef], name: &str) -> std::result::Result<Type, String> {
+    if let Some(inner) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let Some((elem_name, count)) = inner.rsplit_once(';') else {
+            return Err(format!("malformed array type '{name}' (write [color; 4])"));
+        };
+        let len: u16 = count
+            .trim()
+            .parse()
+            .map_err(|_| format!("malformed array length in '{name}'"))?;
+        if !(1..=64).contains(&len) {
+            return Err(format!(
+                "array length {len} out of range (1..=64) in '{name}'"
+            ));
+        }
+        let elem = resolve_type_name(structs, elem_name.trim())?;
+        let Some(code) = elem.code() else {
+            return Err(format!("nested arrays are not supported: '{name}'"));
+        };
+        return Ok(Type::Array(code, len));
+    }
+    if let Some(ty) = Type::from_name(name) {
+        return Ok(ty);
+    }
+    if let Some(index) = structs.iter().position(|def| def.name == name) {
+        return Ok(Type::Struct(index as u16));
+    }
+    Err(format!(
+        "unknown type '{name}' (float, int, bool, vec2, vec3, vec4, color, mat3, mat4, a struct name, or [elem; n])"
+    ))
+}
+
+/// Struct table validation (V3 P2): unique names/fields, field
+/// count cap, resolvable field types, no recursion, flattened
+/// width cap. Runs before any layer compiles.
+fn validate_structs(ast: &ProgramAst) -> Result<()> {
+    if ast.structs.len() > 256 {
+        bail!("error[E0402]: too many struct declarations (max 256)");
+    }
+    let mut names = HashSet::new();
+    for def in &ast.structs {
+        if !names.insert(def.name.clone()) {
+            bail!("error[E0901]: duplicate struct name '{}'", def.name);
+        }
+        if def.fields.is_empty() || def.fields.len() > 16 {
+            bail!(
+                "error[E0402]: struct '{}' has {} fields (1..=16)",
+                def.name,
+                def.fields.len()
+            );
+        }
+        let mut fields = HashSet::new();
+        for (field, ty) in &def.fields {
+            if !fields.insert(field.clone()) {
+                bail!(
+                    "error[E0901]: duplicate field '{field}' in struct '{}'",
+                    def.name
+                );
+            }
+            resolve_type_name(&ast.structs, ty).map_err(|message| {
+                anyhow::anyhow!("error[E0402]: struct '{}' field '{field}': {message}", def.name)
+            })?;
+        }
+    }
+    for (index, def) in ast.structs.iter().enumerate() {
+        fn visit(
+            structs: &[StructDef],
+            index: usize,
+            stack: &mut Vec<usize>,
+        ) -> std::result::Result<(), String> {
+            if stack.contains(&index) {
+                return Err(structs[index].name.clone());
+            }
+            stack.push(index);
+            for (_, ty) in &structs[index].fields {
+                match resolve_type_name(structs, ty) {
+                    Ok(Type::Struct(next)) => visit(structs, next as usize, stack)?,
+                    Ok(Type::Array(code, _)) => {
+                        if let Some(Type::Struct(next)) = Type::from_code(code) {
+                            visit(structs, next as usize, stack)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            stack.pop();
+            Ok(())
+        }
+        if let Err(cycle) = visit(&ast.structs, index, &mut Vec::new()) {
+            bail!(
+                "error[E0402]: struct '{}' is recursive (through '{cycle}'); structs must have a fixed size",
+                def.name
+            );
+        }
+        let width = Type::Struct(index as u16).width(&ast.structs);
+        if width > 64 {
+            bail!(
+                "error[E0402]: struct '{}' flattens to {width} registers (max 64)",
+                def.name
+            );
+        }
+    }
+    Ok(())
+}
+
 fn validate_params(
     ast: &ProgramAst,
     overrides: &HashMap<String, String>,
@@ -4462,6 +5495,13 @@ fn validate_params(
             bail!("error[E0901]: duplicate param name '{}'", info.name);
         }
         let Some(declared) = Type::from_name(&info.ty) else {
+            if info.ty.starts_with('[') || ast.structs.iter().any(|def| def.name == info.ty) {
+                bail!(
+                    "error[E0402]: param '{}' of aggregate type {} is not supported (params are float, int, vec2, vec3, vec4, color or bool)",
+                    info.name,
+                    info.ty
+                );
+            }
             bail!(
                 "error[E0402]: param '{}' has unknown type '{}' (expected float, int, vec2, vec3, vec4, color or bool)",
                 info.name,
@@ -4716,6 +5756,7 @@ pub(crate) fn compile_ast(
     }
     let map = SourceMap::new(source);
     let function_index = build_function_index(ast)?;
+    validate_structs(ast)?;
     let validated_overrides = validate_params(ast, overrides)?;
     let mut seen_layers = HashSet::new();
     for layer in &scene.layers {
@@ -4732,6 +5773,7 @@ pub(crate) fn compile_ast(
             scopes: vec![HashMap::new()],
             next_reg: 0,
             functions: &ast.functions,
+            structs: &ast.structs,
             function_index: &function_index,
             palettes: &scene.palettes,
             call_stack: Vec::new(),
@@ -4783,6 +5825,7 @@ pub(crate) fn compile_ast(
                 scopes: vec![HashMap::new()],
                 next_reg: 0,
                 functions: &ast.functions,
+            structs: &ast.structs,
                 function_index: &function_index,
                 palettes: &scene.palettes,
                 call_stack: Vec::new(),
@@ -4898,6 +5941,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
     let ast = parse(source)?;
     let map = SourceMap::new(source);
     let function_index = build_function_index(&ast)?;
+    validate_structs(&ast)?;
     validate_params(&ast, &HashMap::new())?;
     let mut warnings = Vec::new();
     for layer in &ast.scene.layers {
@@ -4908,6 +5952,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             scopes: vec![HashMap::new()],
             next_reg: 0,
             functions: &ast.functions,
+            structs: &ast.structs,
             function_index: &function_index,
             palettes: &ast.scene.palettes,
             call_stack: Vec::new(),
@@ -10267,5 +11312,97 @@ scene "LoopPalette" {
         let mut bad = HashMap::new();
         bad.insert("n".to_string(), "2.5".to_string());
         assert!(compile_with(source, &bad).is_err());
+    }
+
+    #[test]
+    fn structs_and_fixed_arrays() {
+        // Field access, path assignment, dynamic clamped index.
+        assert_pixel(
+            "struct T { pos: vec2, rot: float } \
+             scene \"t\" { resolution 1 x 1; layer m { \
+             var t = T { pos: vec2(0.25, 0.5), rot: 0.75 }; \
+             t.rot += 0.25; t.pos.x = 0.5; \
+             let colors = [#FF0000, #00FF00, #0000FF]; \
+             let picked = colors[9]; \
+             color = rgb(t.pos.x, t.pos.y, picked.b * t.rot); } }",
+            [0.5, 0.5, 1.0],
+        );
+        // Array of structs, struct with array field, .len, fn
+        // param/return of struct type, nested path assignment.
+        assert_pixel(
+            "struct Rig { points: [vec2; 2], gain: float } \
+             fn make(g: float) -> Rig { \
+               return Rig { points: [vec2(0.25, 0.5), vec2(0.75, 1.0)], gain: g }; } \
+             scene \"t\" { resolution 1 x 1; layer m { \
+             var rig = make(0.5); \
+             rig.points[1].y = 0.25; \
+             let n = rig.points.len; \
+             color = rgb(rig.points[0].x, rig.points[1].y, float(n) * rig.gain); } }",
+            [0.25, 0.25, 1.0],
+        );
+        // Dynamic index assignment + lane assignment.
+        assert_pixel(
+            "scene \"t\" { resolution 1 x 1; layer m { \
+             var values = [0.1, 0.2, 0.3]; \
+             let i = 1; values[i] = 0.6; values[0] += 0.4; \
+             var v = vec3(0.0, 0.5, 0.25); v.x = values[1]; v.zy = vec2(0.75, 0.5); \
+             color = rgb(v.x, v.y, v.z); } }",
+            [0.6, 0.5, 0.75],
+        );
+        // Value semantics: copying a struct does not alias.
+        assert_pixel(
+            "struct T { x: float } \
+             scene \"t\" { resolution 1 x 1; layer m { \
+             var a = T { x: 0.25 }; let b = a; a.x = 1.0; \
+             color = rgb(b.x, a.x, 0.0); } }",
+            [0.25, 1.0, 0.0],
+        );
+        // Invalid programs.
+        for source in [
+            // missing field
+            "struct T { x: float, y: float } scene \"t\" { layer m { let t = T { x: 1.0 }; color = #FF0000; } }",
+            // unknown field
+            "struct T { x: float } scene \"t\" { layer m { let t = T { z: 1.0 }; color = #FF0000; } }",
+            // field type mismatch
+            "struct T { x: vec2 } scene \"t\" { layer m { let t = T { x: 1.0 }; color = #FF0000; } }",
+            // constant index out of bounds
+            "scene \"t\" { layer m { let a = [1.0, 2.0]; let b = a[2]; color = #FF0000; } }",
+            // mixed element types
+            "scene \"t\" { layer m { let a = [1.0, vec2(1.0)]; color = #FF0000; } }",
+            // empty literal
+            "scene \"t\" { layer m { let a = []; color = #FF0000; } }",
+            // recursive struct
+            "struct T { next: T } scene \"t\" { layer m { color = #FF0000; } }",
+            // struct arithmetic
+            "struct T { x: float } scene \"t\" { layer m { let a = T { x: 1.0 }; let b = a + a; color = #FF0000; } }",
+            // immutable path assignment
+            "struct T { x: float } scene \"t\" { layer m { let a = T { x: 1.0 }; a.x = 2.0; color = #FF0000; } }",
+            // aggregate param
+            "struct T { x: float } param p: T = T { x: 1.0 }; scene \"t\" { layer m { color = #FF0000; } }",
+            // array length cap in type
+            "scene \"t\" { layer m { let a: [float; 65] = [1.0]; color = #FF0000; } }",
+            // annotation length mismatch
+            "scene \"t\" { layer m { let a: [float; 3] = [1.0, 2.0]; color = #FF0000; } }",
+        ] {
+            assert!(compile(source).is_err(), "should reject: {source}");
+        }
+        // Example: .pfc v3 roundtrip + O0-O3 equivalence.
+        let source = include_str!("../examples/structs-arrays.pf");
+        let program = compile(source).expect("structs-arrays example compiles");
+        let decoded = decode(&encode(&program)).expect("decode");
+        assert_eq!(
+            framebuffer_hash(&render_scaled(&program, 64, 36)),
+            framebuffer_hash(&render_scaled(&decoded, 64, 36))
+        );
+        let mut hashes = Vec::new();
+        for level in 0..=3 {
+            let mut optimized = compile(source).unwrap();
+            optimize(&mut optimized, level);
+            hashes.push(framebuffer_hash(&render_scaled(&optimized, 64, 36)));
+        }
+        assert!(
+            hashes.windows(2).all(|pair| pair[0] == pair[1]),
+            "O0-O3 must agree on struct/array program: {hashes:?}"
+        );
     }
 }

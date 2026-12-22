@@ -1,0 +1,55 @@
+// V3 P2 slice 2: structs + fixed arrays.
+// A Transform2D struct (position/rotation/scale), an array of
+// palette colors picked by a dynamic (clamped) index, and an
+// array of points accumulated in a loop. Aggregates flatten to
+// registers, so every backend renders this identically.
+struct Transform2D {
+    position: vec2,
+    rotation: float,
+    scale: vec2,
+}
+
+fn apply(t: Transform2D, p: vec2) -> vec2 {
+    let m = mat3_translate(t.position)
+        * mat3_rotate(t.rotation)
+        * mat3_scale(t.scale);
+    return m * p;
+}
+
+param spin: float = 0.6 range(-3.0, 3.0);
+
+scene "structs-arrays" {
+    resolution 1280 x 720;
+    seed 777;
+    background #0B1026;
+    layer main {
+        var t = Transform2D {
+            position: vec2(0.15, -0.1),
+            rotation: spin,
+            scale: vec2(1.15, 0.85),
+        };
+        t.rotation += 0.35 * length(centered_uv);
+        let q = apply(t, centered_uv);
+
+        let palette = [#FF5A5F, #FFC857, #3EC1D3, #7C5CFF, #2EE6A8];
+        let cell = int(floor((q.x + 2.0) * 2.0)) + int(floor((q.y + 2.0) * 2.0)) * 3;
+        let base = palette[cell % palette.len];
+
+        let points = [
+            vec2(-0.8, 0.45),
+            vec2(-0.25, -0.55),
+            vec2(0.35, 0.6),
+            vec2(0.85, -0.35),
+            vec2(0.0, 0.05),
+        ];
+        var glow_sum = 0.0;
+        for i in 0..points.len {
+            glow_sum += glow(distance(q, points[i]), 0.16);
+        }
+
+        let checker = float(cell % 2) * 0.18;
+        color = mix(base * (0.35 + checker), rgb(1.0, 0.95, 0.85), clamp(glow_sum, 0.0, 1.0));
+        alpha = 1.0;
+    }
+    effect vignette 0.3;
+}

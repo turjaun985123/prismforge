@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — V3 P2 slice 2: structs + fixed arrays
+
+- `struct Name { field: type, ... }` declarations (`pub struct`
+  exports across modules, `alias.Name` qualified), struct
+  literals with all-fields-required checking, field access,
+  path assignment on `var` (`t.rotation += a;`,
+  `rig.points[1].y = 0.25;`), lane assignment (`v.x = 1.0;`,
+  `c.rgb = ...`).
+- Fixed arrays: `[a, b, c]` literals, `[color; 4]` types,
+  indexing (constant bounds-checked; dynamic clamped, lowered
+  to compare/select — no per-pixel allocation), `.len`, arrays
+  of structs, array fields. Caps: 16 fields, length 1..=64,
+  64 flattened registers, no recursive structs, no nested
+  arrays, no aggregate params/arithmetic.
+- Value semantics (copies never alias); aggregates flatten to
+  consecutive registers and lower to existing instructions:
+  VM/JIT/WGSL and `.pfc` v3 unchanged (roundtrip + O0-O3
+  identical tests). LSP struct symbols/completion.
+  Example `examples/structs-arrays.pf`.
+
 ## Unreleased — V3 P2 slice 1: vec4, matrices, swizzles, true int
 
 - `vec4` type + constructors (`vec4(s)`, `vec4(x,y,z,w)`,

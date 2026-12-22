@@ -10,6 +10,7 @@ pub const KEYWORDS: &[&str] = &[
     "param",
     "const",
     "material",
+    "struct",
     "palette",
     "let",
     "var",

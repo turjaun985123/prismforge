@@ -9,6 +9,17 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P2 slice 2: structs + fixed arrays (landed)
+`struct` declarations/literals/field access, fixed arrays
+(literals, `[T; n]` types, const bounds-checked + dynamic
+clamped indexing, `.len`), path assignment incl. nested and
+lane assignment, value semantics, module export/qualified
+structs, LSP symbols. Caps: 16 fields, len 1..=64, 64
+flattened registers, no recursion/nested arrays/aggregate
+params/arithmetic. Flattened to existing register IR:
+VM/JIT/WGSL/`.pfc` v3 unchanged, roundtrip + O0-O3 identical
+asserted. Example `examples/structs-arrays.pf`.
+
 ### V3 P2 slice 1: vec4/matrices/swizzles/int (landed)
 `vec4` + constructors, column-major `mat3`/`mat4` with transform
 helpers (`mat3_translate/rotate/scale`,

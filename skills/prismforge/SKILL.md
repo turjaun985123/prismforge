@@ -168,6 +168,15 @@ programs; they cover every feature and all render in CI.
   `vec*mat`, `mat*mat` (homogeneous vec2/mat3, vec3/mat4).
   No implicit vec→scalar. `color` must be assigned a color in
   every layer. Example: `examples/vec4-matrices.pf`.
+- Structs/arrays: `struct T { pos: vec2, rot: float }`,
+  `T { pos: p, rot: r }` (all fields required), `t.pos`,
+  `var` path assignment `t.rot += a;` / `a[i] = c;` / `v.x = 1.0;`.
+  Fixed arrays `[a, b, c]`, type `[color; 3]`, `a[i]`, `a.len`;
+  const index bounds-checked, dynamic index clamped. Caps: 16
+  fields, len 1..=64, 64 registers flattened, no recursion, no
+  nested arrays, no aggregate params/arithmetic. `pub struct`
+  crosses modules (`alias.T`). Example:
+  `examples/structs-arrays.pf`.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.

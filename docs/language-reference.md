@@ -68,7 +68,8 @@ RGB internally; hex literals are sRGB and converted), `mat3`,
 `int` is a true integer type: `7 / 2 == 3`, `-7 / 2 == -3`
 (truncation toward zero), `-7 % 3 == -1` (remainder keeps the
 dividend's sign), exact for |value| <= 2^24 (f32 storage bound;
-larger literals are E0801). `int(x)` truncates, `float(i)`
+larger integer literals are float literals, and assigning one to
+an `int` is a type error). `int(x)` truncates, `float(i)`
 promotes; int promotes to float in mixed arithmetic, float never
 silently becomes int. `for i in 0..8` gives an int counter.
 Params may be `int` (range-checked, `--param n=7`) or `vec4`
@@ -93,6 +94,26 @@ columnwise `mat + mat` / `mat - mat`, scalar broadcast.
 Matrix `.x/.y/.z/.w` reads a column. All of it lowers to the
 existing register IR, so VM/JIT/WGSL and `.pfc` v3 all support
 it unchanged. See `examples/vec4-matrices.pf`.
+
+Structs and fixed arrays: `struct Transform2D { position: vec2,
+rotation: float, scale: vec2 }` declares a value type;
+`Transform2D { position: p, rotation: r, scale: s }` constructs
+it (every field required, checked), `t.position` reads a field,
+and `var` values support path assignment (`t.rotation += a;`,
+`t.position.x = 0.5;`). Fixed arrays: `[#FF0000, #00FF00]`
+literal, `[color; 4]` type, `colors[i]` indexing, `colors.len`.
+Constant indices are bounds-checked at compile time; dynamic
+indices are clamped to range (never out-of-bounds, no per-pixel
+allocation). Arrays of structs and structs with array fields
+work; nested arrays do not. Caps: 16 fields, array length
+1..=64, flattened width 64 registers, no recursive structs.
+Structs/arrays pass to and return from functions and cross
+module boundaries (`pub struct`, `alias.Transform2D`); params
+cannot be aggregates. No struct/array arithmetic. Lane
+assignment works too (`v.x = 1.0;`, `c.rgb = rgb(...)`).
+Aggregates flatten to consecutive registers and lower to
+existing instructions, so VM/JIT/WGSL and `.pfc` v3 support
+them unchanged. See `examples/structs-arrays.pf`.
 
 ## Built-in coordinates
 - `uv` — 0..1, origin top-left

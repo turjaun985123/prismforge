@@ -19,6 +19,7 @@ pub enum SymbolKind {
     Const,
     Material,
     Palette,
+    Struct,
     Variable,
 }
 
@@ -33,6 +34,7 @@ impl SymbolKind {
             SymbolKind::Const => "const",
             SymbolKind::Material => "material",
             SymbolKind::Palette => "palette",
+            SymbolKind::Struct => "struct",
             SymbolKind::Variable => "variable",
         }
     }
@@ -285,7 +287,7 @@ pub(crate) fn build(
                     );
                 }
             }
-            "layer" | "material" | "palette" => {
+            "layer" | "material" | "palette" | "struct" => {
                 // Declaration is `keyword name {`; `material x;`
                 // inside an object is a use.
                 if sym_at(tokens, kw_index + 2, '{') {
@@ -293,6 +295,7 @@ pub(crate) fn build(
                         let kind = match keyword {
                             "layer" => SymbolKind::Layer,
                             "material" => SymbolKind::Material,
+                            "struct" => SymbolKind::Struct,
                             _ => SymbolKind::Palette,
                         };
                         let name = name.clone();

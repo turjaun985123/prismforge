@@ -261,6 +261,7 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
             SymbolKind::Function => 3,
             SymbolKind::Layer => 9,
             SymbolKind::Material | SymbolKind::Palette => 7,
+            SymbolKind::Struct => 22,
             SymbolKind::Const => 21,
             SymbolKind::Param | SymbolKind::Parameter | SymbolKind::Variable => 6,
             SymbolKind::Scene => continue,
@@ -324,6 +325,7 @@ fn document_symbols(analysis: &Analysis) -> Value {
                 SymbolKind::Function => 12,
                 SymbolKind::Param => 13,
                 SymbolKind::Const => 14,
+                SymbolKind::Struct => 23,
                 _ => return None,
             };
             let range = span_range(analysis, symbol.decl_span);
@@ -706,6 +708,7 @@ fn semantic_tokens(analysis: &Analysis) -> Value {
                         SymbolKind::Function => 1,
                         SymbolKind::Param | SymbolKind::Parameter => 3,
                         SymbolKind::Material | SymbolKind::Palette => 8,
+                        SymbolKind::Struct => 7,
                         SymbolKind::Scene | SymbolKind::Layer => 9,
                         SymbolKind::Const | SymbolKind::Variable => 2,
                     }
