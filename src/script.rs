@@ -1688,6 +1688,7 @@ pub fn ast_dump(source: &str) -> Result<String> {
 enum Type {
     Float,
     Vec2,
+    Vec3,
     Color,
     Bool,
 }
@@ -1756,7 +1757,6 @@ pub(crate) enum Instr {
 enum ParamType {
     Float,
     Vec2,
-    Vec3,
     Color,
     /// vec2 or vec3 (length/dot/distance/normalize inputs).
     Vec,
