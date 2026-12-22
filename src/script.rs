@@ -2940,13 +2940,10 @@ fn definitely_returns(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match stmt {
         Stmt::Return(_) => true,
         Stmt::If(_, then, otherwise) => {
-            !otherwise.is_empty()
-                && definitely_returns(then)
-                && definitely_returns(otherwise)
+            !otherwise.is_empty() && definitely_returns(then) && definitely_returns(otherwise)
         }
         Stmt::Match(_, arms, default, _) => {
-            definitely_returns(default)
-                && arms.iter().all(|(_, body)| definitely_returns(body))
+            definitely_returns(default) && arms.iter().all(|(_, body)| definitely_returns(body))
         }
         _ => false,
     })
@@ -3389,7 +3386,10 @@ impl<'a> Compiler<'a> {
                     return Err(self.error(
                         *span,
                         "E0402",
-                        &format!("while condition must be bool/float/int, got {}", cond_ty.name()),
+                        &format!(
+                            "while condition must be bool/float/int, got {}",
+                            cond_ty.name()
+                        ),
                     ));
                 }
                 let cond_jump = self.instrs.len();
@@ -3417,7 +3417,10 @@ impl<'a> Compiler<'a> {
                     return Err(self.error(
                         *span,
                         "E0402",
-                        &format!("match scrutinee must be int/float/bool, got {}", self.type_name(ty)),
+                        &format!(
+                            "match scrutinee must be int/float/bool, got {}",
+                            self.type_name(ty)
+                        ),
                     ));
                 }
                 let mut seen: Vec<f64> = Vec::new();
@@ -6056,7 +6059,7 @@ pub(crate) fn compile_ast(
                 function_index: &function_index,
                 palettes: &scene.palettes,
                 call_stack: Vec::new(),
-            loops: Vec::new(),
+                loops: Vec::new(),
                 return_slot: None,
                 return_jumps: Vec::new(),
                 texture_mode: true,
