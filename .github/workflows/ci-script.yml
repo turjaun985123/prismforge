@@ -49,6 +49,19 @@ jobs:
           md5sum output/script/images/*.png
           test "$(md5sum output/script/images/*.png | awk '{print $1}' | sort -u | wc -l)" -eq "$count"
           ./target/release/prismforge run examples/warp.pf --param strength=3.5 -o output/script/images/warp-strong.png --overwrite
+          ./target/release/prismforge tokens examples/first.pf | head -5
+          ./target/release/prismforge ast examples/first.pf | head -5
+          ./target/release/prismforge ir examples/warp.pf --optimized | head -8
+          ./target/release/prismforge disassemble output/script/warp.pfc | head -8
+          ./target/release/prismforge inspect examples/nebula.pf
+          ./target/release/prismforge params examples/warp.pf
+          ./target/release/prismforge explain E0402
+          ./target/release/prismforge fmt examples/first.pf | head -5
+          ./target/release/prismforge lint examples/first.pf
+          ./target/release/prismforge debug examples/first.pf --pixel 640,360 | head -8
+          ./target/release/prismforge profile examples/nebula.pf
+          ./target/release/prismforge emit-wgsl examples/first.pf | head -8
+          ./target/release/prismforge compile examples/first.pf -O3 -o /tmp/first-o3.pfc
           ls -lh output/script output/script/images
       - uses: actions/upload-artifact@v4
         with:

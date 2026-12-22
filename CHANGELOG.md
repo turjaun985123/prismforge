@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 — PrismForge V2 Milestone 3 (professional toolchain)
+
+- Optimizer: constant folding + dead-code elimination, -O0..-O3,
+  ir --optimized with instruction counts
+- Commands: tokens, ast, disassemble, inspect, params (JSON
+  reflection), explain <code>, fmt, lint, debug --pixel, profile,
+  emit-wgsl
+- Diagnostics carry error codes (E0101..E0901)
+
 ## 0.10.0 — PrismForge V2 Milestone 2 (procedural art language)
 
 - Custom functions (typed, inlined, recursion rejected), var/assignment

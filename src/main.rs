@@ -37,6 +37,9 @@ enum Command {
         file: PathBuf,
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Optimization level 0-3
+        #[arg(short = 'O', long, default_value_t = 2)]
+        opt_level: u8,
     },
     /// Compile and render a PrismScript .pf program
     Run {
@@ -50,7 +53,41 @@ enum Command {
         params: Vec<String>,
     },
     /// Print typed IR for a PrismScript .pf program
-    Ir { file: PathBuf },
+    Ir {
+        file: PathBuf,
+        #[arg(long)]
+        optimized: bool,
+    },
+    /// Print lexer tokens
+    Tokens { file: PathBuf },
+    /// Print parsed AST
+    Ast { file: PathBuf },
+    /// Disassemble .pfc bytecode
+    Disassemble { file: PathBuf },
+    /// Inspect a .pf/.pfc program (layers, params, effects)
+    Inspect { file: PathBuf },
+    /// Print parameter reflection as JSON
+    Params { file: PathBuf },
+    /// Explain a diagnostic error code
+    Explain { code: String },
+    /// Format a .pf file (prints, or --write in place)
+    Fmt {
+        file: PathBuf,
+        #[arg(long)]
+        write: bool,
+    },
+    /// Lint a .pf file
+    Lint { file: PathBuf },
+    /// Pixel debugger: registers at one pixel
+    Debug {
+        file: PathBuf,
+        #[arg(long, default_value = "640,360")]
+        pixel: String,
+    },
+    /// Profile compile and render stages
+    Profile { file: PathBuf },
+    /// Emit WGSL compute shader for a .pf program
+    EmitWgsl { file: PathBuf },
     /// List implemented generators
     List {
         /// Only show one category (luxury, cosmic, nature, ...)
@@ -292,14 +329,25 @@ fn main() -> Result<()> {
             seed,
         } => benchmark(&design, &resolution, seed),
         Command::Check { file } => script_check(&file),
-        Command::Compile { file, output } => script_compile(&file, output.as_deref()),
+        Command::Compile { file, output, opt_level } => script_compile(&file, output.as_deref(), opt_level),
         Command::Run {
             file,
             output,
             overwrite,
             params,
         } => script_run_params(&file, output.as_deref(), overwrite, &params),
-        Command::Ir { file } => script_ir(&file),
+        Command::Ir { file, optimized } => script_ir(&file, optimized),
+        Command::Tokens { file } => script_tokens(&file),
+        Command::Ast { file } => script_ast(&file),
+        Command::Disassemble { file } => script_disassemble(&file),
+        Command::Inspect { file } => script_inspect(&file),
+        Command::Params { file } => script_params(&file),
+        Command::Explain { code } => script_explain(&code),
+        Command::Fmt { file, write } => script_fmt(&file, write),
+        Command::Lint { file } => script_lint(&file),
+        Command::Debug { file, pixel } => script_debug(&file, &pixel),
+        Command::Profile { file } => script_profile(&file),
+        Command::EmitWgsl { file } => script_emit_wgsl(&file),
         Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
         Command::Random {
@@ -1244,9 +1292,15 @@ fn script_check(file: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn script_compile(file: &std::path::Path, output: Option<&std::path::Path>) -> Result<()> {
+fn script_compile(
+    file: &std::path::Path,
+    output: Option<&std::path::Path>,
+    opt_level: u8,
+) -> Result<()> {
     let source = load_script_source(file)?;
-    let program = prismforge::script::compile(&source)?;
+    let mut program = prismforge::script::compile(&source)?;
+    let (before, after) = prismforge::script::optimize(&mut program, opt_level.min(3));
+    println!("optimizer -O{opt_level}: {before} -> {after} instructions");
     let bytes = prismforge::script::encode(&program);
     let out = output
         .map(|p| p.to_path_buf())
@@ -1256,10 +1310,123 @@ fn script_compile(file: &std::path::Path, output: Option<&std::path::Path>) -> R
     Ok(())
 }
 
-fn script_ir(file: &std::path::Path) -> Result<()> {
+fn script_ir(file: &std::path::Path, optimized: bool) -> Result<()> {
     let source = load_script_source(file)?;
-    let program = prismforge::script::compile(&source)?;
+    let mut program = prismforge::script::compile(&source)?;
+    if optimized {
+        let (before, after) = prismforge::script::optimize(&mut program, 2);
+        println!("; optimized: {before} -> {after} instructions");
+    }
     print!("{}", prismforge::script::print_ir(&program));
+    Ok(())
+}
+
+fn load_program(file: &std::path::Path) -> Result<prismforge::script::Program> {
+    if file.extension().is_some_and(|e| e == "pfc") {
+        prismforge::script::decode(&std::fs::read(file)?)
+    } else {
+        prismforge::script::compile(&load_script_source(file)?)
+    }
+}
+
+fn script_tokens(file: &std::path::Path) -> Result<()> {
+    print!("{}", prismforge::script::token_dump(&load_script_source(file)?)?);
+    Ok(())
+}
+
+fn script_ast(file: &std::path::Path) -> Result<()> {
+    print!("{}", prismforge::script::ast_dump(&load_script_source(file)?)?);
+    Ok(())
+}
+
+fn script_disassemble(file: &std::path::Path) -> Result<()> {
+    print!("{}", prismforge::script::disassemble(&load_program(file)?));
+    Ok(())
+}
+
+fn script_inspect(file: &std::path::Path) -> Result<()> {
+    print!("{}", prismforge::script::inspect(&load_program(file)?));
+    Ok(())
+}
+
+fn script_params(file: &std::path::Path) -> Result<()> {
+    print!("{}", prismforge::script::params_json(&load_program(file)?));
+    Ok(())
+}
+
+fn script_explain(code: &str) -> Result<()> {
+    match prismforge::script::explain(code) {
+        Some(text) => {
+            println!("{code}: {text}");
+            Ok(())
+        }
+        None => anyhow::bail!("unknown error code {code}"),
+    }
+}
+
+fn script_fmt(file: &std::path::Path, write: bool) -> Result<()> {
+    let source = std::fs::read_to_string(file)?;
+    let formatted = prismforge::script::format_source(&source)?;
+    if write {
+        std::fs::write(file, &formatted)?;
+        println!("formatted {}", file.display());
+    } else {
+        print!("{formatted}");
+    }
+    Ok(())
+}
+
+fn script_lint(file: &std::path::Path) -> Result<()> {
+    let warnings = prismforge::script::lint(&load_script_source(file)?)?;
+    if warnings.is_empty() {
+        println!("no lint warnings");
+    }
+    for warning in warnings {
+        println!("{warning}");
+    }
+    Ok(())
+}
+
+fn script_debug(file: &std::path::Path, pixel: &str) -> Result<()> {
+    let (x, y) = pixel
+        .split_once(',')
+        .ok_or_else(|| anyhow::anyhow!("--pixel expects x,y"))?;
+    let program = load_program(file)?;
+    print!(
+        "{}",
+        prismforge::script::debug_pixel(&program, x.trim().parse()?, y.trim().parse()?)
+    );
+    Ok(())
+}
+
+fn script_profile(file: &std::path::Path) -> Result<()> {
+    let source = load_script_source(file)?;
+    let started = Instant::now();
+    let _tokens = prismforge::script::token_dump(&source)?;
+    let lex_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    let mut program = prismforge::script::compile(&source)?;
+    let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    let (before, after) = prismforge::script::optimize(&mut program, 2);
+    let opt_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    let fb = prismforge::script::render_scaled(&program, 640, 360);
+    let render_secs = started.elapsed().as_secs_f64();
+    let pixels = (fb.width * fb.height) as f64;
+    println!("lex: {lex_ms:.2} ms");
+    println!("parse+typecheck+IR: {compile_ms:.2} ms");
+    println!("optimize: {opt_ms:.2} ms ({before} -> {after} instructions)");
+    println!(
+        "render 640x360: {:.1} ms ({:.0} pixels/sec)",
+        render_secs * 1000.0,
+        pixels / render_secs.max(1e-9)
+    );
+    Ok(())
+}
+
+fn script_emit_wgsl(file: &std::path::Path) -> Result<()> {
+    print!("{}", prismforge::script::emit_wgsl(&load_program(file)?)?);
     Ok(())
 }
 

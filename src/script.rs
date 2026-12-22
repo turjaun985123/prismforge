@@ -3052,6 +3052,24 @@ fn verify(program: &Program) -> Result<()> {
     Ok(())
 }
 
+pub fn params_json(program: &Program) -> String {
+    let items: Vec<String> = program
+        .params
+        .iter()
+        .map(|param| {
+            format!(
+                "{{\"name\": {:?}, \"type\": {:?}, \"default\": {:?}, \"min\": {}, \"max\": {}}}",
+                param.name,
+                param.ty,
+                param.default,
+                param.min.map_or("null".to_string(), |v| v.to_string()),
+                param.max.map_or("null".to_string(), |v| v.to_string())
+            )
+        })
+        .collect();
+    format!("{{\"parameters\": [{}]}}\n", items.join(", "))
+}
+
 pub fn disassemble(program: &Program) -> String {
     print_ir(program)
 }
