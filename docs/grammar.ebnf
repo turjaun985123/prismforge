@@ -13,13 +13,18 @@ material_prop  = "base_color" color ";" | "emissive" color ";"
 texture_output = ("albedo" | "height" | "roughness" | "metallic")
                  "=" expr ";" ;  (* only inside material texture *)
 scene          = "scene" string "{" { scene_item } "}" ;
-scene_item     = resolution | seed | background | palette | layer | shape
+scene_item     = resolution | seed | background | palette | texture | layer | shape
                | effects | export | metadata | particles | simulation
                | camera | environment | object3d | light | material ;
 resolution     = "resolution" int "x" int ";" ;
 seed           = "seed" int ";" ;
 background     = "background" color ";" ;
 palette        = "palette" ident "{" color { "," color } [ "," ] "}" ;
+texture        = "texture" ident "{" { texture_prop ";" } "}" ;
+texture_prop   = "path" string | "procedural" ("checker"|"gradient"|"noise")
+               | "color_space" ("srgb"|"linear") | "filter" ("nearest"|"linear")
+               | "wrap" ("clamp"|"repeat"|"mirror") | "size" int ["x" int]
+               | "cells" int | "seed" int | "color_a" color | "color_b" color ;
 layer          = "layer" ident "{" { "blend" ident ";" | "opacity" number ";" | statement } "}" ;
 shape          = ("circle"|"rectangle"|"ring"|"line") [ ident ] "{" { ident expr ";" } "}" ;
 effects        = "effects" "{" { ident "(" [ args ] ")" ";" } "}" ;

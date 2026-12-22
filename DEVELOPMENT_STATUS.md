@@ -9,6 +9,13 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P3 slice 3: texture resources (landed)
+texture decls (path assets host-mediated/bounded/no
+traversal, procedural checker/gradient/noise), color-space/
+filter/wrap, typed sample_texture/sample_texture4, CPU+JIT
+exact sampler, GPU explicit error, v4 section 16 embedded
+pixels, v3 rejects. Example examples/textures.pf.
+
 ### V3 P3 slice 2: fuzzing (landed)
 Deterministic mutational fuzzer over lexer/parser/decoder/
 verifier/imports, example corpus seeds, re-signed decoder

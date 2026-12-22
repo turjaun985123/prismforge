@@ -207,6 +207,14 @@ programs; they cover every feature and all render in CI.
   (lexer/parser/decoder/verifier/imports, JSON counts, ci-fuzz).
   Playground/
   Studio frame slider. Example `examples/animation.pf`.
+- Textures: `texture name { path "assets/x.png"; | procedural
+  checker|gradient|noise; size/cells/seed/color_a/color_b;
+  color_space srgb|linear; filter nearest|linear; wrap
+  clamp|repeat|mirror; }`, sample_texture(name,uv)->color,
+  sample_texture4->vec4. Path assets host-mediated relative
+  to entry file (no absolute/traversal, bounded); source-only
+  compile rejects path textures. CPU/JIT exact, GPU explicit
+  error. v4 embeds pixels. Example examples/textures.pf.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.

@@ -72,6 +72,8 @@ struct HostCtx {
     palette_count: u32,
     field: *const f32,
     field_res: u32,
+    textures: *const crate::script::TextureResource,
+    texture_count: u32,
 }
 
 // The context is read-only during a render; sharing it across
@@ -207,6 +209,35 @@ unsafe extern "C" fn pf_sample_field(
     }
 }
 
+/// Host callback: `pf_sample_texture(ctx, regs, out, texture,
+/// uv_reg, ..)`, mirroring the VM `SampleTexture` instruction
+/// (exact same sampler).
+///
+/// # Safety
+/// Same contract as [`pf_palette`]; the texture index is
+/// verified against the program's texture count.
+unsafe extern "C" fn pf_sample_texture(
+    ctx: *const HostCtx,
+    regs: *mut f32,
+    out: i32,
+    texture: i32,
+    uv_reg: i32,
+    _unused0: i32,
+    _unused1: i32,
+    _unused2: i32,
+    _unused3: i32,
+) {
+    unsafe {
+        let uv = read_reg(regs, uv_reg);
+        let sampled = if texture >= 0 && (texture as u32) < (*ctx).texture_count {
+            (*(*ctx).textures.add(texture as usize)).sample(uv[0], uv[1])
+        } else {
+            [1.0, 0.0, 1.0, 1.0]
+        };
+        write_reg(regs, out, sampled);
+    }
+}
+
 /// Host callback: `pf_mod(ctx, regs, out, b, c, ..)`, exact
 /// per-lane `f32::rem_euclid` as in the VM `Mod` instruction.
 ///
@@ -279,6 +310,7 @@ pub struct JitProgram {
     palette_meta: Vec<u32>,
     field: Option<Vec<f32>>,
     field_res: u32,
+    textures: Vec<crate::script::TextureResource>,
     seed: u64,
     /// Wall-clock time spent in Cranelift code generation.
     pub compile_ms: f64,
@@ -360,10 +392,11 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
         .finish(settings::Flags::new(flag_builder))
         .map_err(|e| anyhow::anyhow!("cranelift ISA: {e}"))?;
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-    let host_fns: [(&str, HostFn); 4] = [
+    let host_fns: [(&str, HostFn); 5] = [
         ("pf_builtin", pf_builtin),
         ("pf_palette", pf_palette),
         ("pf_sample_field", pf_sample_field),
+        ("pf_sample_texture", pf_sample_texture),
         ("pf_mod", pf_mod),
     ];
     for (name, func) in host_fns {
@@ -453,6 +486,7 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
         palette_meta,
         field,
         field_res,
+        textures: program.textures.clone(),
         seed: program.seed,
         compile_ms: started.elapsed().as_secs_f64() * 1000.0,
     })
@@ -634,6 +668,8 @@ impl JitProgram {
             palette_count: (self.palette_meta.len() / 2) as u32,
             field: self.field.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
             field_res: self.field_res,
+            textures: self.textures.as_ptr(),
+            texture_count: self.textures.len() as u32,
         };
         let max_registers = self.layers.iter().map(|l| l.registers).max().unwrap_or(0);
         let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
@@ -938,6 +974,12 @@ impl Emitter<'_, '_> {
                 self.call_host(
                     "pf_sample_field",
                     [out as i32, uv_reg as i32, 0, 0, 0, 0, 0],
+                );
+            }
+            Instr::SampleTexture(out, texture, uv_reg, _kind) => {
+                self.call_host(
+                    "pf_sample_texture",
+                    [out as i32, texture as i32, uv_reg as i32, 0, 0, 0, 0],
                 );
             }
             Instr::StoreColor(reg) => {

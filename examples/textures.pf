@@ -1,0 +1,47 @@
+// V3 P3: texture resources. Procedural textures are generated
+// at compile time; path textures load host-mediated image
+// assets relative to this file (see docs/guide.md). Sampling
+// is typed: sample_texture(name, uv) -> color,
+// sample_texture4(name, uv) -> vec4 (with alpha).
+scene "textures" {
+    resolution 1280 x 720;
+    seed 4242;
+    background #0B1026;
+    texture checker {
+        procedural checker;
+        size 64 x 64;
+        cells 8;
+        color_a #10233F;
+        color_b #F2C57C;
+        color_space linear;
+        filter linear;
+        wrap repeat;
+    }
+    texture glow_noise {
+        procedural noise;
+        size 128 x 128;
+        cells 6;
+        seed 99;
+        color_a #0B1026;
+        color_b #3EC1D3;
+        filter linear;
+        wrap mirror;
+    }
+    texture ramp {
+        procedural gradient;
+        size 32 x 32;
+        color_a #FF5A5F;
+        color_b #7C5CFF;
+        filter nearest;
+        wrap clamp;
+    }
+    layer main {
+        let tiled = sample_texture(checker, uv * vec2(3.0, 2.0));
+        let glow = sample_texture(glow_noise, uv * 1.5 + vec2(0.25, 0.0));
+        let band = sample_texture(ramp, vec2(uv.x, 0.5));
+        let mixed = mix(tiled, glow, 0.45);
+        color = mix(mixed, band, smoothstep(0.75, 0.95, uv.y) * 0.7);
+    }
+    effects { vignette(0.25); }
+    export "textures.png";
+}

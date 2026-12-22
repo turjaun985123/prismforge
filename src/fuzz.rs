@@ -257,8 +257,8 @@ pub fn run_fuzz(iterations: usize, budget: Duration, seed: u64) -> Result<FuzzRe
                     // program cannot be expensive (no sim/3D).
                     script::optimize(&mut program, 2);
                     if let Ok(bytes) = script::encode_checked(&program) {
-                        let decoded = script::decode(&bytes)
-                            .expect("freshly encoded program must decode");
+                        let decoded =
+                            script::decode(&bytes).expect("freshly encoded program must decode");
                         if decoded.simulation.is_none()
                             && decoded.particles.is_none()
                             && decoded.scene3d.is_none()
@@ -286,8 +286,8 @@ pub fn run_fuzz(iterations: usize, budget: Duration, seed: u64) -> Result<FuzzRe
                     report.accepted += 1;
                     // Anything accepted must re-encode and
                     // re-decode cleanly.
-                    let bytes = script::encode_checked(&program)
-                        .expect("decoded program must re-encode");
+                    let bytes =
+                        script::encode_checked(&program).expect("decoded program must re-encode");
                     script::decode(&bytes).expect("re-encoded program must decode");
                 }
             }
@@ -306,7 +306,10 @@ pub fn run_fuzz(iterations: usize, budget: Duration, seed: u64) -> Result<FuzzRe
                 let (entry, helper) = IMPORT_SEEDS[rng.below(IMPORT_SEEDS.len())];
                 let mutated_entry = mutate(&mut rng, entry.as_bytes(), helper.as_bytes());
                 let mutated_helper = mutate(&mut rng, helper.as_bytes(), entry.as_bytes());
-                std::fs::write(&entry_path, String::from_utf8_lossy(&mutated_entry).as_bytes())?;
+                std::fs::write(
+                    &entry_path,
+                    String::from_utf8_lossy(&mutated_entry).as_bytes(),
+                )?;
                 std::fs::write(
                     &helper_path,
                     String::from_utf8_lossy(&mutated_helper).as_bytes(),

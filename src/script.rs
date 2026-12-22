@@ -572,6 +572,324 @@ impl Default for AnimationSpec {
     }
 }
 
+
+/// Texture color space: `srgb` assets are decoded to linear on
+/// load; `linear` assets are used as-is. Sampling always
+/// returns linear RGBA.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureColorSpace {
+    #[default]
+    Srgb,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureFilter {
+    Nearest,
+    #[default]
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureWrap {
+    #[default]
+    Clamp,
+    Repeat,
+    Mirror,
+}
+
+/// A declared texture resource (V3 P3). Either loaded from a
+/// host-mediated image path (relative to the entry source,
+/// bounded, no traversal outside the project tree) or generated
+/// procedurally at compile time. Pixels are linear RGBA and
+/// travel inside `.pfc` v4, so bytecode renders without assets.
+#[derive(Clone, Debug, Default)]
+pub struct TextureResource {
+    pub name: String,
+    /// Declared asset path (None for procedural textures).
+    pub path: Option<String>,
+    /// Procedural kind: "checker" | "gradient" | "noise".
+    pub procedural: Option<String>,
+    pub color_space: TextureColorSpace,
+    pub filter: TextureFilter,
+    pub wrap: TextureWrap,
+    pub width: u32,
+    pub height: u32,
+    /// Linear RGBA pixels, row-major, top-left origin.
+    pub pixels: Vec<[f32; 4]>,
+}
+
+impl TextureResource {
+    fn wrap_coord(&self, value: f32) -> f32 {
+        match self.wrap {
+            TextureWrap::Clamp => value.clamp(0.0, 1.0),
+            TextureWrap::Repeat => value - value.floor(),
+            TextureWrap::Mirror => {
+                let folded = value - 2.0 * (value / 2.0).floor();
+                if folded > 1.0 {
+                    2.0 - folded
+                } else {
+                    folded
+                }
+            }
+        }
+    }
+
+    /// Sample at uv (0..1 nominal; wrap mode handles outside).
+    pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        if self.width == 0 || self.height == 0 || self.pixels.is_empty() {
+            return [1.0, 0.0, 1.0, 1.0]; // magenta: unloaded asset
+        }
+        let u = self.wrap_coord(u);
+        let v = self.wrap_coord(v);
+        let (w, h) = (self.width as f32, self.height as f32);
+        match self.filter {
+            TextureFilter::Nearest => {
+                let x = ((u * w) as u32).min(self.width - 1);
+                let y = ((v * h) as u32).min(self.height - 1);
+                self.pixels[(y * self.width + x) as usize]
+            }
+            TextureFilter::Linear => {
+                let x = u * w - 0.5;
+                let y = v * h - 0.5;
+                let x0 = x.floor();
+                let y0 = y.floor();
+                let fx = x - x0;
+                let fy = y - y0;
+                let wrap_index = |index: i64, size: u32| -> u32 {
+                    match self.wrap {
+                        TextureWrap::Clamp => index.clamp(0, size as i64 - 1) as u32,
+                        TextureWrap::Repeat => index.rem_euclid(size as i64) as u32,
+                        TextureWrap::Mirror => {
+                            let period = 2 * size as i64;
+                            let folded = index.rem_euclid(period);
+                            if folded >= size as i64 {
+                                (period - 1 - folded) as u32
+                            } else {
+                                folded as u32
+                            }
+                        }
+                    }
+                };
+                let texel = |dx: i64, dy: i64| {
+                    let px = wrap_index(x0 as i64 + dx, self.width);
+                    let py = wrap_index(y0 as i64 + dy, self.height);
+                    self.pixels[(py * self.width + px) as usize]
+                };
+                let mut out = [0.0f32; 4];
+                for lane in 0..4 {
+                    let top = texel(0, 0)[lane] + (texel(1, 0)[lane] - texel(0, 0)[lane]) * fx;
+                    let bottom =
+                        texel(0, 1)[lane] + (texel(1, 1)[lane] - texel(0, 1)[lane]) * fx;
+                    out[lane] = top + (bottom - top) * fy;
+                }
+                out
+            }
+        }
+    }
+}
+
+/// Parsed `texture name { ... }` declaration.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TextureDecl {
+    pub(crate) name: String,
+    pub(crate) path: Option<String>,
+    pub(crate) procedural: Option<String>,
+    pub(crate) color_space: TextureColorSpace,
+    pub(crate) filter: TextureFilter,
+    pub(crate) wrap: TextureWrap,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) cells: u32,
+    pub(crate) seed: u64,
+    pub(crate) color_a: [f32; 3],
+    pub(crate) color_b: [f32; 3],
+}
+
+fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Generate a procedural texture's pixels deterministically.
+/// Colors are linear (declared hex colors are treated as
+/// linear values, like scene background/palette stops).
+fn generate_procedural_texture(decl: &TextureDecl) -> Result<TextureResource> {
+    let width = decl.width.clamp(1, 4096);
+    let height = decl.height.clamp(1, 4096);
+    if u64::from(width) * u64::from(height) > 16_777_216 {
+        bail!(
+            "error[E0801]: procedural texture '{}' exceeds pixel limit",
+            decl.name
+        );
+    }
+    let kind = decl.procedural.as_deref().unwrap_or("checker");
+    let cells = decl.cells.clamp(1, 256);
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = (
+                (x as f32 + 0.5) / width as f32,
+                (y as f32 + 0.5) / height as f32,
+            );
+            let rgb = match kind {
+                "checker" => {
+                    let cx = (u * cells as f32) as u32;
+                    let cy = (v * cells as f32) as u32;
+                    if (cx + cy) % 2 == 0 {
+                        decl.color_a
+                    } else {
+                        decl.color_b
+                    }
+                }
+                "gradient" => {
+                    let t = (u + v) * 0.5;
+                    [
+                        decl.color_a[0] + (decl.color_b[0] - decl.color_a[0]) * t,
+                        decl.color_a[1] + (decl.color_b[1] - decl.color_a[1]) * t,
+                        decl.color_a[2] + (decl.color_b[2] - decl.color_a[2]) * t,
+                    ]
+                }
+                "noise" => {
+                    let n = crate::noise::fbm(
+                        u * cells as f32,
+                        v * cells as f32,
+                        decl.seed,
+                        4,
+                    );
+                    [
+                        decl.color_a[0] + (decl.color_b[0] - decl.color_a[0]) * n,
+                        decl.color_a[1] + (decl.color_b[1] - decl.color_a[1]) * n,
+                        decl.color_a[2] + (decl.color_b[2] - decl.color_a[2]) * n,
+                    ]
+                }
+                other => bail!(
+                    "error[E0901]: unknown procedural texture kind '{other}' \
+                     (checker|gradient|noise)"
+                ),
+            };
+            pixels.push([rgb[0], rgb[1], rgb[2], 1.0]);
+        }
+    }
+    Ok(TextureResource {
+        name: decl.name.clone(),
+        path: None,
+        procedural: Some(kind.to_string()),
+        color_space: decl.color_space,
+        filter: decl.filter,
+        wrap: decl.wrap,
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Host-mediated texture loading: read image assets for path
+/// textures relative to `base_dir` (the entry source's
+/// directory). Absolute paths and traversal outside `base_dir`
+/// are rejected; file size and dimensions are bounded. Called
+/// by the module compiler; plain `compile(source)` rejects
+/// path textures with a clear error instead.
+pub fn load_texture_assets(program: &mut Program, base_dir: &std::path::Path) -> Result<()> {
+    let base = base_dir
+        .canonicalize()
+        .unwrap_or_else(|_| base_dir.to_path_buf());
+    for texture in &mut program.textures {
+        let Some(path) = &texture.path else {
+            continue;
+        };
+        if !texture.pixels.is_empty() {
+            continue;
+        }
+        let relative = std::path::Path::new(path);
+        if relative.is_absolute() {
+            bail!(
+                "error[E1002]: texture '{}' path {path:?} must be relative \
+                 to the project directory",
+                texture.name
+            );
+        }
+        let full = base.join(relative);
+        let canonical = full.canonicalize().map_err(|error| {
+            anyhow::anyhow!(
+                "error[E1002]: cannot read texture '{}' at {}: {error}",
+                texture.name,
+                full.display()
+            )
+        })?;
+        if !canonical.starts_with(&base) {
+            bail!(
+                "error[E1002]: texture '{}' path {path:?} escapes the \
+                 project directory",
+                texture.name
+            );
+        }
+        let bytes = std::fs::read(&canonical)?;
+        if bytes.len() > 16 * 1024 * 1024 {
+            bail!(
+                "error[E0801]: texture '{}' file exceeds 16 MiB limit",
+                texture.name
+            );
+        }
+        use image::GenericImageView;
+        let image = image::load_from_memory(&bytes).map_err(|error| {
+            anyhow::anyhow!(
+                "error[E1002]: cannot decode texture '{}' ({}): {error}",
+                texture.name,
+                canonical.display()
+            )
+        })?;
+        let (width, height) = (image.width(), image.height());
+        if width > 4096 || height > 4096 || u64::from(width) * u64::from(height) > 16_777_216 {
+            bail!(
+                "error[E0801]: texture '{}' dimensions {width}x{height} exceed limits",
+                texture.name
+            );
+        }
+        let rgba = image.to_rgba8();
+        texture.width = width;
+        texture.height = height;
+        texture.pixels = rgba
+            .pixels()
+            .map(|pixel| {
+                let [r, g, b, a] = pixel.0;
+                let convert = |value: u8| {
+                    let normalized = f32::from(value) / 255.0;
+                    match texture.color_space {
+                        TextureColorSpace::Srgb => srgb_to_linear(normalized),
+                        TextureColorSpace::Linear => normalized,
+                    }
+                };
+                [
+                    convert(r),
+                    convert(g),
+                    convert(b),
+                    f32::from(a) / 255.0,
+                ]
+            })
+            .collect();
+    }
+    Ok(())
+}
+
+fn ensure_textures_loaded(program: &Program) -> Result<()> {
+    for texture in &program.textures {
+        if texture.path.is_some() && texture.pixels.is_empty() {
+            bail!(
+                "error[E1002]: texture '{}' loads from {:?}; compile from a \
+                 file (prismforge run/compile) so the asset can be read \
+                 relative to the source, or use a procedural texture",
+                texture.name,
+                texture.path.as_deref().unwrap_or("")
+            );
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SimSpec {
     pub resolution: u32,
@@ -662,6 +980,7 @@ pub(crate) struct SceneAst {
     pub(crate) particles: Option<ParticleSpec>,
     pub(crate) simulation: Option<SimSpec>,
     pub(crate) animation: Option<AnimationSpec>,
+    pub(crate) textures: Vec<TextureDecl>,
     pub(crate) export_sequence: Option<String>,
     pub(crate) scene3d: Option<Scene3d>,
 }
@@ -1291,6 +1610,16 @@ impl<'a> Parser<'a> {
                     let (_name, _) = self.expect_ident()?;
                     scene.simulation = Some(self.parse_simulation(scene.seed)?);
                 }
+                "texture" => {
+                    let decl = self.parse_texture_decl()?;
+                    if scene.textures.iter().any(|t| t.name == decl.name) {
+                        return Err(self.error(
+                            span,
+                            &format!("duplicate texture name '{}'", decl.name),
+                        ));
+                    }
+                    scene.textures.push(decl);
+                }
                 "animation" => {
                     if scene.animation.is_some() {
                         return Err(self.error(span, "duplicate animation declaration"));
@@ -1523,6 +1852,90 @@ impl<'a> Parser<'a> {
             self.accept_symbol(';');
         }
         Ok(spec)
+    }
+
+    fn parse_texture_decl(&mut self) -> Result<TextureDecl> {
+        let (name, _) = self.expect_ident()?;
+        let mut decl = TextureDecl {
+            name,
+            width: 64,
+            height: 64,
+            cells: 8,
+            seed: 82_931,
+            color_a: [0.05, 0.05, 0.08],
+            color_b: [0.95, 0.75, 0.35],
+            ..Default::default()
+        };
+        self.expect_symbol('{')?;
+        while !self.accept_symbol('}') {
+            let (key, span) = self.expect_ident()?;
+            self.accept_symbol(':');
+            match key.as_str() {
+                "path" => decl.path = Some(self.expect_string()?),
+                "procedural" => decl.procedural = Some(self.expect_ident()?.0),
+                "color_space" => {
+                    decl.color_space = match self.expect_ident()?.0.as_str() {
+                        "srgb" => TextureColorSpace::Srgb,
+                        "linear" => TextureColorSpace::Linear,
+                        other => {
+                            return Err(self.error(
+                                span,
+                                &format!("unknown color_space '{other}' (srgb|linear)"),
+                            ));
+                        }
+                    };
+                }
+                "filter" => {
+                    decl.filter = match self.expect_ident()?.0.as_str() {
+                        "nearest" => TextureFilter::Nearest,
+                        "linear" => TextureFilter::Linear,
+                        other => {
+                            return Err(self.error(
+                                span,
+                                &format!("unknown filter '{other}' (nearest|linear)"),
+                            ));
+                        }
+                    };
+                }
+                "wrap" => {
+                    decl.wrap = match self.expect_ident()?.0.as_str() {
+                        "clamp" => TextureWrap::Clamp,
+                        "repeat" => TextureWrap::Repeat,
+                        "mirror" => TextureWrap::Mirror,
+                        other => {
+                            return Err(self.error(
+                                span,
+                                &format!("unknown wrap '{other}' (clamp|repeat|mirror)"),
+                            ));
+                        }
+                    };
+                }
+                "size" => {
+                    decl.width = self.expect_int()?.clamp(1, 4096) as u32;
+                    if self.peek_ident() == Some("x") {
+                        self.next();
+                        decl.height = self.expect_int()?.clamp(1, 4096) as u32;
+                    } else {
+                        decl.height = decl.width;
+                    }
+                }
+                "cells" => decl.cells = self.expect_int()?.clamp(1, 256) as u32,
+                "seed" => decl.seed = self.expect_int()? as u64,
+                "color_a" => decl.color_a = self.parse_color_value()?,
+                "color_b" => decl.color_b = self.parse_color_value()?,
+                other => {
+                    return Err(self.error(span, &format!("unknown texture property '{other}'")));
+                }
+            }
+            self.accept_symbol(';');
+        }
+        if decl.path.is_some() == decl.procedural.is_some() {
+            return Err(self.error(
+                Span::default(),
+                "texture needs exactly one of `path "...";` or `procedural checker|gradient|noise;`",
+            ));
+        }
+        Ok(decl)
     }
 
     fn parse_animation(&mut self) -> Result<AnimationSpec> {
@@ -2331,6 +2744,9 @@ pub(crate) enum Instr {
     /// 1 = frame (int), 2 = fps (float). Not encodable in
     /// `.pfc` v3; `encode_checked` errors clearly (v4 later).
     LoadTime(u16, u8),
+    /// Texture sample (V3 P3, opcode 30, v4 only):
+    /// out, texture index, uv register, kind 0=color 1=vec4.
+    SampleTexture(u16, u8, u16, u8),
 }
 
 /// Centralized builtin signatures (V3 PR5): parameter names,
@@ -3028,6 +3444,9 @@ pub struct Program {
     /// `export_sequence "frames/frame-{frame:04}.png"` pattern.
     pub export_sequence: Option<String>,
     pub scene3d: Option<Scene3d>,
+    /// Declared texture resources (V3 P3), sampled via
+    /// `sample_texture(name, uv)`.
+    pub textures: Vec<TextureResource>,
     /// v4 debug/module metadata (empty for v3-decoded programs).
     pub debug: DebugInfo,
 }
@@ -3130,6 +3549,7 @@ struct Compiler<'a> {
     /// Name -> index into `functions` (no linear scan per call).
     function_index: &'a HashMap<String, usize>,
     palettes: &'a [(String, Vec<[f32; 3]>)],
+    textures: &'a [TextureResource],
     call_stack: Vec<String>,
     loops: Vec<LoopCtx>,
     return_slot: Option<(u16, Type)>,
@@ -3144,13 +3564,33 @@ struct Compiler<'a> {
 impl<'a> Compiler<'a> {
     fn alloc(&mut self) -> u16 {
         let reg = self.next_reg;
-        self.next_reg += 1;
+        self.next_reg = self.next_reg.saturating_add(1);
         reg
+    }
+    /// Resource caps checked during lowering (fuzz-found:
+    /// exponential function inlining from a mutated call graph
+    /// must hit a diagnostic, not an allocation failure).
+    fn check_limits(&self, span: Span) -> Result<()> {
+        if self.instrs.len() > 100_000 {
+            return Err(self.error(
+                span,
+                "E0801",
+                "program exceeds instruction limit (100000);                  reduce function inlining or split layers",
+            ));
+        }
+        if self.next_reg > 8192 {
+            return Err(self.error(
+                span,
+                "E0801",
+                "program exceeds register limit (8192)",
+            ));
+        }
+        Ok(())
     }
     /// Allocate `count` consecutive registers (aggregate value).
     fn alloc_n(&mut self, count: u16) -> u16 {
         let base = self.next_reg;
-        self.next_reg += count;
+        self.next_reg = self.next_reg.saturating_add(count);
         base
     }
     fn copy_regs(&mut self, dst: u16, src: u16, width: u16) {
@@ -3322,6 +3762,7 @@ impl<'a> Compiler<'a> {
     fn compile_stmts(&mut self, stmts: &[Stmt]) -> Result<Option<(u16, Type)>> {
         for stmt in stmts {
             if let Some(span) = stmt_span(stmt) {
+                self.check_limits(span)?;
                 let (line, col) = self.map.line_col(self.source, span.start);
                 self.source_map
                     .push((self.instrs.len() as u32, line as u32, col as u32));
@@ -5504,6 +5945,50 @@ impl<'a> Compiler<'a> {
                 .push(Instr::PaletteSample(out, index as u8, t_reg));
             return Ok((out, Type::Color));
         }
+        if name == "sample_texture" || name == "sample_texture4" {
+            let slots =
+                self.reorder_args(span, name, &[("texture", false), ("p", false)], args)?;
+            let texture_expr = slots[0].expect("required argument checked");
+            let texture_name = match &texture_expr.kind {
+                ExprKind::Ident(n) => n.clone(),
+                _ => {
+                    return Err(self.error(
+                        texture_expr.span,
+                        "E0402",
+                        "argument 'texture' must be a texture name",
+                    ));
+                }
+            };
+            let Some(index) = self.textures.iter().position(|t| t.name == texture_name)
+            else {
+                return Err(self.error(
+                    texture_expr.span,
+                    "E0301",
+                    &format!("unknown texture '{texture_name}'"),
+                ));
+            };
+            let p_expr = slots[1].expect("required argument checked");
+            let (uv_reg, uv_ty) = self.compile_expr(p_expr)?;
+            if uv_ty != Type::Vec2 {
+                return Err(self.error(
+                    p_expr.span,
+                    "E0402",
+                    &format!("{name} argument 'p' expects vec2, got {}", uv_ty.name()),
+                ));
+            }
+            let out = self.alloc();
+            let kind = u8::from(name == "sample_texture4");
+            self.instrs
+                .push(Instr::SampleTexture(out, index as u8, uv_reg, kind));
+            return Ok((
+                out,
+                if kind == 1 {
+                    Type::Vec4
+                } else {
+                    Type::Color
+                },
+            ));
+        }
         if name == "sample_field" {
             let slots = self.reorder_args(span, name, &[("p", false)], args)?;
             let p_expr = slots[0].expect("required argument checked");
@@ -5534,6 +6019,7 @@ impl<'a> Compiler<'a> {
                 .iter()
                 .map(|(param_name, _)| (param_name.as_str(), false))
                 .collect();
+            self.check_limits(span)?;
             let slots = self.reorder_args(span, name, &params, args)?;
             if self.call_stack.iter().any(|n| n == name) {
                 return Err(self.error(
@@ -5735,7 +6221,9 @@ pub fn compile(source: &str) -> Result<Program> {
 
 pub fn compile_with(source: &str, overrides: &HashMap<String, String>) -> Result<Program> {
     let ast = parse(source)?;
-    compile_ast(source, &ast, overrides)
+    let program = compile_ast(source, &ast, overrides)?;
+    ensure_textures_loaded(&program)?;
+    Ok(program)
 }
 
 /// Wall-clock time spent in each compiler stage, measured inside
@@ -5761,6 +6249,7 @@ pub fn compile_timed(source: &str, opt_level: u8) -> Result<(Program, CompileSta
     let parse_time = started.elapsed();
     let started = std::time::Instant::now();
     let mut program = compile_ast(source, &ast, &HashMap::new())?;
+    ensure_textures_loaded(&program)?;
     let lower_time = started.elapsed();
     let started = std::time::Instant::now();
     optimize(&mut program, opt_level);
@@ -6422,6 +6911,27 @@ pub(crate) fn compile_ast(
             bail!("error[E0901]: duplicate layer name '{}'", layer.name);
         }
     }
+    if scene.textures.len() > 64 {
+        bail!("error[E0801]: too many textures (max 64)");
+    }
+    let mut textures: Vec<TextureResource> = Vec::new();
+    for decl in &scene.textures {
+        if decl.procedural.is_some() {
+            textures.push(generate_procedural_texture(decl)?);
+        } else {
+            textures.push(TextureResource {
+                name: decl.name.clone(),
+                path: decl.path.clone(),
+                procedural: None,
+                color_space: decl.color_space,
+                filter: decl.filter,
+                wrap: decl.wrap,
+                width: 0,
+                height: 0,
+                pixels: Vec::new(),
+            });
+        }
+    }
     let mut layers = Vec::new();
     let mut debug_source_map: Vec<SourceMapEntry> = Vec::new();
     for (layer_index, layer_ast) in scene.layers.iter().enumerate() {
@@ -6435,6 +6945,7 @@ pub(crate) fn compile_ast(
             structs: &ast.structs,
             function_index: &function_index,
             palettes: &scene.palettes,
+            textures: &textures,
             call_stack: Vec::new(),
             loops: Vec::new(),
             return_slot: None,
@@ -6497,6 +7008,7 @@ pub(crate) fn compile_ast(
                 structs: &ast.structs,
                 function_index: &function_index,
                 palettes: &scene.palettes,
+                textures: &textures,
                 call_stack: Vec::new(),
                 loops: Vec::new(),
                 return_slot: None,
@@ -6559,6 +7071,7 @@ pub(crate) fn compile_ast(
         animation: scene.animation,
         export_sequence: scene.export_sequence.clone(),
         scene3d,
+        textures,
         debug: DebugInfo {
             modules: ast.imports.iter().map(|i| i.display_path()).collect(),
             functions: ast
@@ -6625,6 +7138,15 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
     let function_index = build_function_index(&ast)?;
     validate_structs(&ast)?;
     validate_params(&ast, &HashMap::new())?;
+    let textures: Vec<TextureResource> = ast
+        .scene
+        .textures
+        .iter()
+        .map(|decl| TextureResource {
+            name: decl.name.clone(),
+            ..Default::default()
+        })
+        .collect();
     let mut warnings = Vec::new();
     for layer in &ast.scene.layers {
         let mut compiler = Compiler {
@@ -6637,6 +7159,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             structs: &ast.structs,
             function_index: &function_index,
             palettes: &ast.scene.palettes,
+            textures: &textures,
             call_stack: Vec::new(),
             loops: Vec::new(),
             return_slot: None,
@@ -6751,7 +7274,8 @@ fn instr_dest(instr: Instr) -> Option<u16> {
         | Instr::Member(r, _, _)
         | Instr::CallBuiltin(r, _, _, _)
         | Instr::PaletteSample(r, _, _)
-        | Instr::SampleField(r, _) => Some(r),
+        | Instr::SampleField(r, _)
+        | Instr::SampleTexture(r, ..) => Some(r),
         Instr::Jump(_)
         | Instr::JumpIfFalse(..)
         | Instr::StoreColor(_)
@@ -6777,6 +7301,7 @@ fn instr_sources(instr: Instr) -> Vec<u16> {
         | Instr::Member(_, a, _)
         | Instr::PaletteSample(_, _, a)
         | Instr::SampleField(_, a)
+        | Instr::SampleTexture(_, _, a, _)
         | Instr::JumpIfFalse(a, _)
         | Instr::StoreColor(a)
         | Instr::StoreAlpha(a)
@@ -6801,6 +7326,7 @@ fn rewrite_sources(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
         | Instr::Member(_, a, _)
         | Instr::PaletteSample(_, _, a)
         | Instr::SampleField(_, a)
+        | Instr::SampleTexture(_, _, a, _)
         | Instr::JumpIfFalse(a, _)
         | Instr::StoreColor(a)
         | Instr::StoreAlpha(a)
@@ -6850,6 +7376,7 @@ fn rewrite_dest(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
         | Instr::CallBuiltin(r, _, _, _)
         | Instr::PaletteSample(r, _, _)
         | Instr::SampleField(r, _) => *r = map(*r),
+        Instr::SampleTexture(r, ..) => *r = map(*r),
         _ => {}
     }
 }
@@ -7156,6 +7683,7 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
                         | Instr::LoadTime(..)
                         | Instr::PaletteSample(..)
                         | Instr::SampleField(..)
+                        | Instr::SampleTexture(..)
                 )
             {
                 Some(Lattice::Undef)
@@ -7361,6 +7889,14 @@ fn sccp_states(instrs: &[Instr], registers: u16, seed: u64) -> Vec<Option<Vec<La
     let width = registers.max(1) as usize;
     if blocks.is_empty() {
         return Vec::new();
+    }
+    // State is blocks x registers plus a per-instruction clone;
+    // skip SCCP (a pure optimization) past a bounded budget
+    // instead of allocating gigabytes on adversarial IR.
+    if instrs.len().saturating_mul(width) > 4_000_000
+        || blocks.len().saturating_mul(width) > 4_000_000
+    {
+        return vec![None; instrs.len()];
     }
     let mut entry: Vec<Vec<Lattice>> = vec![vec![Lattice::Undef; width]; blocks.len()];
     // Registers are zero-filled before each run.
@@ -7891,12 +8427,13 @@ fn optimize_instrs(
     level: u8,
     seed: u64,
     palette_count: usize,
+    texture_count: usize,
     allow_surface_output: bool,
 ) -> Vec<PassStats> {
     let mut report = Vec::new();
     if level == 0 {
         // Validation only.
-        let _ = verify_instrs(instrs, *registers, palette_count, allow_surface_output);
+        let _ = verify_instrs(instrs, *registers, palette_count, texture_count, allow_surface_output);
         report.push(PassStats {
             name: "validate".to_string(),
             before: instrs.len(),
@@ -7912,7 +8449,7 @@ fn optimize_instrs(
             let snapshot = instrs.clone();
             let snapshot_registers = *registers;
             let changed: usize = $body;
-            match verify_instrs(instrs, *registers, palette_count, allow_surface_output) {
+            match verify_instrs(instrs, *registers, palette_count, texture_count, allow_surface_output) {
                 Ok(()) => report.push(PassStats {
                     name: $name.to_string(),
                     before,
@@ -7964,7 +8501,7 @@ fn optimize_instrs(
             if changed == 0 {
                 break;
             }
-            if verify_instrs(instrs, *registers, palette_count, allow_surface_output).is_err() {
+            if verify_instrs(instrs, *registers, palette_count, texture_count, allow_surface_output).is_err() {
                 *instrs = snapshot;
                 break;
             }
@@ -8009,6 +8546,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
         }
     };
     let palette_count = program.palettes.len();
+    let texture_count = program.textures.len();
     let seed = program.seed;
     for layer in &mut program.layers {
         let stats = optimize_instrs(
@@ -8017,6 +8555,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
             level,
             seed,
             palette_count,
+            texture_count,
             false,
         );
         merge(stats);
@@ -8030,6 +8569,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
                     level,
                     seed,
                     palette_count,
+                    texture_count,
                     true,
                 );
                 texture.has_height = texture
@@ -8257,6 +8797,12 @@ pub fn encode(program: &Program) -> Vec<u8> {
 /// builtin ids >= 67, geometry builtins >= 75). Nothing is
 /// silently dropped.
 pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
+    if !program.textures.is_empty() {
+        bail!(
+            "error[E0801]: texture resources cannot be exported to .pfc v3; \
+             use the default v4 format"
+        );
+    }
     if program.animation.is_some() || program.export_sequence.is_some() {
         bail!(
             "error[E0801]: animation/export_sequence cannot be exported to \
@@ -8267,6 +8813,10 @@ pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
     let check_instrs = |instrs: &[Instr]| -> Result<()> {
         for instr in instrs {
             match instr {
+                Instr::SampleTexture(..) => bail!(
+                    "error[E0801]: sample_texture cannot be exported to \
+                     .pfc v3; use the default v4 format"
+                ),
                 Instr::LoadTime(..) => bail!(
                     "error[E0801]: time/frame/fps inputs cannot be exported to \
                      .pfc v3; use the default v4 format"
@@ -8406,6 +8956,13 @@ fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
         Instr::LoadTime(r, kind) => {
             out.push(29);
             reg(out, r);
+            out.push(kind);
+        }
+        Instr::SampleTexture(r, texture, uv, kind) => {
+            out.push(30);
+            reg(out, r);
+            out.push(texture);
+            reg(out, uv);
             out.push(kind);
         }
     }
@@ -8738,6 +9295,82 @@ fn decode_v3(data: &[u8]) -> Result<Program> {
     if r.pos != body.len() {
         bail!("trailing bytes in .pfc file");
     }
+    let textures = {
+        match sections.get(&16) {
+            None => {
+                if declared_textures > 0 {
+                    bail!("error[E0801]: .pfc v4 declares textures but has no texture section");
+                }
+                Vec::new()
+            }
+            Some(bytes) => {
+                let mut r = Reader { data: bytes, pos: 0 };
+                let count = r.count(bl::MAX_TEXTURES, 27, "textures")?;
+                if count != declared_textures {
+                    bail!("error[E0801]: .pfc v4 texture count disagrees with resources");
+                }
+                let mut textures = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let name = text(r.u32()?)?;
+                    let path_text = text(r.u32()?)?;
+                    let procedural_text = text(r.u32()?)?;
+                    let color_space = match r.u8()? {
+                        0 => TextureColorSpace::Srgb,
+                        1 => TextureColorSpace::Linear,
+                        other => bail!("error[E0801]: invalid texture color space {other}"),
+                    };
+                    let filter = match r.u8()? {
+                        0 => TextureFilter::Nearest,
+                        1 => TextureFilter::Linear,
+                        other => bail!("error[E0801]: invalid texture filter {other}"),
+                    };
+                    let wrap = match r.u8()? {
+                        0 => TextureWrap::Clamp,
+                        1 => TextureWrap::Repeat,
+                        2 => TextureWrap::Mirror,
+                        other => bail!("error[E0801]: invalid texture wrap {other}"),
+                    };
+                    let width = r.u32()?;
+                    let height = r.u32()?;
+                    if width > 4096
+                        || height > 4096
+                        || u64::from(width) * u64::from(height) > 16_777_216
+                    {
+                        bail!("error[E0801]: texture dimensions {width}x{height} exceed limits");
+                    }
+                    let pixel_count = r.count(16_777_216, 16, "texture pixels")?;
+                    if pixel_count as u64 != u64::from(width) * u64::from(height) {
+                        bail!("error[E0801]: texture pixel count disagrees with dimensions");
+                    }
+                    let mut pixels = Vec::with_capacity(pixel_count);
+                    for _ in 0..pixel_count {
+                        pixels.push(r.f32s::<4>()?);
+                    }
+                    textures.push(TextureResource {
+                        name,
+                        path: if path_text.is_empty() {
+                            None
+                        } else {
+                            Some(path_text)
+                        },
+                        procedural: if procedural_text.is_empty() {
+                            None
+                        } else {
+                            Some(procedural_text)
+                        },
+                        color_space,
+                        filter,
+                        wrap,
+                        width,
+                        height,
+                        pixels,
+                    });
+                }
+                r.done("textures")?;
+                textures
+            }
+        }
+    };
     let program = Program {
         name,
         width,
@@ -8755,6 +9388,7 @@ fn decode_v3(data: &[u8]) -> Result<Program> {
         animation: None,
         export_sequence: None,
         scene3d,
+        textures: Vec::new(),
         debug: DebugInfo::default(),
     };
     verify(&program)?;
@@ -8813,6 +9447,10 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
         }
         27 => Instr::LoadSurfacePos(r.u16()?),
         28 => Instr::LoadSurfaceNormal(r.u16()?),
+        30 => bail!(
+            "texture sample opcode in .pfc v3 file \
+             (requires bytecode v4); render from the .pf source"
+        ),
         29 => bail!(
             "animation time/frame/fps opcode in .pfc v3 file \
              (requires bytecode v4); render from the .pf source"
@@ -8827,6 +9465,7 @@ pub(crate) fn verify(program: &Program) -> Result<()> {
             &layer.instrs,
             layer.registers,
             program.palettes.len(),
+            program.textures.len(),
             false,
         )?;
         if !layer
@@ -8844,6 +9483,7 @@ pub(crate) fn verify(program: &Program) -> Result<()> {
                     &texture.instrs,
                     texture.registers,
                     program.palettes.len(),
+                    program.textures.len(),
                     true,
                 )?;
                 if !texture
@@ -8866,6 +9506,7 @@ fn verify_instrs(
     instrs: &[Instr],
     registers: u16,
     palette_count: usize,
+    texture_count: usize,
     allow_surface_output: bool,
 ) -> Result<()> {
     let check = |reg: u16| -> Result<()> {
@@ -8887,6 +9528,16 @@ fn verify_instrs(
                 check(r)?;
                 if kind > 2 {
                     bail!("invalid animation input kind {kind} (0=time, 1=frame, 2=fps)");
+                }
+            }
+            Instr::SampleTexture(a, texture, b, kind) => {
+                check(a)?;
+                check(b)?;
+                if texture as usize >= texture_count {
+                    bail!("texture index {texture} out of range");
+                }
+                if kind > 1 {
+                    bail!("invalid texture sample kind {kind} (0=color, 1=vec4)");
                 }
             }
             Instr::Move(a, b) | Instr::Neg(a, b) | Instr::Not(a, b) | Instr::SampleField(a, b) => {
@@ -9156,10 +9807,14 @@ pub fn program_features(program: &Program) -> u32 {
     if program.animation.is_some() || program.export_sequence.is_some() {
         features |= FEATURE_ANIMATION;
     }
+    if !program.textures.is_empty() {
+        features |= FEATURE_TEXTURES;
+    }
     let mut scan = |instrs: &[Instr]| {
         for instr in instrs {
             match instr {
                 Instr::LoadTime(..) => features |= FEATURE_ANIMATION,
+                Instr::SampleTexture(..) => features |= FEATURE_TEXTURES,
                 Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 75 => {
                     features |= FEATURE_GEOMETRY;
                 }
@@ -9401,6 +10056,17 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
             ));
         }
     }
+    let texture_strings: Vec<(u32, u32, u32)> = program
+        .textures
+        .iter()
+        .map(|t| {
+            (
+                intern(&t.name, &mut strings),
+                intern(t.path.as_deref().unwrap_or(""), &mut strings),
+                intern(t.procedural.as_deref().unwrap_or(""), &mut strings),
+            )
+        })
+        .collect();
     let constants = collect_constants(program);
 
     let mut sections: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -9491,7 +10157,7 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
     // 8 resources: declared counts cross-checked on decode.
     let mut w = BWriter::default();
     w.u32(program.palettes.len() as u32);
-    w.u32(0); // textures (texture slice)
+    w.u32(program.textures.len() as u32); // textures
     w.u32(0); // render targets (render-graph slice)
     match &program.particles {
         None => w.u8(0),
@@ -9631,6 +10297,34 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
     }
     sections.push((14, w.0));
 
+    // 16 textures: declarations + embedded linear pixels.
+    let mut w = BWriter::default();
+    w.u32(program.textures.len() as u32);
+    for (index, texture) in program.textures.iter().enumerate() {
+        w.u32(texture_strings[index].0);
+        w.u32(texture_strings[index].1);
+        w.u32(texture_strings[index].2);
+        w.u8(match texture.color_space {
+            TextureColorSpace::Srgb => 0,
+            TextureColorSpace::Linear => 1,
+        });
+        w.u8(match texture.filter {
+            TextureFilter::Nearest => 0,
+            TextureFilter::Linear => 1,
+        });
+        w.u8(match texture.wrap {
+            TextureWrap::Clamp => 0,
+            TextureWrap::Repeat => 1,
+            TextureWrap::Mirror => 2,
+        });
+        w.u32(texture.width);
+        w.u32(texture.height);
+        w.u32(texture.pixels.len() as u32);
+        for pixel in &texture.pixels {
+            w.f32s(pixel);
+        }
+    }
+    sections.push((16, w.0));
     sections.sort_by_key(|(id, _)| *id);
     let payload_len: usize = sections.iter().map(|(_, body)| 8 + body.len()).sum();
     let mut out = Vec::with_capacity(32 + payload_len + 32);
@@ -9706,6 +10400,16 @@ fn decode_instr_v4(r: &mut Reader, constants: &[TypedConst]) -> Result<Instr> {
                 bail!("error[E0801]: invalid animation input kind {kind} in .pfc v4");
             }
             Instr::LoadTime(reg, kind)
+        }
+        30 => {
+            let reg = r.u16()?;
+            let texture = r.u8()?;
+            let uv = r.u16()?;
+            let kind = r.u8()?;
+            if kind > 1 {
+                bail!("error[E0801]: invalid texture sample kind {kind} in .pfc v4");
+            }
+            Instr::SampleTexture(reg, texture, uv, kind)
         }
         // All other opcodes keep their v3 operand layout.
         _other => {
@@ -9786,7 +10490,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         if id & 0x8000_0000 != 0 {
             continue; // optional section: skip when unknown
         }
-        if !(1..=15).contains(&id) {
+        if !(1..=16).contains(&id) {
             bail!("error[E0801]: unknown required .pfc v4 section {id}");
         }
         if sections.insert(id, section).is_some() {
@@ -9985,7 +10689,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         metadata
     };
     // 8 resources.
-    let (particles, simulation) = {
+    let (particles, simulation, declared_textures) = {
         let mut r = section(8)?;
         let palette_count = r.u32()? as usize;
         let texture_count = r.u32()? as usize;
@@ -9993,8 +10697,11 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         if palette_count != palettes.len() {
             bail!("error[E0801]: .pfc v4 resource palette count disagrees with palettes");
         }
-        if texture_count > bl::MAX_TEXTURES || target_count > bl::MAX_RENDER_TARGETS {
-            bail!("error[E0801]: .pfc v4 texture/render-target count exceeds limit");
+        if target_count > bl::MAX_RENDER_TARGETS {
+            bail!("error[E0801]: .pfc v4 render-target count exceeds limit");
+        }
+        if texture_count > bl::MAX_TEXTURES {
+            bail!("error[E0801]: .pfc v4 texture count exceeds limit");
         }
         if texture_count > 0 && features & FEATURE_TEXTURES == 0 {
             bail!("error[E0801]: .pfc v4 declares textures without the texture feature flag");
@@ -10048,7 +10755,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
             other => bail!("error[E0801]: invalid simulation flag {other} in .pfc v4"),
         };
         r.done("resources")?;
-        (particles, simulation)
+        (particles, simulation, texture_count)
     };
     // 9 scene3d.
     let scene3d = {
@@ -10262,6 +10969,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         animation,
         export_sequence,
         scene3d,
+        textures,
         debug: DebugInfo {
             modules,
             functions,
@@ -10344,6 +11052,22 @@ pub fn inspect(program: &Program) -> String {
         out.push_str(&format!(
             "animation: {} fps, {} frames, export_sequence: {:?}\n",
             spec.fps, spec.frames, program.export_sequence
+        ));
+    }
+    for texture in &program.textures {
+        out.push_str(&format!(
+            "  texture {} {}x{} filter={:?} wrap={:?} color_space={:?} source={}\n",
+            texture.name,
+            texture.width,
+            texture.height,
+            texture.filter,
+            texture.wrap,
+            texture.color_space,
+            texture
+                .path
+                .as_deref()
+                .or(texture.procedural.as_deref())
+                .unwrap_or("")
         ));
     }
     out.push_str(&format!(
@@ -10647,6 +11371,16 @@ fn execute_instrs(
                     None => 0.0,
                 };
                 regs[out as usize] = Value::scalar(value);
+            }
+            Instr::SampleTexture(out, texture, uv_reg, _kind) => {
+                let uv = regs[uv_reg as usize].v;
+                let sampled = ctx
+                    .program
+                    .textures
+                    .get(texture as usize)
+                    .map(|resource| resource.sample(uv[0], uv[1]))
+                    .unwrap_or([1.0, 0.0, 1.0, 1.0]);
+                regs[out as usize] = Value { v: sampled };
             }
             Instr::Jump(target) => {
                 let target = target as usize;
@@ -11913,6 +12647,12 @@ pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static
         ),
         ("animation time/frame/fps", "yes", "yes", "yes"),
         (
+            "texture resources (sample_texture)",
+            "yes",
+            "no: explicit error",
+            "yes (host sample)",
+        ),
+        (
             "3D scenes (objects/materials)",
             "yes",
             "no: explicit error",
@@ -11983,6 +12723,13 @@ fn blend_mode_code(blend: &str) -> u32 {
 /// host post-processing (same code as CPU/JIT). 3D scenes and
 /// material textures are explicit errors here (auto falls back).
 pub fn emit_wgsl(program: &Program) -> Result<String> {
+    if !program.textures.is_empty() {
+        bail!(
+            "WGSL backend does not support texture resources yet ({} declared); \
+             use cpu/jit or auto (capability matrix: prismforge capabilities)",
+            program.textures.len()
+        );
+    }
     if let Some(scene) = &program.scene3d
         && !scene.objects.is_empty()
     {
@@ -14217,5 +14964,124 @@ scene "LoopPalette" {
         broken.layers[0].instrs = vec![Instr::CallBuiltin(0, 0, [0; 4], 0), Instr::StoreColor(0)];
         broken.layers[0].registers = 1;
         assert!(encode_checked(&broken).is_err(), "builtin argc");
+    }
+
+    #[test]
+    fn texture_resources_procedural_sampling_and_bytecode() {
+        // Example compiles, renders, round-trips through v4
+        // with embedded pixels; v3 rejects clearly.
+        let source = include_str!("../examples/textures.pf");
+        let program = compile(source).expect("textures example compiles");
+        assert_eq!(program.textures.len(), 3);
+        assert!(program.textures.iter().all(|t| !t.pixels.is_empty()));
+        let hash = framebuffer_hash(&render_scaled(&program, 64, 36));
+        let decoded = decode(&encode_checked(&program).unwrap()).expect("v4 textures");
+        assert_eq!(decoded.textures.len(), 3);
+        assert_eq!(framebuffer_hash(&render_scaled(&decoded, 64, 36)), hash);
+        let error = encode_v3_checked(&program).expect_err("v3 rejects textures");
+        assert!(error.to_string().contains("texture"), "{error}");
+        assert!(emit_wgsl(&program).is_err(), "GPU texture error is explicit");
+        // O0-O3 equivalence with texture sampling.
+        for level in 0..=3 {
+            let mut optimized = compile(source).unwrap();
+            optimize(&mut optimized, level);
+            assert_eq!(
+                framebuffer_hash(&render_scaled(&optimized, 64, 36)),
+                hash,
+                "O{level} changed texture program"
+            );
+        }
+        // Filter/wrap differences are real: nearest vs linear
+        // and clamp vs repeat render differently.
+        let variant = |filter: &str, wrap: &str| {
+            compile(&format!(
+                "scene \"t\" {{ resolution 32 x 32; \
+                 texture c {{ procedural checker; size 8 x 8; cells 2; \
+                 filter {filter}; wrap {wrap}; }} \
+                 layer m {{ color = sample_texture(c, uv * 2.7); }} }}"
+            ))
+            .unwrap()
+        };
+        let nearest = framebuffer_hash(&render(&variant("nearest", "repeat")));
+        let linear = framebuffer_hash(&render(&variant("linear", "repeat")));
+        let clamped = framebuffer_hash(&render(&variant("nearest", "clamp")));
+        assert_ne!(nearest, linear, "filter must matter");
+        assert_ne!(nearest, clamped, "wrap must matter");
+        // Sampler unit checks: repeat wraps, mirror folds,
+        // clamp sticks to the edge.
+        let tex = &variant("nearest", "repeat").textures[0];
+        assert_eq!(tex.sample(0.1, 0.1), tex.sample(1.1, 2.1));
+        let tex = &variant("nearest", "mirror").textures[0];
+        assert_eq!(tex.sample(0.1, 0.1), tex.sample(1.9, 0.1));
+        let tex = &variant("nearest", "clamp").textures[0];
+        assert_eq!(tex.sample(-5.0, 0.1), tex.sample(0.0, 0.1));
+        // Path textures need file-based compile; unknown
+        // texture and wrong uv type are diagnostics.
+        let error = compile(
+            "scene \"t\" { texture a { path \"a.png\"; } \
+             layer m { color = sample_texture(a, uv); } }",
+        )
+        .expect_err("path texture via source compile");
+        assert!(error.to_string().contains("file"), "{error}");
+        assert!(compile(
+            "scene \"t\" { layer m { color = sample_texture(nope, uv); } }"
+        )
+        .is_err());
+        assert!(compile(
+            "scene \"t\" { texture c { procedural checker; } \
+             layer m { color = sample_texture(c, 1.0); } }"
+        )
+        .is_err());
+        // Host-mediated loading: sRGB decode, traversal and
+        // absolute paths rejected.
+        let dir = std::env::temp_dir().join(format!("pf-tex-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut image = image::RgbaImage::new(2, 1);
+        image.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        image.put_pixel(1, 0, image::Rgba([0, 0, 255, 128]));
+        image.save(dir.join("asset.png")).unwrap();
+        let load = |path: &str| {
+            let mut program = compile_ast(
+                "scene \"t\" { layer m { color = #FF0000; } }",
+                &parse(&format!(
+                    "scene \"t\" {{ texture a {{ path \"{path}\"; }} \
+                     layer m {{ color = sample_texture(a, uv); }} }}"
+                ))
+                .unwrap(),
+                &HashMap::new(),
+            )
+            .unwrap();
+            load_texture_assets(&mut program, &dir).map(|()| program)
+        };
+        let program = load("asset.png").expect("asset loads");
+        let tex = &program.textures[0];
+        assert_eq!((tex.width, tex.height), (2, 1));
+        assert!((tex.pixels[0][0] - 1.0).abs() < 1e-6, "srgb red -> linear 1");
+        assert!((tex.pixels[1][3] - 128.0 / 255.0).abs() < 1e-6, "alpha kept");
+        assert!(load("../asset.png").is_err(), "traversal rejected");
+        assert!(load("/etc/passwd").is_err(), "absolute rejected");
+        assert!(load("missing.png").is_err(), "missing rejected");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exponential_inlining_hits_limit_not_oom() {
+        // Fuzz-found: a doubling call graph must produce a
+        // diagnostic at the instruction cap, not allocate
+        // gigabytes during lowering/optimization.
+        let mut source = String::from("fn f0(x: float) -> float { return x + 1.0; }\n");
+        for i in 1..18 {
+            source.push_str(&format!(
+                "fn f{i}(x: float) -> float {{ return f{}(x) + f{}(x); }}\n",
+                i - 1,
+                i - 1
+            ));
+        }
+        source.push_str(
+            "scene \"t\" { resolution 4 x 4; layer m { \
+             color = rgb(f17(uv.x), 0.0, 0.0); } }",
+        );
+        let error = compile(&source).expect_err("inlining explosion must be capped");
+        assert!(error.to_string().contains("limit"), "{error}");
     }
 }

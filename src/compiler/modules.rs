@@ -998,7 +998,16 @@ fn compile_inner(
         }
         hasher.finalize().to_hex().to_string()
     };
-    if let Some(cache) = loader.cache.as_deref_mut()
+    // Path textures are host assets outside the module hashes;
+    // bypass the whole-program cache so asset edits are seen.
+    let has_path_textures = modules[0]
+        .ast
+        .scene
+        .textures
+        .iter()
+        .any(|texture| texture.path.is_some());
+    if !has_path_textures
+        && let Some(cache) = loader.cache.as_deref_mut()
         && let Some(program) = cache.get_program(&program_key)
     {
         cache.last_hashes = loader.hashes.clone();
@@ -1179,6 +1188,9 @@ fn compile_inner(
 
     let mut program = crate::script::compile_ast(&merged_source, &merged, &translated_overrides)
         .map_err(|error| anyhow::anyhow!("{}", remap_diagnostic(&error.to_string(), &segments)))?;
+    // Host-mediated texture assets, relative to the entry file.
+    let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new("."));
+    crate::script::load_texture_assets(&mut program, base_dir)?;
     // Restore display names for exported imported params; hide
     // private imported params from reflection.
     program.params.retain(|info| {

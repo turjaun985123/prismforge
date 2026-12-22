@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — V3 P3 slice 3: texture resources
+
+- `texture name { path "assets/x.png"; color_space srgb|linear;
+  filter nearest|linear; wrap clamp|repeat|mirror; }` or
+  `procedural checker|gradient|noise; size W x H; cells N;
+  seed S; color_a/color_b`. Typed sampling:
+  `sample_texture(name, uv) -> color`,
+  `sample_texture4(name, uv) -> vec4`.
+- Host-mediated asset loading relative to the entry source:
+  absolute paths and traversal outside the project tree
+  rejected, 16 MiB / 4096px / 16M-pixel bounds, sRGB decoded
+  to linear. Plain source compile (Studio/playground) rejects
+  path textures clearly; procedural textures work everywhere.
+- CPU VM + JIT (host sampler, exact) support; GPU/WGSL
+  explicit capability error. `.pfc` v4 section 16 embeds
+  declarations + linear pixels (bytecode renders without
+  assets); v3 rejects. Example `examples/textures.pf`; CI
+  generates an asset with PrismForge itself and samples it.
+
 ## Unreleased — V3 P3 slice 2: fuzzing
 
 - Deterministic hand-rolled mutational fuzzer (`src/fuzz.rs`,

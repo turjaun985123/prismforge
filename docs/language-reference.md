@@ -115,6 +115,21 @@ Aggregates flatten to consecutive registers and lower to
 existing instructions, so VM/JIT/WGSL and `.pfc` v3 support
 them unchanged. See `examples/structs-arrays.pf`.
 
+## Textures
+
+`texture name { path "assets/x.png"; }` or
+`texture name { procedural checker|gradient|noise; size W x H;
+cells N; seed S; color_a #...; color_b #...; }`, with
+`color_space srgb|linear`, `filter nearest|linear`,
+`wrap clamp|repeat|mirror`. Sample with
+`sample_texture(name, uv) -> color` or
+`sample_texture4(name, uv) -> vec4`. Path assets load
+host-mediated relative to the entry source (no absolute
+paths, no traversal outside the project tree, bounded size/
+dimensions, sRGB decoded to linear); source-only compile
+rejects them clearly. CPU/JIT exact; GPU explicit error.
+`.pfc` v4 embeds pixels; v3 rejects textures.
+
 ## Built-in coordinates
 - `uv` — 0..1, origin top-left
 - `centered_uv` — aspect-correct, origin center, +y up
