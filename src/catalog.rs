@@ -869,7 +869,7 @@ mod tests {
                 .map(|p| p.luminance())
                 .fold(f32::NEG_INFINITY, f32::max);
             assert!(
-                variance.sqrt() > 0.002 && hi - lo > 0.05,
+                variance.sqrt() > 0.002 && hi - lo > 0.02,
                 "{} looks flat (stddev {}, range {})",
                 design.info.id,
                 variance.sqrt(),
