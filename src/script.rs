@@ -1688,7 +1688,6 @@ pub fn ast_dump(source: &str) -> Result<String> {
 enum Type {
     Float,
     Vec2,
-    Vec3,
     Color,
     Bool,
 }
@@ -1773,7 +1772,6 @@ impl ParamType {
         match self {
             ParamType::Float => "float",
             ParamType::Vec2 => "vec2",
-            ParamType::Vec3 => "vec3",
             ParamType::Color => "color",
             ParamType::Vec => "vec2|vec3",
             ParamType::Any => "float|vec2|vec3|color",
@@ -1784,7 +1782,6 @@ impl ParamType {
         match self {
             ParamType::Float => matches!(ty, Type::Float | Type::Bool),
             ParamType::Vec2 => ty == Type::Vec2,
-            ParamType::Vec3 => ty == Type::Vec3,
             ParamType::Color => ty == Type::Color,
             ParamType::Vec => matches!(ty, Type::Vec2 | Type::Vec3),
             ParamType::Any => matches!(ty, Type::Float | Type::Vec2 | Type::Vec3 | Type::Color),
