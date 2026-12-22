@@ -100,7 +100,10 @@ fn send(writer: &mut impl Write, value: &Value) -> Result<()> {
 }
 
 fn send_result(writer: &mut impl Write, id: &Value, result: Value) -> Result<()> {
-    send(writer, &json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    send(
+        writer,
+        &json!({"jsonrpc": "2.0", "id": id, "result": result}),
+    )
 }
 
 fn send_error(writer: &mut impl Write, id: &Value, code: i64, message: &str) -> Result<()> {
@@ -315,7 +318,8 @@ fn ident_at(toks: &[Tok], index: usize) -> Option<&Tok> {
 }
 
 fn is_sym(toks: &[Tok], index: usize, symbol: char) -> bool {
-    toks.get(index).is_some_and(|t| t.kind == TokKind::Sym(symbol))
+    toks.get(index)
+        .is_some_and(|t| t.kind == TokKind::Sym(symbol))
 }
 
 /// Scan a document for declarations: scene, layers, functions (with
@@ -351,8 +355,8 @@ fn declarations(source: &str) -> Vec<Decl> {
                         while j < toks.len() && !is_sym(&toks, j, ')') {
                             if let Some(param) = ident_at(&toks, j) {
                                 let param = param.clone();
-                                let type_tok = ident_at(&toks, j + 2)
-                                    .filter(|_| is_sym(&toks, j + 1, ':'));
+                                let type_tok =
+                                    ident_at(&toks, j + 2).filter(|_| is_sym(&toks, j + 1, ':'));
                                 let ty = match type_tok {
                                     Some(type_tok) => {
                                         j += 2;
@@ -375,11 +379,8 @@ fn declarations(source: &str) -> Vec<Decl> {
                         .iter()
                         .map(|(param, ty)| format!("{}: {ty}", param.text))
                         .collect();
-                    let signature = format!(
-                        "fn {}({}) -> {return_type}",
-                        name.text,
-                        labels.join(", ")
-                    );
+                    let signature =
+                        format!("fn {}({}) -> {return_type}", name.text, labels.join(", "));
                     let mut decl = Decl::new(&name, "function", signature.clone());
                     decl.signature = Some(signature);
                     decl.params = labels;
@@ -395,9 +396,12 @@ fn declarations(source: &str) -> Vec<Decl> {
             }
             "param" | "const" => {
                 if let Some(name) = ident_at(&toks, i + 1) {
-                    let kind = if tok.text == "param" { "param" } else { "const" };
-                    let type_tok = ident_at(&toks, i + 3)
-                        .filter(|_| is_sym(&toks, i + 2, ':'));
+                    let kind = if tok.text == "param" {
+                        "param"
+                    } else {
+                        "const"
+                    };
+                    let type_tok = ident_at(&toks, i + 3).filter(|_| is_sym(&toks, i + 2, ':'));
                     let detail = match type_tok {
                         Some(type_tok) => {
                             format!("{kind} {}: {}", name.text, type_tok.text)
@@ -668,7 +672,9 @@ fn rename_edits(
     new_name: &str,
 ) -> std::result::Result<Value, String> {
     if !is_valid_identifier(new_name) {
-        return Err(format!("'{new_name}' is not a valid PrismScript identifier"));
+        return Err(format!(
+            "'{new_name}' is not a valid PrismScript identifier"
+        ));
     }
     let Some((word, _, _, _)) = word_at(source, line, character) else {
         return Err("no identifier at the rename position".to_string());
@@ -678,9 +684,7 @@ fn rename_edits(
     }
     let edits: Vec<Value> = occurrences(source, &word)
         .into_iter()
-        .map(|(l, start, end)| {
-            json!({"range": range_json(l, start, end), "newText": new_name})
-        })
+        .map(|(l, start, end)| json!({"range": range_json(l, start, end), "newText": new_name}))
         .collect();
     if edits.is_empty() {
         return Err(format!("no occurrences of '{word}' in this document"));
@@ -793,21 +797,20 @@ fn signature_help(source: &str, line: u32, character: u32) -> Value {
     let Some((name, commas)) = enclosing_call(source, line, character) else {
         return Value::Null;
     };
-    let (label, params) =
-        if let Some(decl) = declarations(source)
-            .into_iter()
-            .find(|d| d.kind == "function" && d.name == name)
-        {
-            let label = decl.signature.unwrap_or(decl.detail);
-            (label, decl.params)
-        } else if let Some((builtin, min_args, max_args)) = builtin_lookup(&name) {
-            (
-                builtin_signature(builtin, min_args, max_args),
-                builtin_param_labels(builtin, min_args, max_args),
-            )
-        } else {
-            return Value::Null;
-        };
+    let (label, params) = if let Some(decl) = declarations(source)
+        .into_iter()
+        .find(|d| d.kind == "function" && d.name == name)
+    {
+        let label = decl.signature.unwrap_or(decl.detail);
+        (label, decl.params)
+    } else if let Some((builtin, min_args, max_args)) = builtin_lookup(&name) {
+        (
+            builtin_signature(builtin, min_args, max_args),
+            builtin_param_labels(builtin, min_args, max_args),
+        )
+    } else {
+        return Value::Null;
+    };
     let active = if params.is_empty() {
         0
     } else {
@@ -827,9 +830,7 @@ fn signature_help(source: &str, line: u32, character: u32) -> Value {
 }
 
 fn hover(source: &str, line: u32, character: u32) -> Value {
-    let markdown = |value: String| {
-        json!({"contents": {"kind": "markdown", "value": value}})
-    };
+    let markdown = |value: String| json!({"contents": {"kind": "markdown", "value": value}});
     if let Some((word, _, _, _)) = word_at(source, line, character) {
         if let Some(decl) = declarations(source).into_iter().find(|d| d.name == word) {
             let kind = decl.kind;
@@ -1163,9 +1164,7 @@ scene \"Demo\" {
     fn material_use_is_not_a_declaration() {
         let source = "scene \"S\" {\n    box b { material plaster; }\n}\n";
         assert!(
-            declarations(source)
-                .iter()
-                .all(|d| d.kind != "material"),
+            declarations(source).iter().all(|d| d.kind != "material"),
             "material use must not be scanned as a declaration"
         );
     }
@@ -1182,7 +1181,10 @@ scene \"Demo\" {
         };
         assert_eq!(find("fbm")["detail"], "fbm(p, [octaves])");
         assert_eq!(find("scene")["kind"], 14);
-        assert_eq!(find("wave")["detail"], "fn wave(p: vec2, amp: float) -> float");
+        assert_eq!(
+            find("wave")["detail"],
+            "fn wave(p: vec2, amp: float) -> float"
+        );
         assert_eq!(find("scale")["detail"], "param scale: float");
         assert_eq!(find("main")["detail"], "layer main");
         assert_eq!(find("uv")["kind"], 6);
@@ -1200,7 +1202,10 @@ scene \"Demo\" {
         assert_eq!(result["range"]["start"]["line"], 0);
         // Builtins have no in-document definition.
         let (line, col) = position_of("fbm(uv");
-        assert_eq!(definition(SAMPLE, "file:///demo.pf", line, col + 1), Value::Null);
+        assert_eq!(
+            definition(SAMPLE, "file:///demo.pf", line, col + 1),
+            Value::Null
+        );
     }
 
     #[test]
@@ -1213,7 +1218,10 @@ scene \"Demo\" {
             .map(|symbol| symbol["name"].as_str().unwrap())
             .collect();
         for expected in ["scale", "gain", "wave", "plaster", "Demo", "main"] {
-            assert!(names.contains(&expected), "missing symbol {expected}: {names:?}");
+            assert!(
+                names.contains(&expected),
+                "missing symbol {expected}: {names:?}"
+            );
         }
         // Function parameters and locals stay out of the outline.
         assert!(!names.contains(&"amp"));
@@ -1236,7 +1244,14 @@ scene \"Demo\" {
         assert!(rename_edits(SAMPLE, "file:///demo.pf", line, col + 1, "scene").is_err());
         let (scene_line, scene_col) = position_of("scene \"Demo\"");
         assert!(
-            rename_edits(SAMPLE, "file:///demo.pf", scene_line, scene_col + 1, "stage").is_err()
+            rename_edits(
+                SAMPLE,
+                "file:///demo.pf",
+                scene_line,
+                scene_col + 1,
+                "stage"
+            )
+            .is_err()
         );
     }
 
@@ -1249,7 +1264,10 @@ scene \"Demo\" {
             "fn wave(p: vec2, amp: float) -> float"
         );
         assert_eq!(help["activeParameter"], 1);
-        assert_eq!(help["signatures"][0]["parameters"][1]["label"], "amp: float");
+        assert_eq!(
+            help["signatures"][0]["parameters"][1]["label"],
+            "amp: float"
+        );
 
         let (line, col) = position_of("fbm(uv");
         let help = signature_help(SAMPLE, line, col + "fbm(".len() as u32);
@@ -1274,7 +1292,10 @@ scene \"Demo\" {
         let (line, col) = position_of("wave(uv");
         let result = hover(SAMPLE, line, col + 1);
         let value = result["contents"]["value"].as_str().unwrap();
-        assert!(value.contains("fn wave(p: vec2, amp: float) -> float"), "{value}");
+        assert!(
+            value.contains("fn wave(p: vec2, amp: float) -> float"),
+            "{value}"
+        );
     }
 
     #[test]
