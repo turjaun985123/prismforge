@@ -3620,7 +3620,14 @@ impl<'a> Compiler<'a> {
                 let value = self.compile_expr(arg)?;
                 let reg = self.scalar_lane(arg.span, value, name)?;
                 let out = self.trunc_reg(reg);
-                Ok((out, if name == "int" { Type::Int } else { Type::Float }))
+                Ok((
+                    out,
+                    if name == "int" {
+                        Type::Int
+                    } else {
+                        Type::Float
+                    },
+                ))
             }
             "vec4" => {
                 // Named form: vec4(x: .., y: .., z: .., w: ..).
@@ -3747,16 +3754,10 @@ impl<'a> Compiler<'a> {
                     }
                     return Ok((out, mat_ty));
                 }
-                if values.len() == dim * dim
-                    && values.iter().all(|value| value.1.is_scalar())
-                {
+                if values.len() == dim * dim && values.iter().all(|value| value.1.is_scalar()) {
                     // Column-major scalar list.
                     let columns: Vec<Vec<u16>> = (0..dim)
-                        .map(|column| {
-                            (0..dim)
-                                .map(|row| values[column * dim + row].0)
-                                .collect()
-                        })
+                        .map(|column| (0..dim).map(|row| values[column * dim + row].0).collect())
                         .collect();
                     return Ok(self.make_mat(columns));
                 }
@@ -3791,7 +3792,11 @@ impl<'a> Compiler<'a> {
                 Ok(self.make_mat(columns))
             }
             "mat3_translate" | "mat3_scale" | "mat4_translate" | "mat4_scale" => {
-                let param = if name.ends_with("translate") { "p" } else { "s" };
+                let param = if name.ends_with("translate") {
+                    "p"
+                } else {
+                    "s"
+                };
                 let slots = self.reorder_args(span, name, &[(param, false)], args)?;
                 let arg = slots[0].expect("required argument checked");
                 let (reg, ty) = self.compile_expr(arg)?;
@@ -3844,7 +3849,11 @@ impl<'a> Compiler<'a> {
                         "E0402",
                         &format!(
                             "{name} expects {}, got {}",
-                            if name.starts_with("mat3") { "vec2" } else { "vec3" },
+                            if name.starts_with("mat3") {
+                                "vec2"
+                            } else {
+                                "vec3"
+                            },
                             ty.name()
                         ),
                     )),
@@ -4043,12 +4052,7 @@ impl<'a> Compiler<'a> {
                 let arg = slot.expect("required argument checked");
                 let (reg, ty) = self.compile_expr(arg)?;
                 let expected = self.resolve_type(arg.span, param_ty)?;
-                self.check_assignable(
-                    arg.span,
-                    expected,
-                    ty,
-                    &format!("argument '{param_name}'"),
-                )?;
+                self.check_assignable(arg.span, expected, ty, &format!("argument '{param_name}'"))?;
                 bindings.push((param_name.clone(), (reg, expected, false)));
             }
             self.scopes.push(bindings.into_iter().collect());
@@ -4074,12 +4078,7 @@ impl<'a> Compiler<'a> {
                 )
             })?;
             let expected = self.resolve_type(span, &function.return_type)?;
-            self.check_assignable(
-                span,
-                expected,
-                ty,
-                &format!("function '{name}' return"),
-            )?;
+            self.check_assignable(span, expected, ty, &format!("function '{name}' return"))?;
             return Ok((reg, expected));
         }
         // V3 P2 special forms lowered to existing instructions:
@@ -4360,9 +4359,7 @@ impl ParamOverride {
             }
             ParamOverride::Int(value) => {
                 let reg = compiler.alloc();
-                compiler
-                    .instrs
-                    .push(Instr::ConstFloat(reg, value as f32));
+                compiler.instrs.push(Instr::ConstFloat(reg, value as f32));
                 (reg, Type::Int)
             }
             ParamOverride::Vec4(values) => {
@@ -4531,9 +4528,7 @@ fn validate_params(
                     info.ty
                 );
             }
-            (ExprKind::Bool(_), ty)
-                if !matches!(ty, Type::Bool | Type::Float | Type::Int) =>
-            {
+            (ExprKind::Bool(_), ty) if !matches!(ty, Type::Bool | Type::Float | Type::Int) => {
                 bail!(
                     "error[E0402]: param '{}' declared {} but its default is a bool",
                     info.name,
@@ -5405,9 +5400,7 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
                     _ => None,
                 },
                 53 => match (arg(0), arg(1), arg(2), arg(3)) {
-                    (Some(x), Some(y), Some(z), Some(w)) => {
-                        ConstVal::from_lanes([x, y, z, w])
-                    }
+                    (Some(x), Some(y), Some(z), Some(w)) => ConstVal::from_lanes([x, y, z, w]),
                     _ => None,
                 },
                 54 | 55 => arg(0).and_then(|v| ConstVal::from_lanes([v.trunc(); 4])),
@@ -8627,6 +8620,7 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
          fn hash21(p: vec2<f32>) -> f32 { var q = fract(p * vec2<f32>(123.34, 456.21)); q += dot(q, q + 45.32); return fract(q.x * q.y); }\n\
          fn vnoise(p: vec2<f32>) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), u.x), mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), u.x), u.y); }\n\
          fn fbm(p: vec2<f32>, octaves: f32) -> f32 { var value = 0.0; var amp = 0.5; var q = p; for (var i = 0; i < 12; i++) { if (f32(i) >= octaves) { break; } value += amp * vnoise(q); q *= 2.03; amp *= 0.5; } return value; }\n\
+         fn pf_hsv(h: f32, s: f32, v: f32) -> vec4<f32> { let hh = (h - floor(h)) * 6.0; let ss = clamp(s, 0.0, 1.0); let i = floor(hh); let f = hh - i; let p = v * (1.0 - ss); let q = v * (1.0 - ss * f); let t = v * (1.0 - ss * (1.0 - f)); var rgb = vec3<f32>(v, t, p); if (i == 1.0) { rgb = vec3<f32>(q, v, p); } else if (i == 2.0) { rgb = vec3<f32>(p, v, t); } else if (i == 3.0) { rgb = vec3<f32>(p, q, v); } else if (i == 4.0) { rgb = vec3<f32>(t, p, v); } else if (i == 5.0) { rgb = vec3<f32>(v, p, q); } return vec4<f32>(rgb, 1.0); }\n\
          @compute @workgroup_size(16, 16)\n\
          fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n\
          if (gid.x >= uniforms.width || gid.y >= uniforms.height) { return; }\n\
@@ -8777,6 +8771,7 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
                         }
                     }
                     "glow" => format!("vec4<f32>(exp(-abs({a}.x) / max({b}.x, 0.000001)))"),
+                    "hsv" => format!("pf_hsv({a}.x, {b}.x, {c}.x)"),
                     "sd_circle" => format!("vec4<f32>(length({a}.xy) - {b}.x)"),
                     "sdf_union" => format!("vec4<f32>(min({a}.x, {b}.x))"),
                     "sdf_intersection" => format!("vec4<f32>(max({a}.x, {b}.x))"),
@@ -10088,11 +10083,9 @@ scene "LoopPalette" {
     /// Render a 1x1 layer body and return its pixel (V3 P2 tests
     /// encode exact values into color channels).
     fn pixel_of(body: &str) -> (f32, f32, f32) {
-        let source = format!(
-            "scene \"t\" {{ resolution 1 x 1; seed 1; layer m {{ {body} }} }}"
-        );
-        let program = compile(&source)
-            .unwrap_or_else(|error| panic!("body {body} rejected: {error}"));
+        let source = format!("scene \"t\" {{ resolution 1 x 1; seed 1; layer m {{ {body} }} }}");
+        let program =
+            compile(&source).unwrap_or_else(|error| panic!("body {body} rejected: {error}"));
         let fb = render_scaled(&program, 1, 1);
         (fb.pixels[0].r, fb.pixels[0].g, fb.pixels[0].b)
     }
@@ -10137,9 +10130,7 @@ scene "LoopPalette" {
             "let a: int = 20000000; color = #FF0000;",
             "let a: bogus = 1.0; color = #FF0000;",
         ] {
-            let source = format!(
-                "scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}"
-            );
+            let source = format!("scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}");
             assert!(compile(&source).is_err(), "body {body} must be rejected");
         }
     }
@@ -10175,9 +10166,7 @@ scene "LoopPalette" {
             "let s = vec4(1.0) + vec3(1.0); color = #FF0000;",
             "color = vec4(1.0);",
         ] {
-            let source = format!(
-                "scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}"
-            );
+            let source = format!("scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}");
             assert!(compile(&source).is_err(), "body {body} must be rejected");
         }
     }
@@ -10224,9 +10213,7 @@ scene "LoopPalette" {
             "let p = mat3().w; color = #FF0000;",
             "let m: mat3 = mat4(); color = #FF0000;",
         ] {
-            let source = format!(
-                "scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}"
-            );
+            let source = format!("scene \"t\" {{ resolution 1 x 1; layer m {{ {body} }} }}");
             assert!(compile(&source).is_err(), "body {body} must be rejected");
         }
         // Flattened lowering: .pfc v3 roundtrip + O0-O3 identical.
