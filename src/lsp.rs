@@ -282,14 +282,14 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
     // working; qualified access needs no import).
     for namespace in types::STDLIB_NAMESPACES {
         let members = types::stdlib_namespace_members(namespace).unwrap_or(&[]);
-        if !seen.iter().any(|existing| existing == namespace) {
-            seen.push(namespace.to_string());
-            items.push(json!({
-                "label": namespace,
-                "kind": 9,
-                "detail": format!("stdlib namespace: {}", members.join(", ")),
-            }));
-        }
+        // Namespace item is pushed unconditionally: `noise` and
+        // `color` are also a builtin/variable, and both items are
+        // valid completions (different kinds).
+        items.push(json!({
+            "label": namespace,
+            "kind": 9,
+            "detail": format!("stdlib namespace: {}", members.join(", ")),
+        }));
         for member in members {
             let qualified = format!("{namespace}.{member}");
             if !seen.iter().any(|existing| existing == &qualified) {
@@ -1127,8 +1127,18 @@ scene \"Demo\" {
         };
         // Namespace item (Module kind) + qualified members grouped
         // by namespace, flat names still present.
-        assert_eq!(find("noise")["kind"], 9);
-        assert!(find("noise")["detail"].as_str().unwrap().contains("fbm"));
+        let namespace_item = items
+            .iter()
+            .find(|item| item["label"] == "noise" && item["kind"] == 9)
+            .expect("noise namespace completion item");
+        assert!(
+            namespace_item["detail"]
+                .as_str()
+                .unwrap()
+                .contains("fbm")
+        );
+        // Flat `noise` builtin item coexists with the namespace.
+        assert_eq!(find("noise")["kind"], 3);
         assert_eq!(find("noise.fbm")["detail"], "noise.fbm(p, [octaves])");
         assert_eq!(find("noise.fbm")["labelDetails"]["description"], "noise");
         assert_eq!(find("math.sin")["labelDetails"]["description"], "math");
