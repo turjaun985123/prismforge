@@ -3846,7 +3846,11 @@ impl<'a> Compiler<'a> {
         value_ty: Type,
     ) -> Result<()> {
         let lanes = parse_swizzle(field).ok_or_else(|| {
-            self.error(span, "E0402", &format!("{} has no member '{field}'", ty.name()))
+            self.error(
+                span,
+                "E0402",
+                &format!("{} has no member '{field}'", ty.name()),
+            )
         })?;
         if lanes.iter().any(|lane| usize::from(*lane) >= ty.lanes()) {
             return Err(self.error(
