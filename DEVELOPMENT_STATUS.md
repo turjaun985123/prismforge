@@ -81,6 +81,42 @@ Allocation evidence is the counting-allocator test in
 `src/script.rs` (steady-state allocations independent of pixel
 count, stack and heap scratch paths).
 
+### PR3 JIT callback cleanup + cache + differential
+No `Vec` in the JIT callback path (stack host-call arguments,
+stack register file <=64 registers); common math builtins inline
+in Cranelift IR or as direct scalar host calls (exact Rust `f32`
+semantics, pow not approximated), complex builtins keep the
+shared VM host fallback. Bounded LRU compile cache (capacity 8)
+keyed by optimized-IR hash + target features + compiler/Cranelift
+version, clearable with hit/miss/eviction stats; `render_jit`,
+`run --backend jit` and `watch --backend jit` reuse it. Cache
+hit/miss pixels bit-identical (asserted). Differential tests now
+cover every builtin, all blend modes, effects, params, nested
+branches/loops, odd/square resolutions; tolerance 1e-4, measured
+max diff vs VM 0.0 on every bench corpus entry.
+
+Measured (ci-jit run 51025485615, commit e77f415, AMD EPYC 9V74,
+160x90, -O2, threads=4, median of 3; bench JSON `jit.compile` /
+`jit.cached_compile` / `jit.render` vs `render_vm`):
+
+| entry | VM ms | JIT compile ms | cached compile ms | JIT render ms |
+|---|---:|---:|---:|---:|
+| tiny | 0.334 | 0.266 | 0.0011 | 0.181 |
+| stress | 26.435 | 7.645 | 0.0096 | 21.294 |
+| first | 0.467 | 0.343 | 0.0012 | 0.247 |
+| energy | 0.637 | 0.448 | 0.0014 | 0.346 |
+| warp | 2.729 | 0.463 | 0.0017 | 2.507 |
+| aurora | 3.792 | 1.304 | 0.0028 | 2.695 |
+| nebula | 4.879 | 0.706 | 0.0023 | 4.496 |
+| marble | 1.124 | 0.463 | 0.0014 | 0.901 |
+
+Cache hits cut repeat compile cost by ~240-800x on these entries
+(hash + lookup only). JIT render is faster than the VM on every
+2D entry in this run (1.08x-1.89x). No same-CPU before/after
+pair exists for the inlining change itself (the PR1 JIT bench ran
+on a Xeon 6975P-C), so no inlining speedup is claimed from
+cross-CPU numbers. 3D entries remain JIT-unavailable.
+
 ## V1 (complete, CI-verified)
 100 procedural generators, 50 palettes, batch/resume/similarity,
 contact sheets, metadata, SDF ray marching, formats

@@ -1790,9 +1790,7 @@ fn script_watch(
                         }
                         #[cfg(not(feature = "jit"))]
                         {
-                            eprintln!(
-                                "JIT support not compiled in; rebuild with --features jit"
-                            );
+                            eprintln!("JIT support not compiled in; rebuild with --features jit");
                             return Ok(());
                         }
                     } else {

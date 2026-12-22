@@ -297,10 +297,7 @@ fn host_signature(module: &JITModule) -> cranelift_codegen::ir::Signature {
     sig
 }
 
-fn scalar_signature(
-    module: &JITModule,
-    params: usize,
-) -> cranelift_codegen::ir::Signature {
+fn scalar_signature(module: &JITModule, params: usize) -> cranelift_codegen::ir::Signature {
     let mut sig = module.make_signature();
     for _ in 0..params {
         sig.params.push(AbiParam::new(types::F32));
@@ -1065,10 +1062,7 @@ impl Emitter<'_, '_> {
                 // step(edge, x): VM is x >= edge ? 1 : 0.
                 let edge = lane0(self, 0);
                 let x = lane0(self, 1);
-                let cond = self
-                    .fb
-                    .ins()
-                    .fcmp(FloatCC::GreaterThanOrEqual, x, edge);
+                let cond = self.fb.ins().fcmp(FloatCC::GreaterThanOrEqual, x, edge);
                 let one = self.fconst(1.0);
                 let zero = self.fconst(0.0);
                 let result = self.fb.ins().select(cond, one, zero);
@@ -1390,7 +1384,6 @@ scene "Control" {
         }
     }
 
-
     fn assert_jit_matches_vm_at(source: &str, name: &str, width: u32, height: u32) {
         let program = crate::script::compile(source).unwrap();
         let vm = crate::script::render_scaled(&program, width, height);
@@ -1419,7 +1412,10 @@ scene "Control" {
             ("exp", "rgb(exp(x * 0.5) * 0.4, uv.y, 0.25)"),
             ("sqrt", "rgb(sqrt(abs(x)), uv.y, 0.25)"),
             ("length", "rgb(length(p) * 0.6, uv.y, 0.25)"),
-            ("mix", "mix(#102040, #FF8040, clamp(x * 0.5 + 0.5, 0.0, 1.0))"),
+            (
+                "mix",
+                "mix(#102040, #FF8040, clamp(x * 0.5 + 0.5, 0.0, 1.0))",
+            ),
             ("clamp", "rgb(clamp(x, -0.5, 0.8), uv.y, 0.25)"),
             ("smoothstep", "rgb(smoothstep(-1.0, 1.0, x), uv.y, 0.25)"),
             ("vec2", "rgb(vec2(x, uv.y).x, vec2(uv.x).y, 0.25)"),
@@ -1433,38 +1429,80 @@ scene "Control" {
             ("tan", "rgb(tan(x * 0.7) * 0.4 + 0.5, uv.y, 0.25)"),
             ("atan2", "rgb(atan2(p.y, p.x) * 0.16 + 0.5, uv.y, 0.25)"),
             ("step", "rgb(step(0.2, x), uv.y, 0.25)"),
-            ("lerp", "lerp(#000000, #FFFFFF, clamp(uv.x + x * 0.1, 0.0, 1.0))"),
+            (
+                "lerp",
+                "lerp(#000000, #FFFFFF, clamp(uv.x + x * 0.1, 0.0, 1.0))",
+            ),
             ("remap", "rgb(remap(x, -1.0, 1.0, 0.0, 1.0), uv.y, 0.25)"),
-            ("luminance", "rgb(luminance(mix(#336699, #FFCC88, uv.x)), uv.y, 0.25)"),
+            (
+                "luminance",
+                "rgb(luminance(mix(#336699, #FFCC88, uv.x)), uv.y, 0.25)",
+            ),
             ("rgb", "rgb(uv.x, uv.y, clamp(x, 0.0, 1.0))"),
             ("hsv", "hsv(fract(x * 0.5 + 0.5), 0.7, 0.9)"),
-            ("vec3", "rgb(vec3(x, uv.y, 0.3).x, vec3(0.4).y, vec3(uv.x, uv.y, x).z)"),
+            (
+                "vec3",
+                "rgb(vec3(x, uv.y, 0.3).x, vec3(0.4).y, vec3(uv.x, uv.y, x).z)",
+            ),
             ("ceil", "rgb(ceil(x * 3.0) * 0.2 + 0.4, uv.y, 0.25)"),
             ("round", "rgb(round(x * 3.0) * 0.2 + 0.4, uv.y, 0.25)"),
             ("sign", "rgb(sign(x) * 0.5 + 0.5, uv.y, 0.25)"),
             ("log", "rgb(log(abs(x) + 0.1) * 0.4 + 0.5, uv.y, 0.25)"),
             ("saturate", "rgb(saturate(x), uv.y, 0.25)"),
             ("dot", "rgb(dot(p, vec2(0.6, 0.8)) * 0.5 + 0.5, uv.y, 0.25)"),
-            ("normalize", "rgb(normalize(p + vec2(0.1, 0.2)).x * 0.5 + 0.5, normalize(p + vec2(0.1)).y * 0.5 + 0.5, 0.25)"),
-            ("distance", "rgb(distance(p, vec2(0.2, -0.1)) * 0.6, uv.y, 0.25)"),
-            ("rotate", "rgb(rotate(p, x).x * 0.5 + 0.5, rotate(p, 0.7).y * 0.5 + 0.5, 0.25)"),
-            ("random", "rgb(random(vec2(floor(p.x * 4.0), floor(p.y * 4.0)), seed), uv.y, 0.25)"),
+            (
+                "normalize",
+                "rgb(normalize(p + vec2(0.1, 0.2)).x * 0.5 + 0.5, normalize(p + vec2(0.1)).y * 0.5 + 0.5, 0.25)",
+            ),
+            (
+                "distance",
+                "rgb(distance(p, vec2(0.2, -0.1)) * 0.6, uv.y, 0.25)",
+            ),
+            (
+                "rotate",
+                "rgb(rotate(p, x).x * 0.5 + 0.5, rotate(p, 0.7).y * 0.5 + 0.5, 0.25)",
+            ),
+            (
+                "random",
+                "rgb(random(vec2(floor(p.x * 4.0), floor(p.y * 4.0)), seed), uv.y, 0.25)",
+            ),
             ("worley", "rgb(worley(p * 3.0), uv.y, 0.25)"),
             ("ridged", "rgb(ridged(p * 2.0, octaves: 4), uv.y, 0.25)"),
-            ("curl", "rgb(curl(p * 2.0).x * 0.5 + 0.5, curl(p * 2.0).y * 0.5 + 0.5, 0.25)"),
+            (
+                "curl",
+                "rgb(curl(p * 2.0).x * 0.5 + 0.5, curl(p * 2.0).y * 0.5 + 0.5, 0.25)",
+            ),
             ("glow", "rgb(glow(abs(x), 0.4), uv.y, 0.25)"),
             ("sd_circle", "rgb(sd_circle(p, 0.5) + 0.5, uv.y, 0.25)"),
             ("sd_box", "rgb(sd_box(p, vec2(0.4, 0.3)) + 0.5, uv.y, 0.25)"),
             ("sd_ring", "rgb(sd_ring(p, 0.5, 0.1) + 0.5, uv.y, 0.25)"),
-            ("sd_segment", "rgb(sd_segment(p, vec2(-0.5, 0.0), vec2(0.5, 0.2), 0.05) + 0.5, uv.y, 0.25)"),
-            ("sdf_union", "rgb(sdf_union(x, uv.y - 0.5) + 0.5, uv.x, 0.25)"),
-            ("sdf_smooth_union", "rgb(sdf_smooth_union(x, uv.y - 0.5, 0.3) + 0.5, uv.x, 0.25)"),
-            ("sdf_intersection", "rgb(sdf_intersection(x, uv.y) + 0.5, uv.x, 0.25)"),
-            ("sdf_difference", "rgb(sdf_difference(x, uv.y) + 0.5, uv.x, 0.25)"),
+            (
+                "sd_segment",
+                "rgb(sd_segment(p, vec2(-0.5, 0.0), vec2(0.5, 0.2), 0.05) + 0.5, uv.y, 0.25)",
+            ),
+            (
+                "sdf_union",
+                "rgb(sdf_union(x, uv.y - 0.5) + 0.5, uv.x, 0.25)",
+            ),
+            (
+                "sdf_smooth_union",
+                "rgb(sdf_smooth_union(x, uv.y - 0.5, 0.3) + 0.5, uv.x, 0.25)",
+            ),
+            (
+                "sdf_intersection",
+                "rgb(sdf_intersection(x, uv.y) + 0.5, uv.x, 0.25)",
+            ),
+            (
+                "sdf_difference",
+                "rgb(sdf_difference(x, uv.y) + 0.5, uv.x, 0.25)",
+            ),
             ("float", "rgb(float(3) * 0.2 + x * 0.1, uv.y, 0.25)"),
             ("gradient", "gradient(ramp, clamp(x * 0.4 + 0.5, 0.0, 1.0))"),
             ("palette", "palette(ramp, uv.x)"),
-            ("domain_warp", "rgb(domain_warp(p, 1.5).x * 0.4 + 0.5, domain_warp(p, 1.5).y * 0.4 + 0.5, 0.25)"),
+            (
+                "domain_warp",
+                "rgb(domain_warp(p, 1.5).x * 0.4 + 0.5, domain_warp(p, 1.5).y * 0.4 + 0.5, 0.25)",
+            ),
         ];
         // The table must cover the whole builtin table except
         // sample_field, which needs a simulation (checked below).
@@ -1506,8 +1544,15 @@ scene "Control" {
     #[test]
     fn jit_matches_vm_on_blends_effects_params_and_nested_flow() {
         for blend in [
-            "normal", "additive", "screen", "multiply", "overlay", "soft_light",
-            "difference", "lighten", "darken",
+            "normal",
+            "additive",
+            "screen",
+            "multiply",
+            "overlay",
+            "soft_light",
+            "difference",
+            "lighten",
+            "darken",
         ] {
             let source = format!(
                 "scene \"Blend\" {{ resolution 96 x 54; background #202030; \
