@@ -534,9 +534,7 @@ fn hover(analysis: &Analysis, line: u32, character: u32) -> Value {
             .text
             .get(span.end..span.end + 1)
             .is_some_and(|next| next == ".");
-        if qualified_qualifier
-            && let Some(members) = types::stdlib_namespace_members(&word)
-        {
+        if qualified_qualifier && let Some(members) = types::stdlib_namespace_members(&word) {
             return markdown(format!(
                 "```prismscript\n{word}.member(...)\n```\n\n\
                  Stdlib namespace (no import needed; flat names also \
@@ -1179,7 +1177,8 @@ scene \"Demo\" {
             .as_str()
             .unwrap()
             .to_string();
-        assert!(text.contains("noise.fbm"), "{text}");
+        assert!(text.contains("Stdlib namespace"), "{text}");
+        assert!(text.contains("fbm"), "{text}");
         let fbm_at = source.find("fbm").unwrap() as u32 + 1;
         let text = hover(&analysis, 0, fbm_at)["contents"]["value"]
             .as_str()
