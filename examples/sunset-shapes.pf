@@ -1,0 +1,21 @@
+scene "Minimalist Sunset" {
+    resolution 1280 x 720;
+    background #F6E6CD;
+    circle sun {
+        position vec2(0.55, 0.25);
+        radius 0.32;
+        fill #E18B54;
+    }
+    rectangle ground {
+        position vec2(0.0, -0.75);
+        size vec2(2.0, 0.45);
+        fill #B86A4F;
+    }
+    ring halo {
+        position vec2(0.55, 0.25);
+        radius 0.45;
+        width 0.015;
+        fill #8A4B2A;
+    }
+    export "sunset-shapes.png";
+}

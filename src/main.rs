@@ -45,6 +45,9 @@ enum Command {
         output: Option<PathBuf>,
         #[arg(long)]
         overwrite: bool,
+        /// Parameter override, e.g. --param scale=6.0
+        #[arg(long = "param")]
+        params: Vec<String>,
     },
     /// Print typed IR for a PrismScript .pf program
     Ir { file: PathBuf },
@@ -294,7 +297,8 @@ fn main() -> Result<()> {
             file,
             output,
             overwrite,
-        } => script_run(&file, output.as_deref(), overwrite),
+            params,
+        } => script_run_params(&file, output.as_deref(), overwrite, &params),
         Command::Ir { file } => script_ir(&file),
         Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
@@ -1184,8 +1188,51 @@ fn compare_command(input: &Path, threshold: f32) -> Result<()> {
     Ok(())
 }
 
+pub fn load_script_source(file: &std::path::Path) -> Result<String> {
+    fn load(
+        file: &std::path::Path,
+        seen: &mut std::collections::HashSet<std::path::PathBuf>,
+        depth: usize,
+    ) -> Result<String> {
+        if depth > 16 {
+            anyhow::bail!("error[E0801]: import depth exceeds 16");
+        }
+        let canonical = file.canonicalize()?;
+        if !seen.insert(canonical.clone()) {
+            anyhow::bail!("error[E0901]: cyclic import of {}", file.display());
+        }
+        let source = std::fs::read_to_string(file)?;
+        let mut combined = String::new();
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("import ") {
+                let path = rest.trim().trim_end_matches(';').trim_matches('"');
+                let imported = file.parent().unwrap_or(std::path::Path::new(".")).join(path);
+                combined.push_str(&load(&imported, seen, depth + 1)?);
+                combined.push('\n');
+            } else {
+                combined.push_str(line);
+                combined.push('\n');
+            }
+        }
+        Ok(combined)
+    }
+    load(file, &mut std::collections::HashSet::new(), 0)
+}
+
+fn parse_param_overrides(params: &[String]) -> Result<std::collections::HashMap<String, String>> {
+    let mut map = std::collections::HashMap::new();
+    for param in params {
+        let Some((name, value)) = param.split_once('=') else {
+            anyhow::bail!("--param expects name=value, got {param}");
+        };
+        map.insert(name.to_string(), value.to_string());
+    }
+    Ok(map)
+}
+
 fn script_check(file: &std::path::Path) -> Result<()> {
-    let source = std::fs::read_to_string(file)?;
+    let source = load_script_source(file)?;
     let program = prismforge::script::compile(&source)?;
     println!(
         "ok: {:?} {}x{} seed {}",
@@ -1195,7 +1242,7 @@ fn script_check(file: &std::path::Path) -> Result<()> {
 }
 
 fn script_compile(file: &std::path::Path, output: Option<&std::path::Path>) -> Result<()> {
-    let source = std::fs::read_to_string(file)?;
+    let source = load_script_source(file)?;
     let program = prismforge::script::compile(&source)?;
     let bytes = prismforge::script::encode(&program);
     let out = output
@@ -1207,7 +1254,7 @@ fn script_compile(file: &std::path::Path, output: Option<&std::path::Path>) -> R
 }
 
 fn script_ir(file: &std::path::Path) -> Result<()> {
-    let source = std::fs::read_to_string(file)?;
+    let source = load_script_source(file)?;
     let program = prismforge::script::compile(&source)?;
     print!("{}", prismforge::script::print_ir(&program));
     Ok(())
@@ -1218,11 +1265,21 @@ fn script_run(
     output: Option<&std::path::Path>,
     overwrite: bool,
 ) -> Result<()> {
+    script_run_params(file, output, overwrite, &[])
+}
+
+fn script_run_params(
+    file: &std::path::Path,
+    output: Option<&std::path::Path>,
+    overwrite: bool,
+    params: &[String],
+) -> Result<()> {
+    let overrides = parse_param_overrides(params)?;
     let program = if file.extension().is_some_and(|e| e == "pfc") {
         prismforge::script::decode(&std::fs::read(file)?)?
     } else {
-        let source = std::fs::read_to_string(file)?;
-        prismforge::script::compile(&source)?
+        let source = load_script_source(file)?;
+        prismforge::script::compile_with(&source, &overrides)?
     };
     let started = Instant::now();
     let fb = prismforge::script::render(&program);

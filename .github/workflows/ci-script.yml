@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "src/script.rs"
+      - "src/serve.rs"
+      - "src/gpu.rs"
       - "src/main.rs"
       - "examples/**"
       - "Cargo.toml"
@@ -34,16 +36,19 @@ jobs:
       - name: Compile and render all examples
         run: |
           mkdir -p output/script/images
+          count=0
           for f in examples/*.pf; do
             name=$(basename "$f" .pf)
             ./target/release/prismforge check "$f"
             ./target/release/prismforge compile "$f" -o "output/script/$name.pfc"
-            ./target/release/prismforge render "output/script/$name.pfc" --overwrite
-            ./target/release/prismforge ir "$f" | head -5
+            ./target/release/prismforge run "output/script/$name.pfc" -o "output/script/images/$name.png" --overwrite
+            count=$((count+1))
           done
-          file first.png sunset.jpg energy.png marble.png rings.png
-          md5sum first.png sunset.jpg energy.png marble.png rings.png
-          mv first.png sunset.jpg energy.png marble.png rings.png output/script/images/
+          echo "examples rendered: $count"
+          file output/script/images/*.png | head -20
+          md5sum output/script/images/*.png
+          test "$(md5sum output/script/images/*.png | awk '{print $1}' | sort -u | wc -l)" -eq "$count"
+          ./target/release/prismforge run examples/warp.pf --param strength=3.5 -o output/script/images/warp-strong.png --overwrite
           ls -lh output/script output/script/images
       - uses: actions/upload-artifact@v4
         with:

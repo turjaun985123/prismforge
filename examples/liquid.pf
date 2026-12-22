@@ -1,0 +1,14 @@
+scene "Liquid Geometry" {
+    resolution 1280 x 720;
+    background #051522;
+    layer liquid {
+        let p = centered_uv;
+        let a = sd_circle(p - vec2(0.35, 0.0), 0.42);
+        let b = sd_circle(p + vec2(0.35, 0.0), 0.42);
+        let d = sdf_smooth_union(a, b, 0.28);
+        let mask = 1.0 - smoothstep(-0.004, 0.004, d);
+        let shade = clamp(0.65 - d * 1.4, 0.0, 1.0);
+        color = mix(#051522, mix(#0A6E63, #18D6C3, shade), mask);
+    }
+    export "liquid.png";
+}

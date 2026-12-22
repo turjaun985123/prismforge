@@ -1,0 +1,23 @@
+scene "Aurora Layers" {
+    resolution 1280 x 720;
+    seed 99;
+    background #020614;
+    layer stars {
+        blend screen;
+        let cell = vec2(floor(uv.x * 300.0), floor(uv.y * 170.0));
+        let star = step(0.997, random(cell, seed));
+        color = rgb(star, star, star);
+    }
+    layer curtains {
+        blend additive;
+        opacity 0.85;
+        var glow_total = 0.0;
+        for i in 0..3 {
+            let offset = float(i) * 0.18;
+            let wave = sin(centered_uv.x * 3.0 + offset * 9.0 + fbm(centered_uv * 2.0 + vec2(offset), octaves: 4) * 4.0);
+            glow_total += exp(-abs(centered_uv.y - 0.25 + offset - wave * 0.12) * 9.0);
+        }
+        color = mix(#0BFF9E, #7A4DFF, uv.x) * glow_total * 0.55;
+    }
+    export "aurora.png";
+}

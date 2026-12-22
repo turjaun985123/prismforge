@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0 — PrismForge V2 Milestone 2 (procedural art language)
+
+- Custom functions (typed, inlined, recursion rejected), var/assignment
+  ops, if/else, bounded for loops, comparisons and logical operators
+- param declarations with ranges + --param overrides, const, imports
+- palette declarations + gradient sampling, background, effects block
+  (exposure/contrast/saturation/vignette/bloom/grain)
+- Wider stdlib: tan/atan2/step/lerp/remap/luminance/rgb/hsv/vec3,
+  worley/ridged/curl/domain_warp/random, SDF functions
+- Bytecode format v2 with jumps, layers, palettes, params, effects
+- 10 working examples, all compiled and rendered in CI
+
 ## 0.9.0 — PrismForge V2 Milestone 1 (PrismScript)
 
 - Real compiler: lexer, parser, AST, static type checking, typed

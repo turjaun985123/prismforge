@@ -1,0 +1,17 @@
+param strength: float = 1.6 range(0.0, 4.0);
+fn marble(p: vec2) -> float {
+    let q = domain_warp(p, strength);
+    let n = fbm(q * 2.0, octaves: 6);
+    return exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 5.0);
+}
+scene "Warped Marble" {
+    resolution 1280 x 720;
+    seed 777;
+    background #0A0603;
+    palette gold { #160D03, #8A5A1E, #FFCE62, #FFF3D6 }
+    layer veins {
+        color = gradient(gold, marble(centered_uv * 2.0));
+    }
+    effects { vignette(0.25); }
+    export "warp.png";
+}

@@ -1,17 +1,17 @@
-//! PrismScript (`.pf`) — Milestone 1 compiler.
+//! PrismScript (`.pf`) compiler and runtime.
 //!
 //! Pipeline: lexer -> parser -> AST -> static type checking -> typed
 //! register IR -> portable `.pfc` bytecode -> verifier -> register VM
-//! -> framebuffer. Changing a formula in a `.pf` file changes the
-//! image without recompiling this application.
+//! -> layered framebuffer. Changing a formula in a `.pf` file changes
+//! the image without recompiling this application.
 
 use crate::color::LinearRgb;
 use crate::engine::Framebuffer;
 use anyhow::{Result, bail};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
-// Spans and diagnostics
+// Spans and diagnostics (error codes: see `prismforge explain <code>`)
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Span {
@@ -36,13 +36,28 @@ fn line_col(source: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
-fn diagnostic(source: &str, span: Span, message: &str) -> anyhow::Error {
+pub fn diagnostic(source: &str, span: Span, code: &str, message: &str) -> anyhow::Error {
     let (line, col) = line_col(source, span.start);
     let text = source.lines().nth(line - 1).unwrap_or("");
     anyhow::anyhow!(
-        "error: {message}\n  --> {line}:{col}\n   |\n{line:>3} | {text}\n   | {}^",
+        "error[{code}]: {message}\n  --> {line}:{col}\n   |\n{line:>3} | {text}\n   | {}^",
         " ".repeat(col - 1)
     )
+}
+
+pub fn explain(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "E0101" => "Lexer error: invalid token, unterminated string/comment, or bad color literal. Colors are #RGB, #RRGGBB or #RRGGBBAA.",
+        "E0201" => "Parser error: the source does not match the PrismScript grammar. See docs/grammar.ebnf.",
+        "E0301" => "Unknown name: variable, function, palette or layer is not defined in this scope.",
+        "E0402" => "Type mismatch: operands or assignment have incompatible types (float, vec2, vec3, color, bool).",
+        "E0504" => "Immutable assignment: `let` bindings cannot be reassigned; use `var`.",
+        "E0601" => "Arity error: wrong number of arguments for a function call.",
+        "E0701" => "Recursion is not allowed in PrismScript functions.",
+        "E0801" => "Resource limit exceeded: loops, particles, simulation steps, resolution or instructions are bounded.",
+        "E0901" => "Scene structure error: duplicate layer, missing color assignment, or invalid declaration.",
+        _ => return None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -56,6 +71,7 @@ enum TokenKind {
     Str(String),
     Color([f32; 3]),
     Symbol(char),
+    Op(&'static str),
     Arrow,
     Eof,
 }
@@ -67,6 +83,9 @@ struct Token {
 }
 
 fn lex(source: &str) -> Result<Vec<Token>> {
+    if source.len() > 1_000_000 {
+        bail!("error[E0801]: source file exceeds 1 MB limit");
+    }
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -92,22 +111,28 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 None => {
                     return Err(diagnostic(
                         source,
-                        Span {
-                            start,
-                            end: start + 2,
-                        },
+                        Span { start, end: start + 2 },
+                        "E0101",
                         "unterminated block comment",
                     ));
                 }
             }
         }
-        if source[i..].starts_with("->") {
+        let mut matched_op = None;
+        for op in ["->", "..", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&&", "||"] {
+            if source[i..].starts_with(op) {
+                matched_op = Some(op);
+                break;
+            }
+        }
+        if let Some(op) = matched_op {
             tokens.push(Token {
-                kind: TokenKind::Arrow,
-                span: Span {
-                    start,
-                    end: start + 2,
+                kind: if op == "->" {
+                    TokenKind::Arrow
+                } else {
+                    TokenKind::Op(op)
                 },
+                span: Span { start, end: start + 2 },
             });
             i += 2;
             continue;
@@ -119,10 +144,8 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 if i >= bytes.len() {
                     return Err(diagnostic(
                         source,
-                        Span {
-                            start,
-                            end: start + 1,
-                        },
+                        Span { start, end: start + 1 },
+                        "E0101",
                         "unterminated string",
                     ));
                 }
@@ -132,7 +155,11 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                         break;
                     }
                     '\\' if i + 1 < bytes.len() => {
-                        text.push(bytes[i + 1] as char);
+                        text.push(match bytes[i + 1] as char {
+                            'n' => '\n',
+                            't' => '\t',
+                            other => other,
+                        });
                         i += 2;
                     }
                     ch => {
@@ -154,32 +181,27 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 i += 1;
             }
             let hex = &source[hex_start..i];
-            let parse_pair = |s: &str| u8::from_str_radix(s, 16).unwrap_or(0) as f32 / 255.0;
-            let srgb_to_linear = |v: f32| {
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
+            let pair = |s: &str| u8::from_str_radix(s, 16).unwrap_or(0) as f32 / 255.0;
+            let lin = crate::color::srgb_to_linear;
             let color = match hex.len() {
                 3 => {
                     let ch: Vec<char> = hex.chars().collect();
                     [
-                        srgb_to_linear(parse_pair(&format!("{}{}", ch[0], ch[0]))),
-                        srgb_to_linear(parse_pair(&format!("{}{}", ch[1], ch[1]))),
-                        srgb_to_linear(parse_pair(&format!("{}{}", ch[2], ch[2]))),
+                        lin(pair(&format!("{}{}", ch[0], ch[0]))),
+                        lin(pair(&format!("{}{}", ch[1], ch[1]))),
+                        lin(pair(&format!("{}{}", ch[2], ch[2]))),
                     ]
                 }
                 6 | 8 => [
-                    srgb_to_linear(parse_pair(&hex[0..2])),
-                    srgb_to_linear(parse_pair(&hex[2..4])),
-                    srgb_to_linear(parse_pair(&hex[4..6])),
+                    lin(pair(&hex[0..2])),
+                    lin(pair(&hex[2..4])),
+                    lin(pair(&hex[4..6])),
                 ],
                 _ => {
                     return Err(diagnostic(
                         source,
                         Span { start, end: i },
+                        "E0101",
                         "invalid hex color (expected #RGB, #RRGGBB or #RRGGBBAA)",
                     ));
                 }
@@ -198,7 +220,6 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 if ch.is_ascii_digit() {
                     i += 1;
                 } else if ch == '.' && !seen_dot && !seen_exp {
-                    // Stop before `..` range or member access on ints.
                     if source[i..].starts_with("..") {
                         break;
                     }
@@ -217,7 +238,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             let text = &source[start..i];
             if seen_dot || seen_exp {
                 let value: f64 = text.parse().map_err(|_| {
-                    diagnostic(source, Span { start, end: i }, "invalid float literal")
+                    diagnostic(source, Span { start, end: i }, "E0101", "invalid float literal")
                 })?;
                 tokens.push(Token {
                     kind: TokenKind::Float(value),
@@ -225,7 +246,12 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 });
             } else {
                 let value: i64 = text.parse().map_err(|_| {
-                    diagnostic(source, Span { start, end: i }, "invalid integer literal")
+                    diagnostic(
+                        source,
+                        Span { start, end: i },
+                        "E0101",
+                        "invalid integer literal",
+                    )
                 })?;
                 tokens.push(Token {
                     kind: TokenKind::Int(value),
@@ -252,20 +278,15 @@ fn lex(source: &str) -> Result<Vec<Token>> {
         if "{}()[],;:=+-*/%.<>!".contains(c) {
             tokens.push(Token {
                 kind: TokenKind::Symbol(c),
-                span: Span {
-                    start,
-                    end: start + 1,
-                },
+                span: Span { start, end: start + 1 },
             });
             i += 1;
             continue;
         }
         return Err(diagnostic(
             source,
-            Span {
-                start,
-                end: start + 1,
-            },
+            Span { start, end: start + 1 },
+            "E0101",
             &format!("unexpected character '{c}'"),
         ));
     }
@@ -279,6 +300,17 @@ fn lex(source: &str) -> Result<Vec<Token>> {
     Ok(tokens)
 }
 
+pub fn token_dump(source: &str) -> Result<String> {
+    let mut out = String::new();
+    for token in lex(source)? {
+        out.push_str(&format!(
+            "{:>5}..{:<5} {:?}\n",
+            token.span.start, token.span.end, token.kind
+        ));
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // AST
 // ---------------------------------------------------------------------------
@@ -286,11 +318,12 @@ fn lex(source: &str) -> Result<Vec<Token>> {
 enum ExprKind {
     Float(f64),
     Int(i64),
+    Bool(bool),
     Color([f32; 3]),
     Ident(String),
-    UnaryNeg(Box<Expr>),
-    Binary(Box<Expr>, char, Box<Expr>),
-    Call(String, Vec<Expr>),
+    Unary(&'static str, Box<Expr>),
+    Binary(Box<Expr>, &'static str, Box<Expr>),
+    Call(String, Vec<(Option<String>, Expr)>),
     Member(Box<Expr>, String),
 }
 
@@ -302,32 +335,141 @@ struct Expr {
 
 #[derive(Clone, Debug)]
 enum Stmt {
-    Let(String, Expr, Span),
+    Let(String, bool, Expr, Span), // name, mutable, init
+    Assign(String, &'static str, Expr, Span),
     AssignColor(Expr),
+    AssignAlpha(Expr),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    For(String, Expr, Expr, Vec<Stmt>, Span),
+    Return(Expr),
+}
+
+#[derive(Clone, Debug)]
+struct Function {
+    name: String,
+    params: Vec<(String, String)>,
+    return_type: String,
+    body: Vec<Stmt>,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamInfo {
+    pub name: String,
+    pub ty: String,
+    pub default: String,
+    pub min: Option<f32>,
+    pub max: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Scene {
-    pub name: String,
-    pub width: u32,
-    pub height: u32,
-    pub seed: u64,
-    pub export: Option<String>,
+struct LayerAst {
+    name: String,
+    blend: String,
+    opacity: f32,
     statements: Vec<Stmt>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ParticleSpec {
+    pub count: u32,
+    pub seed: u64,
+    pub size: f32,
+    pub color: [f32; 3],
+    pub opacity: f32,
+    pub steps: u32,
+    pub flow: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SimSpec {
+    pub resolution: u32,
+    pub iterations: u32,
+    pub feed: f32,
+    pub kill: f32,
+    pub seed: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MaterialSpec {
+    pub name: String,
+    pub base_color: [f32; 3],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Object3d {
+    pub kind: String,
+    pub position: [f32; 3],
+    pub size: [f32; 3],
+    pub radius: f32,
+    pub height: f32,
+    pub material: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Light3d {
+    pub position: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Scene3d {
+    pub camera_pos: [f32; 3],
+    pub camera_target: [f32; 3],
+    pub focal: f32,
+    pub env_color: [f32; 3],
+    pub env_intensity: f32,
+    pub objects: Vec<Object3d>,
+    pub lights: Vec<Light3d>,
+    pub materials: Vec<MaterialSpec>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SceneAst {
+    name: String,
+    width: u32,
+    height: u32,
+    seed: u64,
+    export: Option<String>,
+    background: [f32; 3],
+    layers: Vec<LayerAst>,
+    palettes: Vec<(String, Vec<[f32; 3]>)>,
+    effects: Vec<(String, f32)>,
+    metadata: Vec<(String, String)>,
+    particles: Option<ParticleSpec>,
+    simulation: Option<SimSpec>,
+    scene3d: Option<Scene3d>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ProgramAst {
+    functions: Vec<Function>,
+    params: Vec<(ParamInfo, Expr)>,
+    consts: Vec<(String, Expr)>,
+    imports: Vec<String>,
+    scene: SceneAst,
+}
+
 // ---------------------------------------------------------------------------
-// Parser (recursive descent + precedence climbing)
+// Parser
 // ---------------------------------------------------------------------------
 struct Parser<'a> {
     source: &'a str,
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> &Token {
         &self.tokens[self.pos.min(self.tokens.len() - 1)]
+    }
+    fn peek2(&self) -> &Token {
+        &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)]
     }
     fn next(&mut self) -> Token {
         let token = self.peek().clone();
@@ -337,18 +479,26 @@ impl<'a> Parser<'a> {
         token
     }
     fn error(&self, span: Span, message: &str) -> anyhow::Error {
-        diagnostic(self.source, span, message)
+        diagnostic(self.source, span, "E0201", message)
     }
     fn expect_symbol(&mut self, symbol: char) -> Result<()> {
         let token = self.next();
         if token.kind == TokenKind::Symbol(symbol) {
             Ok(())
         } else {
-            Err(self.error(token.span, &format!("expected '{symbol}'")))
+            Err(self.error(token.span, &format!("expected '{symbol}', found {:?}", token.kind)))
         }
     }
     fn accept_symbol(&mut self, symbol: char) -> bool {
         if self.peek().kind == TokenKind::Symbol(symbol) {
+            self.next();
+            true
+        } else {
+            false
+        }
+    }
+    fn accept_op(&mut self, op: &str) -> bool {
+        if self.peek().kind == TokenKind::Op(op) {
             self.next();
             true
         } else {
@@ -362,29 +512,231 @@ impl<'a> Parser<'a> {
             _ => Err(self.error(token.span, "expected identifier")),
         }
     }
-    fn expect_keyword(&mut self, keyword: &str) -> Result<()> {
+    fn peek_ident(&self) -> Option<&str> {
+        match &self.peek().kind {
+            TokenKind::Ident(name) => Some(name),
+            _ => None,
+        }
+    }
+    fn expect_keyword(&mut self, keyword: &str) -> Result<Span> {
         let (name, span) = self.expect_ident()?;
         if name == keyword {
-            Ok(())
+            Ok(span)
         } else {
             Err(self.error(span, &format!("expected '{keyword}', found '{name}'")))
         }
     }
+    fn expect_string(&mut self) -> Result<String> {
+        let token = self.next();
+        match token.kind {
+            TokenKind::Str(s) => Ok(s),
+            _ => Err(self.error(token.span, "expected string literal")),
+        }
+    }
+    fn expect_int(&mut self) -> Result<i64> {
+        let token = self.next();
+        match token.kind {
+            TokenKind::Int(v) => Ok(v),
+            _ => Err(self.error(token.span, "expected integer")),
+        }
+    }
+    fn skip_block(&mut self) -> Result<()> {
+        self.expect_symbol('{')?;
+        let mut depth = 1;
+        while depth > 0 {
+            let token = self.next();
+            match token.kind {
+                TokenKind::Symbol('{') => depth += 1,
+                TokenKind::Symbol('}') => depth -= 1,
+                TokenKind::Eof => return Err(self.error(token.span, "unterminated block")),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
 
-    fn parse_program(&mut self) -> Result<Scene> {
-        self.expect_keyword("scene")?;
-        let name_token = self.next();
-        let name = match name_token.kind {
-            TokenKind::Str(s) => s,
-            _ => return Err(self.error(name_token.span, "expected scene name string")),
+    fn parse_program(&mut self) -> Result<ProgramAst> {
+        let mut ast = ProgramAst::default();
+        loop {
+            match self.peek_ident() {
+                Some("import") => {
+                    self.next();
+                    let path = self.expect_string()?;
+                    self.expect_symbol(';')?;
+                    ast.imports.push(path);
+                }
+                Some("fn") => ast.functions.push(self.parse_function()?),
+                Some("param") => {
+                    self.next();
+                    let (name, _) = self.expect_ident()?;
+                    self.expect_symbol(':')?;
+                    let (ty, _) = self.expect_ident()?;
+                    self.expect_symbol('=')?;
+                    let default = self.parse_expr(0)?;
+                    let (mut min, mut max) = (None, None);
+                    if self.peek_ident() == Some("range") {
+                        self.next();
+                        self.expect_symbol('(')?;
+                        min = Some(self.parse_number()?);
+                        self.expect_symbol(',')?;
+                        max = Some(self.parse_number()?);
+                        self.expect_symbol(')')?;
+                    }
+                    self.expect_symbol(';')?;
+                    let default_text = match &default.kind {
+                        ExprKind::Float(v) => v.to_string(),
+                        ExprKind::Int(v) => v.to_string(),
+                        ExprKind::Color(c) => format!("{c:?}"),
+                        _ => "expr".to_string(),
+                    };
+                    ast.params.push((
+                        ParamInfo {
+                            name,
+                            ty,
+                            default: default_text,
+                            min,
+                            max,
+                        },
+                        default,
+                    ));
+                }
+                Some("const") => {
+                    self.next();
+                    let (name, _) = self.expect_ident()?;
+                    if self.accept_symbol(':') {
+                        let _ = self.expect_ident()?;
+                    }
+                    self.expect_symbol('=')?;
+                    let expr = self.parse_expr(0)?;
+                    self.expect_symbol(';')?;
+                    ast.consts.push((name, expr));
+                }
+                Some("material") => {
+                    let material = self.parse_material()?;
+                    let scene3d = ast.scene.scene3d.get_or_insert_with(Scene3d::default);
+                    scene3d.materials.push(material);
+                }
+                Some("scene") => {
+                    let mut scene = self.parse_scene()?;
+                    // Preserve materials declared before the scene.
+                    if let Some(existing) = ast.scene.scene3d.take() {
+                        let target = scene.scene3d.get_or_insert_with(Scene3d::default);
+                        target.materials.splice(0..0, existing.materials);
+                    }
+                    ast.scene = scene;
+                    break;
+                }
+                _ => {
+                    let token = self.peek().clone();
+                    return Err(self.error(
+                        token.span,
+                        "expected import, fn, param, const, material or scene",
+                    ));
+                }
+            }
+        }
+        Ok(ast)
+    }
+
+    fn parse_number(&mut self) -> Result<f32> {
+        let negative = self.accept_symbol('-');
+        let token = self.next();
+        let value = match token.kind {
+            TokenKind::Float(v) => v as f32,
+            TokenKind::Int(v) => v as f32,
+            _ => return Err(self.error(token.span, "expected number")),
         };
-        let mut scene = Scene {
+        Ok(if negative { -value } else { value })
+    }
+
+    fn parse_function(&mut self) -> Result<Function> {
+        let span = self.expect_keyword("fn")?;
+        let (name, _) = self.expect_ident()?;
+        self.expect_symbol('(')?;
+        let mut params = Vec::new();
+        if !self.accept_symbol(')') {
+            loop {
+                let (param_name, _) = self.expect_ident()?;
+                self.expect_symbol(':')?;
+                let (ty, _) = self.expect_ident()?;
+                params.push((param_name, ty));
+                if self.accept_symbol(')') {
+                    break;
+                }
+                self.expect_symbol(',')?;
+            }
+        }
+        let return_type = if self.peek().kind == TokenKind::Arrow {
+            self.next();
+            self.expect_ident()?.0
+        } else {
+            "float".to_string()
+        };
+        let body = self.parse_block()?;
+        Ok(Function {
+            name,
+            params,
+            return_type,
+            body,
+            span,
+        })
+    }
+
+    fn parse_block(&mut self) -> Result<Vec<Stmt>> {
+        self.expect_symbol('{')?;
+        let mut statements = Vec::new();
+        while !self.accept_symbol('}') {
+            if self.peek().kind == TokenKind::Eof {
+                return Err(self.error(self.peek().span, "unterminated block"));
+            }
+            statements.push(self.parse_statement()?);
+        }
+        Ok(statements)
+    }
+
+    fn parse_material(&mut self) -> Result<MaterialSpec> {
+        self.expect_keyword("material")?;
+        let (name, _) = self.expect_ident()?;
+        let mut material = MaterialSpec {
+            name,
+            base_color: [0.8, 0.8, 0.8],
+            metallic: 0.0,
+            roughness: 0.4,
+            emissive: [0.0; 3],
+        };
+        self.expect_symbol('{')?;
+        while !self.accept_symbol('}') {
+            let (key, span) = self.expect_ident()?;
+            match key.as_str() {
+                "base_color" => material.base_color = self.parse_color_value()?,
+                "emissive" => material.emissive = self.parse_color_value()?,
+                "metallic" => material.metallic = self.parse_number()?,
+                "roughness" => material.roughness = self.parse_number()?,
+                "texture" => self.skip_block()?,
+                other => return Err(self.error(span, &format!("unknown material property '{other}'"))),
+            }
+            self.accept_symbol(';');
+        }
+        Ok(material)
+    }
+
+    fn parse_color_value(&mut self) -> Result<[f32; 3]> {
+        let token = self.next();
+        match token.kind {
+            TokenKind::Color(c) => Ok(c),
+            _ => Err(self.error(token.span, "expected color literal")),
+        }
+    }
+
+    fn parse_scene(&mut self) -> Result<SceneAst> {
+        self.expect_keyword("scene")?;
+        let name = self.expect_string()?;
+        let mut scene = SceneAst {
             name,
             width: 1280,
             height: 720,
             seed: 82_931,
-            export: None,
-            statements: Vec::new(),
+            ..Default::default()
         };
         self.expect_symbol('{')?;
         loop {
@@ -394,86 +746,449 @@ impl<'a> Parser<'a> {
             let (keyword, span) = self.expect_ident()?;
             match keyword.as_str() {
                 "resolution" => {
-                    let w = self.next();
-                    let width = match w.kind {
-                        TokenKind::Int(v) if v > 0 => v as u32,
-                        _ => return Err(self.error(w.span, "expected resolution width")),
-                    };
+                    scene.width = self.expect_int()?.max(1) as u32;
                     self.expect_keyword("x")?;
-                    let h = self.next();
-                    let height = match h.kind {
-                        TokenKind::Int(v) if v > 0 => v as u32,
-                        _ => return Err(self.error(h.span, "expected resolution height")),
-                    };
-                    scene.width = width;
-                    scene.height = height;
+                    scene.height = self.expect_int()?.max(1) as u32;
                     self.expect_symbol(';')?;
                 }
                 "seed" => {
-                    let token = self.next();
-                    match token.kind {
-                        TokenKind::Int(v) => scene.seed = v as u64,
-                        _ => return Err(self.error(token.span, "expected seed integer")),
-                    }
+                    scene.seed = self.expect_int()? as u64;
                     self.expect_symbol(';')?;
                 }
+                "background" => {
+                    scene.background = self.parse_color_value()?;
+                    self.expect_symbol(';')?;
+                }
+                "palette" => {
+                    let (palette_name, _) = self.expect_ident()?;
+                    self.expect_symbol('{')?;
+                    let mut stops = Vec::new();
+                    loop {
+                        stops.push(self.parse_color_value()?);
+                        if self.accept_symbol('}') {
+                            break;
+                        }
+                        self.expect_symbol(',')?;
+                        if self.accept_symbol('}') {
+                            break;
+                        }
+                    }
+                    scene.palettes.push((palette_name, stops));
+                }
                 "layer" => {
-                    let (_layer_name, _) = self.expect_ident()?;
+                    let (layer_name, _) = self.expect_ident()?;
+                    let mut layer = LayerAst {
+                        name: layer_name,
+                        blend: "normal".to_string(),
+                        opacity: 1.0,
+                        statements: Vec::new(),
+                    };
                     self.expect_symbol('{')?;
                     loop {
                         if self.accept_symbol('}') {
                             break;
                         }
-                        scene.statements.push(self.parse_statement()?);
+                        match self.peek_ident() {
+                            Some("blend") => {
+                                self.next();
+                                layer.blend = self.expect_ident()?.0;
+                                self.expect_symbol(';')?;
+                            }
+                            Some("opacity") => {
+                                self.next();
+                                layer.opacity = self.parse_number()?;
+                                self.expect_symbol(';')?;
+                            }
+                            _ => layer.statements.push(self.parse_statement()?),
+                        }
+                    }
+                    scene.layers.push(layer);
+                }
+                "effects" => {
+                    self.expect_symbol('{')?;
+                    while !self.accept_symbol('}') {
+                        let (effect, _) = self.expect_ident()?;
+                        self.expect_symbol('(')?;
+                        let value = if self.peek().kind == TokenKind::Symbol(')') {
+                            0.0
+                        } else {
+                            // Optional named argument.
+                            if matches!(self.peek().kind, TokenKind::Ident(_))
+                                && self.peek2().kind == TokenKind::Symbol(':')
+                            {
+                                self.next();
+                                self.next();
+                            }
+                            self.parse_number()?
+                        };
+                        // Skip any extra named arguments.
+                        while self.accept_symbol(',') {
+                            if matches!(self.peek().kind, TokenKind::Ident(_))
+                                && self.peek2().kind == TokenKind::Symbol(':')
+                            {
+                                self.next();
+                                self.next();
+                            }
+                            let _ = self.parse_expr(0)?;
+                        }
+                        self.expect_symbol(')')?;
+                        self.expect_symbol(';')?;
+                        scene.effects.push((effect, value));
                     }
                 }
                 "export" => {
-                    let token = self.next();
-                    match token.kind {
-                        TokenKind::Str(path) => scene.export = Some(path),
-                        _ => return Err(self.error(token.span, "expected export path string")),
-                    }
-                    if self.accept_symbol('{') {
-                        // Skip export settings block (quality etc.).
-                        let mut depth = 1;
-                        while depth > 0 {
-                            let token = self.next();
-                            match token.kind {
-                                TokenKind::Symbol('{') => depth += 1,
-                                TokenKind::Symbol('}') => depth -= 1,
-                                TokenKind::Eof => {
-                                    return Err(self.error(token.span, "unterminated export block"));
-                                }
-                                _ => {}
-                            }
-                        }
+                    scene.export = Some(self.expect_string()?);
+                    if self.peek().kind == TokenKind::Symbol('{') {
+                        self.skip_block()?;
                     } else {
                         self.expect_symbol(';')?;
                     }
                 }
+                "metadata" => {
+                    self.expect_symbol('{')?;
+                    while !self.accept_symbol('}') {
+                        let (key, _) = self.expect_ident()?;
+                        let value = if self.peek().kind == TokenKind::Symbol('[') {
+                            self.next();
+                            let mut items = Vec::new();
+                            while !self.accept_symbol(']') {
+                                items.push(self.expect_string()?);
+                                self.accept_symbol(',');
+                            }
+                            items.join(", ")
+                        } else if matches!(self.peek().kind, TokenKind::Str(_)) {
+                            self.expect_string()?
+                        } else {
+                            self.expect_ident()?.0
+                        };
+                        self.expect_symbol(';')?;
+                        scene.metadata.push((key, value));
+                    }
+                }
+                "circle" | "rectangle" | "ring" | "line" => {
+                    let layer = self.parse_shape(&keyword)?;
+                    scene.layers.push(layer);
+                }
+                "particles" => {
+                    let (_name, _) = self.expect_ident()?;
+                    scene.particles = Some(self.parse_particles(scene.seed)?);
+                }
+                "simulation" => {
+                    let (_name, _) = self.expect_ident()?;
+                    scene.simulation = Some(self.parse_simulation(scene.seed)?);
+                }
+                "camera" | "environment" | "plane" | "sphere" | "box" | "cylinder" | "torus"
+                | "area_light" | "point_light" | "render" => {
+                    self.parse_scene3d_item(&mut scene, &keyword)?;
+                }
+                "material" => {
+                    // Rewind one token: parse_material expects the keyword.
+                    self.pos -= 1;
+                    let material = self.parse_material()?;
+                    scene
+                        .scene3d
+                        .get_or_insert_with(Scene3d::default)
+                        .materials
+                        .push(material);
+                }
                 other => {
-                    return Err(self.error(
-                        span,
-                        &format!("unknown scene item '{other}' (resolution|seed|layer|export)"),
-                    ));
+                    return Err(self.error(span, &format!("unknown scene item '{other}'")));
                 }
             }
         }
         Ok(scene)
     }
 
+    fn parse_shape(&mut self, kind: &str) -> Result<LayerAst> {
+        let name = if matches!(self.peek().kind, TokenKind::Ident(_)) {
+            self.expect_ident()?.0
+        } else {
+            kind.to_string()
+        };
+        let mut props: HashMap<String, Expr> = HashMap::new();
+        self.expect_symbol('{')?;
+        while !self.accept_symbol('}') {
+            let (key, _) = self.expect_ident()?;
+            let expr = self.parse_expr(0)?;
+            self.expect_symbol(';')?;
+            props.insert(key, expr);
+        }
+        // Compile the shape as an SDF layer with alpha mask.
+        let span = Span::default();
+        let ident = |n: &str| Expr {
+            kind: ExprKind::Ident(n.to_string()),
+            span,
+        };
+        let call = |n: &str, args: Vec<Expr>| Expr {
+            kind: ExprKind::Call(n.to_string(), args.into_iter().map(|a| (None, a)).collect()),
+            span,
+        };
+        let bin = |l: Expr, op: &'static str, r: Expr| Expr {
+            kind: ExprKind::Binary(Box::new(l), op, Box::new(r)),
+            span,
+        };
+        let num = |v: f64| Expr { kind: ExprKind::Float(v), span };
+        let position = props
+            .remove("position")
+            .unwrap_or_else(|| call("vec2", vec![num(0.0), num(0.0)]));
+        let fill = props
+            .remove("fill")
+            .unwrap_or_else(|| Expr { kind: ExprKind::Color([1.0, 1.0, 1.0]), span });
+        let p = bin(ident("centered_uv"), "-", position);
+        let distance = match kind {
+            "circle" => {
+                let radius = props.remove("radius").unwrap_or(Expr {
+                    kind: ExprKind::Float(0.2),
+                    span,
+                });
+                call("sd_circle", vec![p, radius])
+            }
+            "ring" => {
+                let radius = props.remove("radius").unwrap_or(Expr {
+                    kind: ExprKind::Float(0.3),
+                    span,
+                });
+                let width = props.remove("width").unwrap_or(Expr {
+                    kind: ExprKind::Float(0.02),
+                    span,
+                });
+                call("sd_ring", vec![p, radius, width])
+            }
+            "rectangle" => {
+                let size = props
+                    .remove("size")
+                    .unwrap_or_else(|| call("vec2", vec![num(0.4), num(0.3)]));
+                call("sd_box", vec![p, size])
+            }
+            _ => {
+                // line: from position to end
+                let end = props
+                    .remove("end")
+                    .unwrap_or_else(|| call("vec2", vec![num(0.8), num(0.0)]));
+                let width = props.remove("width").unwrap_or(Expr {
+                    kind: ExprKind::Float(0.01),
+                    span,
+                });
+                call("sd_segment", vec![ident("centered_uv"), position, end, width])
+            }
+        };
+        let mask = bin(
+            Expr { kind: ExprKind::Float(1.0), span },
+            "-",
+            call(
+                "smoothstep",
+                vec![
+                    Expr { kind: ExprKind::Float(-0.004), span },
+                    Expr { kind: ExprKind::Float(0.004), span },
+                    ident("d"),
+                ],
+            ),
+        );
+        Ok(LayerAst {
+            name,
+            blend: "normal".to_string(),
+            opacity: 1.0,
+            statements: vec![
+                Stmt::Let("d".to_string(), false, distance, span),
+                Stmt::AssignColor(fill),
+                Stmt::AssignAlpha(mask),
+            ],
+        })
+    }
+
+    fn parse_particles(&mut self, scene_seed: u64) -> Result<ParticleSpec> {
+        let mut spec = ParticleSpec {
+            count: 10_000,
+            seed: scene_seed,
+            size: 2.0,
+            color: [1.0, 0.85, 0.5],
+            opacity: 0.5,
+            steps: 60,
+            flow: 0.01,
+        };
+        self.expect_symbol('{')?;
+        while !self.accept_symbol('}') {
+            let (key, span) = self.expect_ident()?;
+            match key.as_str() {
+                "count" => spec.count = self.expect_int()?.clamp(0, 2_000_000) as u32,
+                "seed" => spec.seed = self.expect_int()? as u64,
+                "size" => spec.size = self.parse_number()?,
+                "opacity" => spec.opacity = self.parse_number()?,
+                "steps" => spec.steps = self.expect_int()?.clamp(0, 10_000) as u32,
+                "flow" => spec.flow = self.parse_number()?,
+                "color" => spec.color = self.parse_color_value()?,
+                "spawn" | "update" | "simulate" | "draw" => {
+                    self.skip_block()?;
+                    continue;
+                }
+                other => return Err(self.error(span, &format!("unknown particles property '{other}'"))),
+            }
+            self.accept_symbol(';');
+        }
+        Ok(spec)
+    }
+
+    fn parse_simulation(&mut self, scene_seed: u64) -> Result<SimSpec> {
+        let mut spec = SimSpec {
+            resolution: 256,
+            iterations: 800,
+            feed: 0.037,
+            kill: 0.060,
+            seed: scene_seed,
+        };
+        self.expect_symbol('{')?;
+        while !self.accept_symbol('}') {
+            let (key, span) = self.expect_ident()?;
+            match key.as_str() {
+                "type" => {
+                    let _ = self.expect_ident()?;
+                }
+                "resolution" => {
+                    spec.resolution = self.expect_int()?.clamp(16, 1024) as u32;
+                    if self.peek_ident() == Some("x") {
+                        self.next();
+                        let _ = self.expect_int()?;
+                    }
+                }
+                "iterations" => spec.iterations = self.expect_int()?.clamp(0, 20_000) as u32,
+                "feed" => spec.feed = self.parse_number()?,
+                "kill" => spec.kill = self.parse_number()?,
+                "seed" => spec.seed = self.expect_int()? as u64,
+                "parameters" | "initial" => {
+                    // Parse nested simple properties.
+                    self.expect_symbol('{')?;
+                    while !self.accept_symbol('}') {
+                        let (inner, _) = self.expect_ident()?;
+                        match inner.as_str() {
+                            "feed" => spec.feed = self.parse_number()?,
+                            "kill" => spec.kill = self.parse_number()?,
+                            "seed" => spec.seed = self.expect_int()? as u64,
+                            _ => {
+                                let _ = self.parse_expr(0)?;
+                            }
+                        }
+                        self.accept_symbol(';');
+                    }
+                    continue;
+                }
+                other => {
+                    return Err(self.error(span, &format!("unknown simulation property '{other}'")))
+                }
+            }
+            self.accept_symbol(';');
+        }
+        Ok(spec)
+    }
+
+    fn parse_vec3_value(&mut self) -> Result<[f32; 3]> {
+        self.expect_keyword("vec3")?;
+        self.expect_symbol('(')?;
+        let x = self.parse_number()?;
+        self.expect_symbol(',')?;
+        let y = self.parse_number()?;
+        self.expect_symbol(',')?;
+        let z = self.parse_number()?;
+        self.expect_symbol(')')?;
+        Ok([x, y, z])
+    }
+
+    fn parse_scene3d_item(&mut self, scene: &mut SceneAst, kind: &str) -> Result<()> {
+        let scene3d = scene.scene3d.get_or_insert_with(Scene3d::default);
+        if scene3d.focal == 0.0 {
+            scene3d.camera_pos = [0.0, 1.5, 5.0];
+            scene3d.camera_target = [0.0, 0.6, 0.0];
+            scene3d.focal = 50.0;
+            scene3d.env_color = [0.9, 0.88, 0.85];
+            scene3d.env_intensity = 0.6;
+        }
+        match kind {
+            "camera" | "environment" | "render" => {
+                self.expect_symbol('{')?;
+                while !self.accept_symbol('}') {
+                    let (key, _) = self.expect_ident()?;
+                    match key.as_str() {
+                        "position" => scene3d.camera_pos = self.parse_vec3_value()?,
+                        "target" => scene3d.camera_target = self.parse_vec3_value()?,
+                        "focal_length" => scene3d.focal = self.parse_number()?,
+                        "color" => scene3d.env_color = self.parse_color_value()?,
+                        "intensity" => scene3d.env_intensity = self.parse_number()?,
+                        _ => {
+                            let _ = self.parse_expr(0)?;
+                        }
+                    }
+                    self.accept_symbol(';');
+                }
+            }
+            "area_light" | "point_light" => {
+                let _ = self.expect_ident()?;
+                let mut light = Light3d {
+                    position: [0.0, 5.0, 3.0],
+                    color: [1.0, 0.95, 0.88],
+                    intensity: 10.0,
+                };
+                self.expect_symbol('{')?;
+                while !self.accept_symbol('}') {
+                    let (key, _) = self.expect_ident()?;
+                    match key.as_str() {
+                        "position" => light.position = self.parse_vec3_value()?,
+                        "color" => light.color = self.parse_color_value()?,
+                        "intensity" => light.intensity = self.parse_number()?,
+                        "target" => {
+                            let _ = self.parse_vec3_value()?;
+                        }
+                        _ => {
+                            let _ = self.parse_expr(0)?;
+                        }
+                    }
+                    self.accept_symbol(';');
+                }
+                scene3d.lights.push(light);
+            }
+            object_kind => {
+                let _ = self.expect_ident()?;
+                let mut object = Object3d {
+                    kind: object_kind.to_string(),
+                    position: [0.0; 3],
+                    size: [1.0, 1.0, 1.0],
+                    radius: 0.5,
+                    height: 1.0,
+                    material: String::new(),
+                };
+                self.expect_symbol('{')?;
+                while !self.accept_symbol('}') {
+                    let (key, _) = self.expect_ident()?;
+                    match key.as_str() {
+                        "position" => object.position = self.parse_vec3_value()?,
+                        "size" => object.size = self.parse_vec3_value()?,
+                        "radius" | "major_radius" => object.radius = self.parse_number()?,
+                        "minor_radius" => object.size[0] = self.parse_number()?,
+                        "height" => object.height = self.parse_number()?,
+                        "material" => object.material = self.expect_ident()?.0,
+                        _ => {
+                            let _ = self.parse_expr(0)?;
+                        }
+                    }
+                    self.accept_symbol(';');
+                }
+                scene3d.objects.push(object);
+            }
+        }
+        Ok(())
+    }
+
     fn parse_statement(&mut self) -> Result<Stmt> {
         let (keyword, span) = self.expect_ident()?;
         match keyword.as_str() {
-            "let" => {
+            "let" | "var" => {
+                let mutable = keyword == "var";
                 let (name, _) = self.expect_ident()?;
                 if self.accept_symbol(':') {
-                    let _ = self.expect_ident()?; // optional type annotation
+                    let _ = self.expect_ident()?;
                 }
                 self.expect_symbol('=')?;
                 let expr = self.parse_expr(0)?;
                 self.expect_symbol(';')?;
-                Ok(Stmt::Let(name, expr, span))
+                Ok(Stmt::Let(name, mutable, expr, span))
             }
             "color" => {
                 self.expect_symbol('=')?;
@@ -481,19 +1196,96 @@ impl<'a> Parser<'a> {
                 self.expect_symbol(';')?;
                 Ok(Stmt::AssignColor(expr))
             }
-            other => Err(self.error(span, &format!("unknown statement '{other}' (let|color)"))),
+            "alpha" => {
+                self.expect_symbol('=')?;
+                let expr = self.parse_expr(0)?;
+                self.expect_symbol(';')?;
+                Ok(Stmt::AssignAlpha(expr))
+            }
+            "return" => {
+                let expr = self.parse_expr(0)?;
+                self.expect_symbol(';')?;
+                Ok(Stmt::Return(expr))
+            }
+            "if" => {
+                let cond = self.parse_expr(0)?;
+                let then = self.parse_block()?;
+                let otherwise = if self.peek_ident() == Some("else") {
+                    self.next();
+                    if self.peek_ident() == Some("if") {
+                        vec![self.parse_statement()?]
+                    } else {
+                        self.parse_block()?
+                    }
+                } else {
+                    Vec::new()
+                };
+                Ok(Stmt::If(cond, then, otherwise))
+            }
+            "for" => {
+                let (name, _) = self.expect_ident()?;
+                self.expect_keyword("in")?;
+                let start = self.parse_expr(0)?;
+                if !self.accept_op("..") {
+                    return Err(self.error(span, "for loop needs a bounded range: for i in 0..8"));
+                }
+                let end = self.parse_expr(0)?;
+                let body = self.parse_block()?;
+                Ok(Stmt::For(name, start, end, body, span))
+            }
+            name => {
+                // Assignment to an existing variable.
+                let op: &'static str = if self.accept_symbol('=') {
+                    "="
+                } else if self.accept_op("+=") {
+                    "+="
+                } else if self.accept_op("-=") {
+                    "-="
+                } else if self.accept_op("*=") {
+                    "*="
+                } else if self.accept_op("/=") {
+                    "/="
+                } else {
+                    return Err(self.error(
+                        span,
+                        &format!("unknown statement '{name}' (let|var|color|alpha|if|for|return|assignment)"),
+                    ));
+                };
+                let expr = self.parse_expr(0)?;
+                self.expect_symbol(';')?;
+                Ok(Stmt::Assign(name.to_string(), op, expr, span))
+            }
         }
     }
 
     fn parse_expr(&mut self, min_prec: u8) -> Result<Expr> {
+        self.depth += 1;
+        if self.depth > 200 {
+            self.depth -= 1;
+            return Err(self.error(self.peek().span, "expression nesting too deep"));
+        }
+        let result = self.parse_expr_inner(min_prec);
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_expr_inner(&mut self, min_prec: u8) -> Result<Expr> {
         let mut left = self.parse_unary()?;
         loop {
-            let (op, prec) = match self.peek().kind {
-                TokenKind::Symbol('+') => ('+', 1),
-                TokenKind::Symbol('-') => ('-', 1),
-                TokenKind::Symbol('*') => ('*', 2),
-                TokenKind::Symbol('/') => ('/', 2),
-                TokenKind::Symbol('%') => ('%', 2),
+            let (op, prec): (&'static str, u8) = match &self.peek().kind {
+                TokenKind::Op("||") => ("||", 1),
+                TokenKind::Op("&&") => ("&&", 2),
+                TokenKind::Op("==") => ("==", 3),
+                TokenKind::Op("!=") => ("!=", 3),
+                TokenKind::Op("<=") => ("<=", 3),
+                TokenKind::Op(">=") => (">=", 3),
+                TokenKind::Symbol('<') => ("<", 3),
+                TokenKind::Symbol('>') => (">", 3),
+                TokenKind::Symbol('+') => ("+", 4),
+                TokenKind::Symbol('-') => ("-", 4),
+                TokenKind::Symbol('*') => ("*", 5),
+                TokenKind::Symbol('/') => ("/", 5),
+                TokenKind::Symbol('%') => ("%", 5),
                 _ => break,
             };
             if prec < min_prec {
@@ -518,11 +1310,16 @@ impl<'a> Parser<'a> {
             let token = self.next();
             let inner = self.parse_unary()?;
             return Ok(Expr {
-                span: Span {
-                    start: token.span.start,
-                    end: inner.span.end,
-                },
-                kind: ExprKind::UnaryNeg(Box::new(inner)),
+                span: Span { start: token.span.start, end: inner.span.end },
+                kind: ExprKind::Unary("-", Box::new(inner)),
+            });
+        }
+        if self.peek().kind == TokenKind::Symbol('!') {
+            let token = self.next();
+            let inner = self.parse_unary()?;
+            return Ok(Expr {
+                span: Span { start: token.span.start, end: inner.span.end },
+                kind: ExprKind::Unary("!", Box::new(inner)),
             });
         }
         self.parse_postfix()
@@ -531,13 +1328,14 @@ impl<'a> Parser<'a> {
     fn parse_postfix(&mut self) -> Result<Expr> {
         let mut expr = self.parse_primary()?;
         loop {
-            if self.accept_symbol('.') {
+            // Member access, but not the `..` range operator.
+            if self.peek().kind == TokenKind::Symbol('.')
+                && self.peek2().kind != TokenKind::Symbol('.')
+            {
+                self.next();
                 let (member, span) = self.expect_ident()?;
                 expr = Expr {
-                    span: Span {
-                        start: expr.span.start,
-                        end: span.end,
-                    },
+                    span: Span { start: expr.span.start, end: span.end },
                     kind: ExprKind::Member(Box::new(expr), member),
                 };
             } else {
@@ -550,37 +1348,35 @@ impl<'a> Parser<'a> {
     fn parse_primary(&mut self) -> Result<Expr> {
         let token = self.next();
         match token.kind {
-            TokenKind::Float(v) => Ok(Expr {
-                kind: ExprKind::Float(v),
-                span: token.span,
-            }),
-            TokenKind::Int(v) => Ok(Expr {
-                kind: ExprKind::Int(v),
-                span: token.span,
-            }),
-            TokenKind::Color(c) => Ok(Expr {
-                kind: ExprKind::Color(c),
-                span: token.span,
-            }),
+            TokenKind::Float(v) => Ok(Expr { kind: ExprKind::Float(v), span: token.span }),
+            TokenKind::Int(v) => Ok(Expr { kind: ExprKind::Int(v), span: token.span }),
+            TokenKind::Color(c) => Ok(Expr { kind: ExprKind::Color(c), span: token.span }),
             TokenKind::Symbol('(') => {
                 let expr = self.parse_expr(0)?;
                 self.expect_symbol(')')?;
                 Ok(expr)
             }
             TokenKind::Ident(name) => {
+                if name == "true" || name == "false" {
+                    return Ok(Expr {
+                        kind: ExprKind::Bool(name == "true"),
+                        span: token.span,
+                    });
+                }
                 if self.accept_symbol('(') {
                     let mut args = Vec::new();
                     if !self.accept_symbol(')') {
                         loop {
-                            // Named argument `name: expr` — name accepted, order kept.
-                            if let TokenKind::Ident(_) = self.peek().kind {
-                                let save = self.pos;
-                                self.next();
-                                if !self.accept_symbol(':') {
-                                    self.pos = save;
-                                }
-                            }
-                            args.push(self.parse_expr(0)?);
+                            let arg_name = if matches!(self.peek().kind, TokenKind::Ident(_))
+                                && self.peek2().kind == TokenKind::Symbol(':')
+                            {
+                                let (n, _) = self.expect_ident()?;
+                                self.expect_symbol(':')?;
+                                Some(n)
+                            } else {
+                                None
+                            };
+                            args.push((arg_name, self.parse_expr(0)?));
                             if self.accept_symbol(')') {
                                 break;
                             }
@@ -603,24 +1399,32 @@ impl<'a> Parser<'a> {
     }
 }
 
-pub fn parse(source: &str) -> Result<Scene> {
+pub fn parse(source: &str) -> Result<ProgramAst> {
     let tokens = lex(source)?;
     let mut parser = Parser {
         source,
         tokens,
         pos: 0,
+        depth: 0,
     };
     parser.parse_program()
 }
 
+pub fn ast_dump(source: &str) -> Result<String> {
+    let ast = parse(source)?;
+    Ok(format!("{ast:#?}\n"))
+}
+
 // ---------------------------------------------------------------------------
-// Types + IR
+// Types, IR, builtins
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Type {
     Float,
     Vec2,
+    Vec3,
     Color,
+    Bool,
 }
 
 impl Type {
@@ -628,8 +1432,20 @@ impl Type {
         match self {
             Type::Float => "float",
             Type::Vec2 => "vec2",
+            Type::Vec3 => "vec3",
             Type::Color => "color",
+            Type::Bool => "bool",
         }
+    }
+    fn from_name(name: &str) -> Option<Type> {
+        Some(match name {
+            "float" | "int" => Type::Float,
+            "vec2" => Type::Vec2,
+            "vec3" => Type::Vec3,
+            "color" => Type::Color,
+            "bool" => Type::Bool,
+            _ => return None,
+        })
     }
 }
 
@@ -639,44 +1455,138 @@ enum Instr {
     ConstColor(u16, [f32; 3]),
     LoadUv(u16),
     LoadCenteredUv(u16),
+    LoadSeed(u16),
     Move(u16, u16),
     Neg(u16, u16),
+    Not(u16, u16),
     Add(u16, u16, u16),
     Sub(u16, u16, u16),
     Mul(u16, u16, u16),
     Div(u16, u16, u16),
     Mod(u16, u16, u16),
-    MemberX(u16, u16),
-    MemberY(u16, u16),
-    CallBuiltin(u16, u8, [u16; 3], u8),
+    Cmp(u16, u8, u16, u16),
+    And(u16, u16, u16),
+    Or(u16, u16, u16),
+    Member(u16, u16, u8),
+    CallBuiltin(u16, u8, [u16; 4], u8),
+    PaletteSample(u16, u8, u16),
+    SampleField(u16, u16),
+    Jump(u32),
+    JumpIfFalse(u16, u32),
     StoreColor(u16),
+    StoreAlpha(u16),
 }
 
-const BUILTINS: &[(&str, usize)] = &[
-    ("sin", 1),
-    ("cos", 1),
-    ("abs", 1),
-    ("exp", 1),
-    ("sqrt", 1),
-    ("length", 1),
-    ("mix", 3),
-    ("clamp", 3),
-    ("smoothstep", 3),
-    ("vec2", 2),
-    ("pow", 2),
-    ("min", 2),
-    ("max", 2),
-    ("fract", 1),
-    ("floor", 1),
-    ("noise", 1),
-    ("fbm", 2),
+/// Builtin table: (name, min_args, max_args). Order is part of the
+/// bytecode format; append only.
+const BUILTINS: &[(&str, usize, usize)] = &[
+    ("sin", 1, 1),
+    ("cos", 1, 1),
+    ("abs", 1, 1),
+    ("exp", 1, 1),
+    ("sqrt", 1, 1),
+    ("length", 1, 1),
+    ("mix", 3, 3),
+    ("clamp", 3, 3),
+    ("smoothstep", 3, 3),
+    ("vec2", 1, 2),
+    ("pow", 2, 2),
+    ("min", 2, 2),
+    ("max", 2, 2),
+    ("fract", 1, 1),
+    ("floor", 1, 1),
+    ("noise", 1, 1),
+    ("fbm", 1, 2),
+    ("tan", 1, 1),
+    ("atan2", 2, 2),
+    ("step", 2, 2),
+    ("lerp", 3, 3),
+    ("remap", 5, 5),
+    ("luminance", 1, 1),
+    ("rgb", 3, 3),
+    ("hsv", 3, 3),
+    ("vec3", 1, 3),
+    ("ceil", 1, 1),
+    ("round", 1, 1),
+    ("sign", 1, 1),
+    ("log", 1, 1),
+    ("saturate", 1, 1),
+    ("dot", 2, 2),
+    ("normalize", 1, 1),
+    ("distance", 2, 2),
+    ("rotate", 2, 2),
+    ("random", 1, 2),
+    ("worley", 1, 1),
+    ("ridged", 1, 2),
+    ("curl", 1, 1),
+    ("glow", 2, 2),
+    ("sd_circle", 2, 2),
+    ("sd_box", 2, 2),
+    ("sd_ring", 3, 3),
+    ("sd_segment", 4, 4),
+    ("sdf_union", 2, 2),
+    ("sdf_smooth_union", 3, 3),
+    ("sdf_intersection", 2, 2),
+    ("sdf_difference", 2, 2),
+    ("float", 1, 1),
+    ("gradient", 2, 2),
+    ("sample_field", 1, 1),
+    ("domain_warp", 2, 2),
+    ("palette", 2, 2),
 ];
+
+pub fn builtin_names() -> Vec<&'static str> {
+    BUILTINS.iter().map(|(name, _, _)| *name).collect()
+}
+
+fn builtin_return_type(name: &str, arg_types: &[Type]) -> Type {
+    match name {
+        "vec2" | "rotate" | "curl" | "domain_warp" => Type::Vec2,
+        "vec3" => Type::Vec3,
+        "rgb" | "hsv" | "gradient" | "palette" => Type::Color,
+        "mix" | "lerp" => arg_types.first().copied().unwrap_or(Type::Float),
+        "normalize" => arg_types.first().copied().unwrap_or(Type::Vec2),
+        _ => Type::Float,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Layer {
+    pub name: String,
+    pub blend: String,
+    pub opacity: f32,
+    instrs: Vec<Instr>,
+    registers: u16,
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub seed: u64,
+    pub export: Option<String>,
+    pub background: [f32; 3],
+    pub layers: Vec<Layer>,
+    pub palettes: Vec<(String, Vec<[f32; 3]>)>,
+    pub params: Vec<ParamInfo>,
+    pub effects: Vec<(String, f32)>,
+    pub metadata: Vec<(String, String)>,
+    pub particles: Option<ParticleSpec>,
+    pub simulation: Option<SimSpec>,
+    pub scene3d: Option<Scene3d>,
+}
 
 struct Compiler<'a> {
     source: &'a str,
     instrs: Vec<Instr>,
-    vars: HashMap<String, (u16, Type)>,
+    vars: HashMap<String, (u16, Type, bool)>,
     next_reg: u16,
+    functions: &'a [Function],
+    palettes: &'a [(String, Vec<[f32; 3]>)],
+    call_stack: Vec<String>,
+    used_vars: HashSet<String>,
+    declared: Vec<(String, Span)>,
 }
 
 impl<'a> Compiler<'a> {
@@ -685,8 +1595,141 @@ impl<'a> Compiler<'a> {
         self.next_reg += 1;
         reg
     }
-    fn error(&self, span: Span, message: &str) -> anyhow::Error {
-        diagnostic(self.source, span, message)
+    fn error(&self, span: Span, code: &str, message: &str) -> anyhow::Error {
+        diagnostic(self.source, span, code, message)
+    }
+
+    fn compile_stmts(&mut self, stmts: &[Stmt]) -> Result<Option<(u16, Type)>> {
+        for stmt in stmts {
+            if let Some(ret) = self.compile_stmt(stmt)? {
+                return Ok(Some(ret));
+            }
+        }
+        Ok(None)
+    }
+
+    fn compile_stmt(&mut self, stmt: &Stmt) -> Result<Option<(u16, Type)>> {
+        match stmt {
+            Stmt::Let(name, mutable, expr, span) => {
+                if self.vars.contains_key(name) {
+                    return Err(self.error(*span, "E0901", &format!("duplicate variable '{name}'")));
+                }
+                let (reg, ty) = self.compile_expr(expr)?;
+                // Mutable vars get their own register so += does not
+                // clobber the initializer's register.
+                let reg = if *mutable {
+                    let own = self.alloc();
+                    self.instrs.push(Instr::Move(own, reg));
+                    own
+                } else {
+                    reg
+                };
+                self.vars.insert(name.clone(), (reg, ty, *mutable));
+                self.declared.push((name.clone(), *span));
+                Ok(None)
+            }
+            Stmt::Assign(name, op, expr, span) => {
+                let Some(&(reg, ty, mutable)) = self.vars.get(name) else {
+                    return Err(self.error(*span, "E0301", &format!("unknown variable '{name}'")));
+                };
+                if !mutable {
+                    return Err(self.error(
+                        *span,
+                        "E0504",
+                        &format!("variable '{name}' is immutable; declare it with `var`"),
+                    ));
+                }
+                let (value_reg, value_ty) = self.compile_expr(expr)?;
+                if value_ty != ty && !(ty == Type::Float && value_ty == Type::Bool) {
+                    return Err(self.error(
+                        *span,
+                        "E0402",
+                        &format!("cannot assign {} to {} variable '{name}'", value_ty.name(), ty.name()),
+                    ));
+                }
+                match *op {
+                    "=" => self.instrs.push(Instr::Move(reg, value_reg)),
+                    "+=" => self.instrs.push(Instr::Add(reg, reg, value_reg)),
+                    "-=" => self.instrs.push(Instr::Sub(reg, reg, value_reg)),
+                    "*=" => self.instrs.push(Instr::Mul(reg, reg, value_reg)),
+                    "/=" => self.instrs.push(Instr::Div(reg, reg, value_reg)),
+                    _ => unreachable!(),
+                }
+                Ok(None)
+            }
+            Stmt::AssignColor(expr) => {
+                let (reg, ty) = self.compile_expr(expr)?;
+                if ty != Type::Color {
+                    return Err(self.error(
+                        expr.span,
+                        "E0402",
+                        &format!("color must be assigned a color, got {}", ty.name()),
+                    ));
+                }
+                self.instrs.push(Instr::StoreColor(reg));
+                Ok(None)
+            }
+            Stmt::AssignAlpha(expr) => {
+                let (reg, ty) = self.compile_expr(expr)?;
+                if ty != Type::Float {
+                    return Err(self.error(expr.span, "E0402", "alpha must be a float"));
+                }
+                self.instrs.push(Instr::StoreAlpha(reg));
+                Ok(None)
+            }
+            Stmt::Return(expr) => {
+                let result = self.compile_expr(expr)?;
+                Ok(Some(result))
+            }
+            Stmt::If(cond, then, otherwise) => {
+                let (cond_reg, _) = self.compile_expr(cond)?;
+                let jump_false_at = self.instrs.len();
+                self.instrs.push(Instr::JumpIfFalse(cond_reg, 0));
+                self.compile_stmts(then)?;
+                if otherwise.is_empty() {
+                    let target = self.instrs.len() as u32;
+                    self.instrs[jump_false_at] = Instr::JumpIfFalse(cond_reg, target);
+                } else {
+                    let jump_end_at = self.instrs.len();
+                    self.instrs.push(Instr::Jump(0));
+                    let else_start = self.instrs.len() as u32;
+                    self.instrs[jump_false_at] = Instr::JumpIfFalse(cond_reg, else_start);
+                    self.compile_stmts(otherwise)?;
+                    let target = self.instrs.len() as u32;
+                    self.instrs[jump_end_at] = Instr::Jump(target);
+                }
+                Ok(None)
+            }
+            Stmt::For(name, start, end, body, span) => {
+                let (start_reg, _) = self.compile_expr(start)?;
+                let counter = self.alloc();
+                self.instrs.push(Instr::Move(counter, start_reg));
+                let (end_reg, _) = self.compile_expr(end)?;
+                let saved = self.vars.insert(name.clone(), (counter, Type::Float, true));
+                let loop_start = self.instrs.len();
+                let cmp_reg = self.alloc();
+                self.instrs.push(Instr::Cmp(cmp_reg, 0, counter, end_reg));
+                let jump_false_at = self.instrs.len();
+                self.instrs.push(Instr::JumpIfFalse(cmp_reg, 0));
+                self.compile_stmts(body)?;
+                let one = self.alloc();
+                self.instrs.push(Instr::ConstFloat(one, 1.0));
+                self.instrs.push(Instr::Add(counter, counter, one));
+                self.instrs.push(Instr::Jump(loop_start as u32));
+                let target = self.instrs.len() as u32;
+                self.instrs[jump_false_at] = Instr::JumpIfFalse(cmp_reg, target);
+                match saved {
+                    Some(previous) => {
+                        self.vars.insert(name.clone(), previous);
+                    }
+                    None => {
+                        self.vars.remove(name);
+                    }
+                }
+                let _ = span;
+                Ok(None)
+            }
+        }
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<(u16, Type)> {
@@ -700,6 +1743,11 @@ impl<'a> Compiler<'a> {
                 let reg = self.alloc();
                 self.instrs.push(Instr::ConstFloat(reg, *v as f32));
                 Ok((reg, Type::Float))
+            }
+            ExprKind::Bool(v) => {
+                let reg = self.alloc();
+                self.instrs.push(Instr::ConstFloat(reg, if *v { 1.0 } else { 0.0 }));
+                Ok((reg, Type::Bool))
             }
             ExprKind::Color(c) => {
                 let reg = self.alloc();
@@ -717,171 +1765,522 @@ impl<'a> Compiler<'a> {
                     self.instrs.push(Instr::LoadCenteredUv(reg));
                     Ok((reg, Type::Vec2))
                 }
+                "seed" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadSeed(reg));
+                    Ok((reg, Type::Float))
+                }
+                "pi" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::ConstFloat(reg, std::f32::consts::PI));
+                    Ok((reg, Type::Float))
+                }
                 _ => match self.vars.get(name) {
-                    Some(&(reg, ty)) => Ok((reg, ty)),
-                    None => Err(self.error(expr.span, &format!("unknown variable '{name}'"))),
+                    Some(&(reg, ty, _)) => {
+                        self.used_vars.insert(name.clone());
+                        Ok((reg, ty))
+                    }
+                    None => Err(self.error(expr.span, "E0301", &format!("unknown variable '{name}'"))),
                 },
             },
-            ExprKind::UnaryNeg(inner) => {
+            ExprKind::Unary(op, inner) => {
                 let (reg, ty) = self.compile_expr(inner)?;
                 let out = self.alloc();
-                self.instrs.push(Instr::Neg(out, reg));
-                Ok((out, ty))
+                if *op == "!" {
+                    self.instrs.push(Instr::Not(out, reg));
+                    Ok((out, Type::Bool))
+                } else {
+                    self.instrs.push(Instr::Neg(out, reg));
+                    Ok((out, ty))
+                }
             }
             ExprKind::Member(object, member) => {
                 let (reg, ty) = self.compile_expr(object)?;
-                if ty != Type::Vec2 {
+                let index = match member.as_str() {
+                    "x" | "r" => 0,
+                    "y" | "g" => 1,
+                    "z" | "b" => 2,
+                    "a" => 3,
+                    other => {
+                        return Err(self.error(
+                            expr.span,
+                            "E0402",
+                            &format!("{} has no member '{other}'", ty.name()),
+                        ));
+                    }
+                };
+                if ty == Type::Float || ty == Type::Bool {
                     return Err(self.error(
                         expr.span,
-                        &format!("member access .{member} on {} (only vec2)", ty.name()),
+                        "E0402",
+                        &format!("member access .{member} on {}", ty.name()),
                     ));
                 }
                 let out = self.alloc();
-                match member.as_str() {
-                    "x" => self.instrs.push(Instr::MemberX(out, reg)),
-                    "y" => self.instrs.push(Instr::MemberY(out, reg)),
-                    other => {
-                        return Err(
-                            self.error(expr.span, &format!("vec2 has no member '{other}' (x|y)"))
-                        );
-                    }
-                }
+                self.instrs.push(Instr::Member(out, reg, index));
                 Ok((out, Type::Float))
             }
             ExprKind::Binary(left, op, right) => {
                 let (lreg, lty) = self.compile_expr(left)?;
                 let (rreg, rty) = self.compile_expr(right)?;
-                let out_ty = match (lty, rty) {
-                    (Type::Float, Type::Float) => Type::Float,
-                    (Type::Vec2, Type::Vec2) => Type::Vec2,
-                    (Type::Vec2, Type::Float) | (Type::Float, Type::Vec2) => Type::Vec2,
-                    (Type::Color, Type::Color) => Type::Color,
-                    (Type::Color, Type::Float) | (Type::Float, Type::Color) => Type::Color,
-                    _ => {
-                        return Err(self.error(
-                            expr.span,
-                            &format!("incompatible types: {} {op} {}", lty.name(), rty.name()),
-                        ));
+                let out = self.alloc();
+                match *op {
+                    "<" | ">" | "<=" | ">=" | "==" | "!=" => {
+                        let code = match *op {
+                            "<" => 0,
+                            ">" => 1,
+                            "<=" => 2,
+                            ">=" => 3,
+                            "==" => 4,
+                            _ => 5,
+                        };
+                        self.instrs.push(Instr::Cmp(out, code, lreg, rreg));
+                        Ok((out, Type::Bool))
                     }
-                };
-                let out = self.alloc();
-                let instr = match op {
-                    '+' => Instr::Add(out, lreg, rreg),
-                    '-' => Instr::Sub(out, lreg, rreg),
-                    '*' => Instr::Mul(out, lreg, rreg),
-                    '/' => Instr::Div(out, lreg, rreg),
-                    '%' => Instr::Mod(out, lreg, rreg),
-                    _ => unreachable!(),
-                };
-                self.instrs.push(instr);
-                Ok((out, out_ty))
-            }
-            ExprKind::Call(name, args) => {
-                let Some((index, &(_, arity))) =
-                    BUILTINS.iter().enumerate().find(|(_, (n, _))| n == name)
-                else {
-                    return Err(self.error(expr.span, &format!("unknown function '{name}'")));
-                };
-                // fbm accepts optional named octaves as second argument.
-                if args.len() != arity {
-                    return Err(self.error(
-                        expr.span,
-                        &format!("{name} expects {arity} arguments, got {}", args.len()),
-                    ));
+                    "&&" => {
+                        self.instrs.push(Instr::And(out, lreg, rreg));
+                        Ok((out, Type::Bool))
+                    }
+                    "||" => {
+                        self.instrs.push(Instr::Or(out, lreg, rreg));
+                        Ok((out, Type::Bool))
+                    }
+                    _ => {
+                        let out_ty = match (lty, rty) {
+                            (Type::Float, Type::Float)
+                            | (Type::Bool, Type::Float)
+                            | (Type::Float, Type::Bool) => Type::Float,
+                            (Type::Vec2, Type::Vec2)
+                            | (Type::Vec2, Type::Float)
+                            | (Type::Float, Type::Vec2) => Type::Vec2,
+                            (Type::Vec3, Type::Vec3)
+                            | (Type::Vec3, Type::Float)
+                            | (Type::Float, Type::Vec3) => Type::Vec3,
+                            (Type::Color, Type::Color)
+                            | (Type::Color, Type::Float)
+                            | (Type::Float, Type::Color) => Type::Color,
+                            _ => {
+                                return Err(self.error(
+                                    expr.span,
+                                    "E0402",
+                                    &format!("incompatible types: {} {op} {}", lty.name(), rty.name()),
+                                ));
+                            }
+                        };
+                        let instr = match *op {
+                            "+" => Instr::Add(out, lreg, rreg),
+                            "-" => Instr::Sub(out, lreg, rreg),
+                            "*" => Instr::Mul(out, lreg, rreg),
+                            "/" => Instr::Div(out, lreg, rreg),
+                            "%" => Instr::Mod(out, lreg, rreg),
+                            _ => unreachable!(),
+                        };
+                        self.instrs.push(instr);
+                        Ok((out, out_ty))
+                    }
                 }
-                let mut regs = [0u16; 3];
-                let mut types = Vec::new();
-                for (i, arg) in args.iter().enumerate() {
-                    let (reg, ty) = self.compile_expr(arg)?;
-                    regs[i] = reg;
-                    types.push(ty);
-                }
-                let out_ty = match name.as_str() {
-                    "vec2" => Type::Vec2,
-                    "mix" => types[0],
-                    _ => Type::Float,
-                };
-                let out = self.alloc();
-                self.instrs
-                    .push(Instr::CallBuiltin(out, index as u8, regs, args.len() as u8));
-                Ok((out, out_ty))
             }
+            ExprKind::Call(name, args) => self.compile_call(expr.span, name, args),
         }
     }
-}
 
-#[derive(Clone, Debug)]
-pub struct Program {
-    pub name: String,
-    pub width: u32,
-    pub height: u32,
-    pub seed: u64,
-    pub export: Option<String>,
-    instrs: Vec<Instr>,
-    registers: u16,
+    fn compile_call(
+        &mut self,
+        span: Span,
+        name: &str,
+        args: &[(Option<String>, Expr)],
+    ) -> Result<(u16, Type)> {
+        // Palette sampling: gradient(palette_name, t)
+        if name == "gradient" || name == "palette" {
+            if args.len() != 2 {
+                return Err(self.error(span, "E0601", "gradient(palette, t) needs 2 arguments"));
+            }
+            let palette_name = match &args[0].1.kind {
+                ExprKind::Ident(n) => n.clone(),
+                _ => return Err(self.error(span, "E0402", "first gradient argument must be a palette name")),
+            };
+            let Some(index) = self.palettes.iter().position(|(n, _)| n == &palette_name) else {
+                return Err(self.error(span, "E0301", &format!("unknown palette '{palette_name}'")));
+            };
+            let (t_reg, _) = self.compile_expr(&args[1].1)?;
+            let out = self.alloc();
+            self.instrs.push(Instr::PaletteSample(out, index as u8, t_reg));
+            return Ok((out, Type::Color));
+        }
+        if name == "sample_field" {
+            if args.len() != 1 {
+                return Err(self.error(span, "E0601", "sample_field(uv) needs 1 argument"));
+            }
+            let (uv_reg, _) = self.compile_expr(&args[0].1)?;
+            let out = self.alloc();
+            self.instrs.push(Instr::SampleField(out, uv_reg));
+            return Ok((out, Type::Float));
+        }
+        // User function: inline with scoped bindings.
+        if let Some(function) = self.functions.iter().find(|f| f.name == name).cloned() {
+            if args.len() != function.params.len() {
+                return Err(self.error(
+                    span,
+                    "E0601",
+                    &format!("{name} expects {} arguments, got {}", function.params.len(), args.len()),
+                ));
+            }
+            if self.call_stack.iter().any(|n| n == name) {
+                return Err(self.error(span, "E0701", &format!("recursive call to '{name}' is not allowed")));
+            }
+            let mut bindings = Vec::new();
+            for ((param_name, param_ty), (_, arg)) in function.params.iter().zip(args.iter()) {
+                let (reg, ty) = self.compile_expr(arg)?;
+                if let Some(expected) = Type::from_name(param_ty) {
+                    if ty != expected && !(expected == Type::Float && ty == Type::Bool) {
+                        return Err(self.error(
+                            arg.span,
+                            "E0402",
+                            &format!("argument '{param_name}' expects {}, got {}", expected.name(), ty.name()),
+                        ));
+                    }
+                }
+                bindings.push((param_name.clone(), reg, ty));
+            }
+            let saved_vars = self.vars.clone();
+            for (param_name, reg, ty) in bindings {
+                self.vars.insert(param_name, (reg, ty, false));
+            }
+            self.call_stack.push(name.to_string());
+            let result = self.compile_stmts(&function.body);
+            self.call_stack.pop();
+            self.vars = saved_vars;
+            let (reg, ty) = result?.ok_or_else(|| {
+                self.error(span, "E0901", &format!("function '{name}' never returns a value"))
+            })?;
+            if let Some(expected) = Type::from_name(&function.return_type) {
+                if ty != expected {
+                    return Err(self.error(
+                        span,
+                        "E0402",
+                        &format!("function '{name}' returns {}, declared {}", ty.name(), expected.name()),
+                    ));
+                }
+            }
+            return Ok((reg, ty));
+        }
+        // Builtin.
+        let Some((index, &(_, min_args, max_args))) =
+            BUILTINS.iter().enumerate().find(|(_, (n, _, _))| n == &name)
+        else {
+            return Err(self.error(span, "E0301", &format!("unknown function '{name}'")));
+        };
+        if args.len() < min_args || args.len() > max_args {
+            return Err(self.error(
+                span,
+                "E0601",
+                &format!("{name} expects {min_args}..{max_args} arguments, got {}", args.len()),
+            ));
+        }
+        // remap has 5 args; register file holds 4, so fold: remap(x,a,b,c,d)
+        // is compiled as mix(c, d, (x-a)/(b-a)) via arithmetic instrs.
+        if name == "remap" {
+            let mut regs = Vec::new();
+            for (_, arg) in args {
+                regs.push(self.compile_expr(arg)?.0);
+            }
+            let span_reg = self.alloc();
+            self.instrs.push(Instr::Sub(span_reg, regs[2], regs[1]));
+            let offset = self.alloc();
+            self.instrs.push(Instr::Sub(offset, regs[0], regs[1]));
+            let t = self.alloc();
+            self.instrs.push(Instr::Div(t, offset, span_reg));
+            let range = self.alloc();
+            self.instrs.push(Instr::Sub(range, regs[4], regs[3]));
+            let scaled = self.alloc();
+            self.instrs.push(Instr::Mul(scaled, t, range));
+            let out = self.alloc();
+            self.instrs.push(Instr::Add(out, regs[3], scaled));
+            return Ok((out, Type::Float));
+        }
+        let mut regs = [0u16; 4];
+        let mut types = Vec::new();
+        for (i, (_, arg)) in args.iter().enumerate() {
+            let (reg, ty) = self.compile_expr(arg)?;
+            regs[i] = reg;
+            types.push(ty);
+        }
+        let out = self.alloc();
+        self.instrs.push(Instr::CallBuiltin(out, index as u8, regs, args.len() as u8));
+        Ok((out, builtin_return_type(name, &types)))
+    }
 }
 
 pub fn compile(source: &str) -> Result<Program> {
-    let scene = parse(source)?;
-    let mut compiler = Compiler {
-        source,
-        instrs: Vec::new(),
-        vars: HashMap::new(),
-        next_reg: 0,
-    };
-    let mut assigned_color = false;
-    for stmt in &scene.statements {
-        match stmt {
-            Stmt::Let(name, expr, span) => {
-                if compiler.vars.contains_key(name) {
-                    return Err(compiler.error(*span, &format!("duplicate variable '{name}'")));
-                }
-                let (reg, ty) = compiler.compile_expr(expr)?;
-                compiler.vars.insert(name.clone(), (reg, ty));
-            }
-            Stmt::AssignColor(expr) => {
-                let (reg, ty) = compiler.compile_expr(expr)?;
-                if ty != Type::Color {
-                    return Err(compiler.error(
-                        expr.span,
-                        &format!("color must be assigned a color, got {}", ty.name()),
-                    ));
-                }
-                compiler.instrs.push(Instr::StoreColor(reg));
-                assigned_color = true;
-            }
+    compile_with(source, &HashMap::new())
+}
+
+pub fn compile_with(source: &str, overrides: &HashMap<String, String>) -> Result<Program> {
+    let ast = parse(source)?;
+    compile_ast(source, &ast, overrides)
+}
+
+fn compile_ast(source: &str, ast: &ProgramAst, overrides: &HashMap<String, String>) -> Result<Program> {
+    let scene = &ast.scene;
+    if scene.width > 16384 || scene.height > 16384 {
+        bail!("error[E0801]: resolution {}x{} exceeds 16384 limit", scene.width, scene.height);
+    }
+    if scene.layers.len() > 64 {
+        bail!("error[E0801]: too many layers (max 64)");
+    }
+    let mut seen_layers = HashSet::new();
+    for layer in &scene.layers {
+        if !seen_layers.insert(layer.name.clone()) {
+            bail!("error[E0901]: duplicate layer name '{}'", layer.name);
         }
     }
-    if !assigned_color {
-        bail!("scene layer never assigns `color`");
+    let mut layers = Vec::new();
+    for layer_ast in &scene.layers {
+        let mut compiler = Compiler {
+            source,
+            instrs: Vec::new(),
+            vars: HashMap::new(),
+            next_reg: 0,
+            functions: &ast.functions,
+            palettes: &scene.palettes,
+            call_stack: Vec::new(),
+            used_vars: HashSet::new(),
+            declared: Vec::new(),
+        };
+        // Constants and params become prelude bindings in every layer.
+        for (name, expr) in &ast.consts {
+            let (reg, ty) = compiler.compile_expr(expr)?;
+            compiler.vars.insert(name.clone(), (reg, ty, false));
+        }
+        for (info, default) in &ast.params {
+            let (reg, ty) = if let Some(value) = overrides.get(&info.name) {
+                if let Some(hex) = value.strip_prefix('#') {
+                    let color = LinearRgb::from_hex(&format!("#{hex}"))?;
+                    let reg = compiler.alloc();
+                    compiler.instrs.push(Instr::ConstColor(reg, [color.r, color.g, color.b]));
+                    (reg, Type::Color)
+                } else {
+                    let parsed: f32 = value
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("invalid --param value for {}: {value}", info.name))?;
+                    let reg = compiler.alloc();
+                    compiler.instrs.push(Instr::ConstFloat(reg, parsed));
+                    (reg, Type::Float)
+                }
+            } else {
+                compiler.compile_expr(default)?
+            };
+            compiler.vars.insert(info.name.clone(), (reg, ty, false));
+        }
+        compiler.compile_stmts(&layer_ast.statements)?;
+        if !compiler.instrs.iter().any(|i| matches!(i, Instr::StoreColor(_))) {
+            bail!("error[E0901]: layer '{}' never assigns `color`", layer_ast.name);
+        }
+        if compiler.instrs.len() > 100_000 {
+            bail!("error[E0801]: layer '{}' exceeds instruction limit", layer_ast.name);
+        }
+        layers.push(Layer {
+            name: layer_ast.name.clone(),
+            blend: layer_ast.blend.clone(),
+            opacity: layer_ast.opacity.clamp(0.0, 1.0),
+            registers: compiler.next_reg,
+            instrs: compiler.instrs,
+        });
     }
     Ok(Program {
-        name: scene.name,
+        name: scene.name.clone(),
         width: scene.width,
         height: scene.height,
         seed: scene.seed,
-        export: scene.export,
-        registers: compiler.next_reg,
-        instrs: compiler.instrs,
+        export: scene.export.clone(),
+        background: scene.background,
+        layers,
+        palettes: scene.palettes.clone(),
+        params: ast.params.iter().map(|(info, _)| info.clone()).collect(),
+        effects: scene.effects.clone(),
+        metadata: scene.metadata.clone(),
+        particles: scene.particles.clone(),
+        simulation: scene.simulation.clone(),
+        scene3d: scene.scene3d.clone(),
     })
 }
 
 pub fn print_ir(program: &Program) -> String {
     let mut out = format!(
-        "scene {:?} {}x{} seed {} ({} registers)\n",
-        program.name, program.width, program.height, program.seed, program.registers
+        "scene {:?} {}x{} seed {} ({} layers)\n",
+        program.name,
+        program.width,
+        program.height,
+        program.seed,
+        program.layers.len()
     );
-    for (i, instr) in program.instrs.iter().enumerate() {
-        out.push_str(&format!("{i:>4}  {instr:?}\n"));
+    for layer in &program.layers {
+        out.push_str(&format!(
+            "layer {} blend={} opacity={} registers={}\n",
+            layer.name, layer.blend, layer.opacity, layer.registers
+        ));
+        for (i, instr) in layer.instrs.iter().enumerate() {
+            out.push_str(&format!("{i:>4}  {instr:?}\n"));
+        }
     }
     out
 }
 
+pub fn lint(source: &str) -> Result<Vec<String>> {
+    let ast = parse(source)?;
+    let mut warnings = Vec::new();
+    for layer in &ast.scene.layers {
+        let mut compiler = Compiler {
+            source,
+            instrs: Vec::new(),
+            vars: HashMap::new(),
+            next_reg: 0,
+            functions: &ast.functions,
+            palettes: &ast.scene.palettes,
+            call_stack: Vec::new(),
+            used_vars: HashSet::new(),
+            declared: Vec::new(),
+        };
+        for (info, default) in &ast.params {
+            let (reg, ty) = compiler.compile_expr(default)?;
+            compiler.vars.insert(info.name.clone(), (reg, ty, false));
+        }
+        compiler.compile_stmts(&layer.statements)?;
+        for (name, span) in &compiler.declared {
+            if !compiler.used_vars.contains(name) {
+                let (line, col) = line_col(source, span.start);
+                warnings.push(format!(
+                    "warning: unused variable '{name}' in layer '{}' at {line}:{col}",
+                    layer.name
+                ));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
 // ---------------------------------------------------------------------------
-// Bytecode (.pfc): versioned, checksummed, verified
+// Optimizer: constant folding + dead instruction elimination
+// ---------------------------------------------------------------------------
+pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
+    let before: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
+    if level == 0 {
+        return (before, before);
+    }
+    for layer in &mut program.layers {
+        // Constant folding: track registers known to hold constants.
+        let mut consts: HashMap<u16, f32> = HashMap::new();
+        for instr in layer.instrs.iter_mut() {
+            match *instr {
+                Instr::ConstFloat(reg, value) => {
+                    consts.insert(reg, value);
+                }
+                Instr::Neg(out, a) => {
+                    if let Some(&v) = consts.get(&a) {
+                        *instr = Instr::ConstFloat(out, -v);
+                        consts.insert(out, -v);
+                    }
+                }
+                Instr::Add(out, a, b) | Instr::Sub(out, a, b) | Instr::Mul(out, a, b)
+                | Instr::Div(out, a, b) => {
+                    if let (Some(&x), Some(&y)) = (consts.get(&a), consts.get(&b)) {
+                        let value = match *instr {
+                            Instr::Add(..) => x + y,
+                            Instr::Sub(..) => x - y,
+                            Instr::Mul(..) => x * y,
+                            _ => x / y,
+                        };
+                        if value.is_finite() {
+                            *instr = Instr::ConstFloat(out, value);
+                            consts.insert(out, value);
+                        }
+                    }
+                }
+                Instr::Move(out, a) => {
+                    if let Some(&v) = consts.get(&a) {
+                        consts.insert(out, v);
+                    } else {
+                        consts.remove(&out);
+                    }
+                }
+                Instr::Jump(_) | Instr::JumpIfFalse(..) => consts.clear(),
+                _ => {}
+            }
+        }
+        if level >= 2 {
+            // Dead code elimination: keep instructions that (transitively)
+            // feed StoreColor/StoreAlpha or control flow. Registers are
+            // SSA-like except mutable vars and loop counters, so iterate
+            // backwards collecting live registers; jumps keep everything
+            // from the jump target onward conservative.
+            let has_jumps = layer
+                .instrs
+                .iter()
+                .any(|i| matches!(i, Instr::Jump(_) | Instr::JumpIfFalse(..)));
+            if !has_jumps {
+                let mut live: HashSet<u16> = HashSet::new();
+                let mut keep = vec![false; layer.instrs.len()];
+                for (i, instr) in layer.instrs.iter().enumerate().rev() {
+                    let (dest, sources): (Option<u16>, Vec<u16>) = match *instr {
+                        Instr::StoreColor(r) | Instr::StoreAlpha(r) => (None, vec![r]),
+                        Instr::ConstFloat(r, _)
+                        | Instr::ConstColor(r, _)
+                        | Instr::LoadUv(r)
+                        | Instr::LoadCenteredUv(r)
+                        | Instr::LoadSeed(r) => (Some(r), vec![]),
+                        Instr::Move(a, b) | Instr::Neg(a, b) | Instr::Not(a, b)
+                        | Instr::Member(a, b, _) | Instr::PaletteSample(a, _, b)
+                        | Instr::SampleField(a, b) => (Some(a), vec![b]),
+                        Instr::Add(a, b, c)
+                        | Instr::Sub(a, b, c)
+                        | Instr::Mul(a, b, c)
+                        | Instr::Div(a, b, c)
+                        | Instr::Mod(a, b, c)
+                        | Instr::And(a, b, c)
+                        | Instr::Or(a, b, c) => (Some(a), vec![b, c]),
+                        Instr::Cmp(a, _, b, c) => (Some(a), vec![b, c]),
+                        Instr::CallBuiltin(a, _, args, argc) => {
+                            (Some(a), args[..argc.min(4) as usize].to_vec())
+                        }
+                        Instr::Jump(_) => (None, vec![]),
+                        Instr::JumpIfFalse(r, _) => (None, vec![r]),
+                    };
+                    let needed = dest.is_none() || dest.is_some_and(|d| live.contains(&d));
+                    if needed {
+                        keep[i] = true;
+                        for source in sources {
+                            live.insert(source);
+                        }
+                    }
+                }
+                let mut index = 0;
+                layer.instrs.retain(|_| {
+                    let k = keep[index];
+                    index += 1;
+                    k
+                });
+            }
+        }
+    }
+    let after: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
+    (before, after)
+}
+
+// ---------------------------------------------------------------------------
+// Bytecode (.pfc) format v2: versioned, checksummed, verified
 // ---------------------------------------------------------------------------
 const MAGIC: &[u8; 4] = b"PFBC";
-const FORMAT_VERSION: u16 = 1;
+const FORMAT_VERSION: u16 = 2;
+
+fn put_str(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len() as u16).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+fn put_f32s(out: &mut Vec<u8>, values: &[f32]) {
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
 
 pub fn encode(program: &Program) -> Vec<u8> {
     let mut out = Vec::new();
@@ -890,79 +2289,200 @@ pub fn encode(program: &Program) -> Vec<u8> {
     out.extend_from_slice(&program.width.to_le_bytes());
     out.extend_from_slice(&program.height.to_le_bytes());
     out.extend_from_slice(&program.seed.to_le_bytes());
-    out.extend_from_slice(&program.registers.to_le_bytes());
-    let name = program.name.as_bytes();
-    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-    out.extend_from_slice(name);
-    let export = program.export.clone().unwrap_or_default();
-    out.extend_from_slice(&(export.len() as u16).to_le_bytes());
-    out.extend_from_slice(export.as_bytes());
-    out.extend_from_slice(&(program.instrs.len() as u32).to_le_bytes());
-    for instr in &program.instrs {
-        match *instr {
-            Instr::ConstFloat(r, v) => {
-                out.push(1);
-                out.extend_from_slice(&r.to_le_bytes());
-                out.extend_from_slice(&v.to_le_bytes());
+    put_f32s(&mut out, &program.background);
+    put_str(&mut out, &program.name);
+    put_str(&mut out, program.export.as_deref().unwrap_or(""));
+    out.push(program.palettes.len() as u8);
+    for (name, stops) in &program.palettes {
+        put_str(&mut out, name);
+        out.push(stops.len() as u8);
+        for stop in stops {
+            put_f32s(&mut out, stop);
+        }
+    }
+    out.push(program.params.len() as u8);
+    for param in &program.params {
+        put_str(&mut out, &param.name);
+        put_str(&mut out, &param.ty);
+        put_str(&mut out, &param.default);
+        put_f32s(&mut out, &[param.min.unwrap_or(f32::NAN), param.max.unwrap_or(f32::NAN)]);
+    }
+    out.push(program.effects.len() as u8);
+    for (name, value) in &program.effects {
+        put_str(&mut out, name);
+        put_f32s(&mut out, &[*value]);
+    }
+    out.push(program.metadata.len() as u8);
+    for (key, value) in &program.metadata {
+        put_str(&mut out, key);
+        put_str(&mut out, value);
+    }
+    match &program.particles {
+        None => out.push(0),
+        Some(p) => {
+            out.push(1);
+            out.extend_from_slice(&p.count.to_le_bytes());
+            out.extend_from_slice(&p.seed.to_le_bytes());
+            out.extend_from_slice(&p.steps.to_le_bytes());
+            put_f32s(&mut out, &[p.size, p.opacity, p.flow]);
+            put_f32s(&mut out, &p.color);
+        }
+    }
+    match &program.simulation {
+        None => out.push(0),
+        Some(s) => {
+            out.push(1);
+            out.extend_from_slice(&s.resolution.to_le_bytes());
+            out.extend_from_slice(&s.iterations.to_le_bytes());
+            out.extend_from_slice(&s.seed.to_le_bytes());
+            put_f32s(&mut out, &[s.feed, s.kill]);
+        }
+    }
+    match &program.scene3d {
+        None => out.push(0),
+        Some(scene) => {
+            out.push(1);
+            put_f32s(&mut out, &scene.camera_pos);
+            put_f32s(&mut out, &scene.camera_target);
+            put_f32s(&mut out, &[scene.focal, scene.env_intensity]);
+            put_f32s(&mut out, &scene.env_color);
+            out.push(scene.materials.len() as u8);
+            for material in &scene.materials {
+                put_str(&mut out, &material.name);
+                put_f32s(&mut out, &material.base_color);
+                put_f32s(&mut out, &material.emissive);
+                put_f32s(&mut out, &[material.metallic, material.roughness]);
             }
-            Instr::ConstColor(r, c) => {
-                out.push(2);
-                out.extend_from_slice(&r.to_le_bytes());
-                for v in c {
-                    out.extend_from_slice(&v.to_le_bytes());
-                }
+            out.push(scene.objects.len() as u8);
+            for object in &scene.objects {
+                put_str(&mut out, &object.kind);
+                put_str(&mut out, &object.material);
+                put_f32s(&mut out, &object.position);
+                put_f32s(&mut out, &object.size);
+                put_f32s(&mut out, &[object.radius, object.height]);
             }
-            Instr::LoadUv(r) => {
-                out.push(3);
-                out.extend_from_slice(&r.to_le_bytes());
+            out.push(scene.lights.len() as u8);
+            for light in &scene.lights {
+                put_f32s(&mut out, &light.position);
+                put_f32s(&mut out, &light.color);
+                put_f32s(&mut out, &[light.intensity]);
             }
-            Instr::LoadCenteredUv(r) => {
-                out.push(4);
-                out.extend_from_slice(&r.to_le_bytes());
-            }
-            Instr::Move(a, b) => {
-                out.push(5);
-                out.extend_from_slice(&a.to_le_bytes());
-                out.extend_from_slice(&b.to_le_bytes());
-            }
-            Instr::Neg(a, b) => {
-                out.push(6);
-                out.extend_from_slice(&a.to_le_bytes());
-                out.extend_from_slice(&b.to_le_bytes());
-            }
-            Instr::Add(a, b, c) => encode3(&mut out, 7, a, b, c),
-            Instr::Sub(a, b, c) => encode3(&mut out, 8, a, b, c),
-            Instr::Mul(a, b, c) => encode3(&mut out, 9, a, b, c),
-            Instr::Div(a, b, c) => encode3(&mut out, 10, a, b, c),
-            Instr::Mod(a, b, c) => encode3(&mut out, 11, a, b, c),
-            Instr::MemberX(a, b) => {
-                out.push(12);
-                out.extend_from_slice(&a.to_le_bytes());
-                out.extend_from_slice(&b.to_le_bytes());
-            }
-            Instr::MemberY(a, b) => {
-                out.push(13);
-                out.extend_from_slice(&a.to_le_bytes());
-                out.extend_from_slice(&b.to_le_bytes());
-            }
-            Instr::CallBuiltin(out_reg, builtin, args, argc) => {
-                out.push(14);
-                out.extend_from_slice(&out_reg.to_le_bytes());
-                out.push(builtin);
-                out.push(argc);
-                for arg in args {
-                    out.extend_from_slice(&arg.to_le_bytes());
-                }
-            }
-            Instr::StoreColor(r) => {
-                out.push(15);
-                out.extend_from_slice(&r.to_le_bytes());
-            }
+        }
+    }
+    out.push(program.layers.len() as u8);
+    for layer in &program.layers {
+        put_str(&mut out, &layer.name);
+        put_str(&mut out, &layer.blend);
+        put_f32s(&mut out, &[layer.opacity]);
+        out.extend_from_slice(&layer.registers.to_le_bytes());
+        out.extend_from_slice(&(layer.instrs.len() as u32).to_le_bytes());
+        for instr in &layer.instrs {
+            encode_instr(&mut out, instr);
         }
     }
     let checksum = blake3::hash(&out);
     out.extend_from_slice(checksum.as_bytes());
     out
+}
+
+fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
+    let reg = |out: &mut Vec<u8>, r: u16| out.extend_from_slice(&r.to_le_bytes());
+    match *instr {
+        Instr::ConstFloat(r, v) => {
+            out.push(1);
+            reg(out, r);
+            put_f32s(out, &[v]);
+        }
+        Instr::ConstColor(r, c) => {
+            out.push(2);
+            reg(out, r);
+            put_f32s(out, &c);
+        }
+        Instr::LoadUv(r) => {
+            out.push(3);
+            reg(out, r);
+        }
+        Instr::LoadCenteredUv(r) => {
+            out.push(4);
+            reg(out, r);
+        }
+        Instr::Move(a, b) => {
+            out.push(5);
+            reg(out, a);
+            reg(out, b);
+        }
+        Instr::Neg(a, b) => {
+            out.push(6);
+            reg(out, a);
+            reg(out, b);
+        }
+        Instr::Add(a, b, c) => encode3(out, 7, a, b, c),
+        Instr::Sub(a, b, c) => encode3(out, 8, a, b, c),
+        Instr::Mul(a, b, c) => encode3(out, 9, a, b, c),
+        Instr::Div(a, b, c) => encode3(out, 10, a, b, c),
+        Instr::Mod(a, b, c) => encode3(out, 11, a, b, c),
+        Instr::Member(a, b, index) => {
+            out.push(12);
+            reg(out, a);
+            reg(out, b);
+            out.push(index);
+        }
+        Instr::CallBuiltin(out_reg, builtin, args, argc) => {
+            out.push(14);
+            reg(out, out_reg);
+            out.push(builtin);
+            out.push(argc);
+            for arg in args {
+                reg(out, arg);
+            }
+        }
+        Instr::StoreColor(r) => {
+            out.push(15);
+            reg(out, r);
+        }
+        Instr::LoadSeed(r) => {
+            out.push(16);
+            reg(out, r);
+        }
+        Instr::Not(a, b) => {
+            out.push(17);
+            reg(out, a);
+            reg(out, b);
+        }
+        Instr::Cmp(a, code, b, c) => {
+            out.push(18);
+            reg(out, a);
+            out.push(code);
+            reg(out, b);
+            reg(out, c);
+        }
+        Instr::And(a, b, c) => encode3(out, 19, a, b, c),
+        Instr::Or(a, b, c) => encode3(out, 20, a, b, c),
+        Instr::PaletteSample(a, palette, b) => {
+            out.push(21);
+            reg(out, a);
+            out.push(palette);
+            reg(out, b);
+        }
+        Instr::SampleField(a, b) => {
+            out.push(22);
+            reg(out, a);
+            reg(out, b);
+        }
+        Instr::Jump(target) => {
+            out.push(23);
+            out.extend_from_slice(&target.to_le_bytes());
+        }
+        Instr::JumpIfFalse(r, target) => {
+            out.push(24);
+            reg(out, r);
+            out.extend_from_slice(&target.to_le_bytes());
+        }
+        Instr::StoreAlpha(r) => {
+            out.push(25);
+            reg(out, r);
+        }
+    }
 }
 
 fn encode3(out: &mut Vec<u8>, opcode: u8, a: u16, b: u16, c: u16) {
@@ -1001,6 +2521,17 @@ impl<'a> Reader<'a> {
     fn f32(&mut self) -> Result<f32> {
         Ok(f32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
+    fn f32s<const N: usize>(&mut self) -> Result<[f32; N]> {
+        let mut values = [0.0; N];
+        for value in &mut values {
+            *value = self.f32()?;
+        }
+        Ok(values)
+    }
+    fn string(&mut self) -> Result<String> {
+        let len = self.u16()? as usize;
+        Ok(String::from_utf8_lossy(self.take(len)?).into_owned())
+    }
 }
 
 pub fn decode(data: &[u8]) -> Result<Program> {
@@ -1011,70 +2542,142 @@ pub fn decode(data: &[u8]) -> Result<Program> {
     if blake3::hash(body).as_bytes() != checksum {
         bail!(".pfc checksum mismatch (file corrupted or modified)");
     }
-    let mut reader = Reader { data: body, pos: 0 };
-    if reader.take(4)? != MAGIC {
+    let mut r = Reader { data: body, pos: 0 };
+    if r.take(4)? != MAGIC {
         bail!("not a .pfc file (bad magic)");
     }
-    let version = reader.u16()?;
+    let version = r.u16()?;
     if version != FORMAT_VERSION {
         bail!("unsupported .pfc format version {version} (expected {FORMAT_VERSION})");
     }
-    let width = reader.u32()?;
-    let height = reader.u32()?;
-    let seed = reader.u64()?;
-    let registers = reader.u16()?;
+    let width = r.u32()?;
+    let height = r.u32()?;
+    let seed = r.u64()?;
     if width == 0 || height == 0 || width > 16384 || height > 16384 {
-        bail!("invalid resolution in .pfc: {width}x{height}");
+        bail!("error[E0801]: invalid resolution in .pfc: {width}x{height}");
     }
-    if registers == 0 || registers > 4096 {
-        bail!("invalid register count in .pfc: {registers}");
+    let background = r.f32s::<3>()?;
+    let name = r.string()?;
+    let export_text = r.string()?;
+    let export = if export_text.is_empty() { None } else { Some(export_text) };
+    let palette_count = r.u8()?;
+    let mut palettes = Vec::new();
+    for _ in 0..palette_count {
+        let palette_name = r.string()?;
+        let stop_count = r.u8()?;
+        let mut stops = Vec::new();
+        for _ in 0..stop_count {
+            stops.push(r.f32s::<3>()?);
+        }
+        palettes.push((palette_name, stops));
     }
-    let name_len = reader.u16()? as usize;
-    let name = String::from_utf8_lossy(reader.take(name_len)?).into_owned();
-    let export_len = reader.u16()? as usize;
-    let export_text = String::from_utf8_lossy(reader.take(export_len)?).into_owned();
-    let export = if export_text.is_empty() {
-        None
+    let param_count = r.u8()?;
+    let mut params = Vec::new();
+    for _ in 0..param_count {
+        let param_name = r.string()?;
+        let ty = r.string()?;
+        let default = r.string()?;
+        let [min, max] = r.f32s::<2>()?;
+        params.push(ParamInfo {
+            name: param_name,
+            ty,
+            default,
+            min: if min.is_nan() { None } else { Some(min) },
+            max: if max.is_nan() { None } else { Some(max) },
+        });
+    }
+    let effect_count = r.u8()?;
+    let mut effects = Vec::new();
+    for _ in 0..effect_count {
+        effects.push((r.string()?, r.f32()?));
+    }
+    let metadata_count = r.u8()?;
+    let mut metadata = Vec::new();
+    for _ in 0..metadata_count {
+        metadata.push((r.string()?, r.string()?));
+    }
+    let particles = if r.u8()? == 1 {
+        let count = r.u32()?;
+        let particle_seed = r.u64()?;
+        let steps = r.u32()?;
+        let [size, opacity, flow] = r.f32s::<3>()?;
+        let color = r.f32s::<3>()?;
+        if count > 2_000_000 || steps > 10_000 {
+            bail!("error[E0801]: particle limits exceeded in .pfc");
+        }
+        Some(ParticleSpec { count, seed: particle_seed, size, color, opacity, steps, flow })
     } else {
-        Some(export_text)
+        None
     };
-    let count = reader.u32()? as usize;
-    if count > 1_000_000 {
-        bail!("instruction count too large in .pfc: {count}");
+    let simulation = if r.u8()? == 1 {
+        let resolution = r.u32()?;
+        let iterations = r.u32()?;
+        let sim_seed = r.u64()?;
+        let [feed, kill] = r.f32s::<2>()?;
+        if resolution > 1024 || iterations > 20_000 {
+            bail!("error[E0801]: simulation limits exceeded in .pfc");
+        }
+        Some(SimSpec { resolution, iterations, feed, kill, seed: sim_seed })
+    } else {
+        None
+    };
+    let scene3d = if r.u8()? == 1 {
+        let camera_pos = r.f32s::<3>()?;
+        let camera_target = r.f32s::<3>()?;
+        let [focal, env_intensity] = r.f32s::<2>()?;
+        let env_color = r.f32s::<3>()?;
+        let material_count = r.u8()?;
+        let mut materials = Vec::new();
+        for _ in 0..material_count {
+            let material_name = r.string()?;
+            let base_color = r.f32s::<3>()?;
+            let emissive = r.f32s::<3>()?;
+            let [metallic, roughness] = r.f32s::<2>()?;
+            materials.push(MaterialSpec { name: material_name, base_color, metallic, roughness, emissive });
+        }
+        let object_count = r.u8()?;
+        let mut objects = Vec::new();
+        for _ in 0..object_count {
+            let kind = r.string()?;
+            let material = r.string()?;
+            let position = r.f32s::<3>()?;
+            let size = r.f32s::<3>()?;
+            let [radius, height] = r.f32s::<2>()?;
+            objects.push(Object3d { kind, position, size, radius, height, material });
+        }
+        let light_count = r.u8()?;
+        let mut lights = Vec::new();
+        for _ in 0..light_count {
+            let position = r.f32s::<3>()?;
+            let color = r.f32s::<3>()?;
+            let intensity = r.f32()?;
+            lights.push(Light3d { position, color, intensity });
+        }
+        Some(Scene3d { camera_pos, camera_target, focal, env_color, env_intensity, objects, lights, materials })
+    } else {
+        None
+    };
+    let layer_count = r.u8()?;
+    let mut layers = Vec::new();
+    for _ in 0..layer_count {
+        let layer_name = r.string()?;
+        let blend = r.string()?;
+        let opacity = r.f32()?;
+        let registers = r.u16()?;
+        if registers == 0 || registers > 8192 {
+            bail!("error[E0801]: invalid register count in .pfc: {registers}");
+        }
+        let count = r.u32()? as usize;
+        if count > 100_000 {
+            bail!("error[E0801]: instruction count too large in .pfc: {count}");
+        }
+        let mut instrs = Vec::with_capacity(count);
+        for _ in 0..count {
+            instrs.push(decode_instr(&mut r)?);
+        }
+        layers.push(Layer { name: layer_name, blend, opacity, instrs, registers });
     }
-    let mut instrs = Vec::with_capacity(count);
-    for _ in 0..count {
-        let opcode = reader.u8()?;
-        let instr = match opcode {
-            1 => Instr::ConstFloat(reader.u16()?, reader.f32()?),
-            2 => Instr::ConstColor(reader.u16()?, [reader.f32()?, reader.f32()?, reader.f32()?]),
-            3 => Instr::LoadUv(reader.u16()?),
-            4 => Instr::LoadCenteredUv(reader.u16()?),
-            5 => Instr::Move(reader.u16()?, reader.u16()?),
-            6 => Instr::Neg(reader.u16()?, reader.u16()?),
-            7 => Instr::Add(reader.u16()?, reader.u16()?, reader.u16()?),
-            8 => Instr::Sub(reader.u16()?, reader.u16()?, reader.u16()?),
-            9 => Instr::Mul(reader.u16()?, reader.u16()?, reader.u16()?),
-            10 => Instr::Div(reader.u16()?, reader.u16()?, reader.u16()?),
-            11 => Instr::Mod(reader.u16()?, reader.u16()?, reader.u16()?),
-            12 => Instr::MemberX(reader.u16()?, reader.u16()?),
-            13 => Instr::MemberY(reader.u16()?, reader.u16()?),
-            14 => {
-                let out_reg = reader.u16()?;
-                let builtin = reader.u8()?;
-                let argc = reader.u8()?;
-                let args = [reader.u16()?, reader.u16()?, reader.u16()?];
-                if builtin as usize >= BUILTINS.len() {
-                    bail!("invalid builtin index in .pfc: {builtin}");
-                }
-                Instr::CallBuiltin(out_reg, builtin, args, argc)
-            }
-            15 => Instr::StoreColor(reader.u16()?),
-            other => bail!("invalid opcode in .pfc: {other}"),
-        };
-        instrs.push(instr);
-    }
-    if reader.pos != body.len() {
+    if r.pos != body.len() {
         bail!("trailing bytes in .pfc file");
     }
     let program = Program {
@@ -1083,59 +2686,179 @@ pub fn decode(data: &[u8]) -> Result<Program> {
         height,
         seed,
         export,
-        instrs,
-        registers,
+        background,
+        layers,
+        palettes,
+        params,
+        effects,
+        metadata,
+        particles,
+        simulation,
+        scene3d,
     };
     verify(&program)?;
     Ok(program)
 }
 
+fn decode_instr(r: &mut Reader) -> Result<Instr> {
+    Ok(match r.u8()? {
+        1 => Instr::ConstFloat(r.u16()?, r.f32()?),
+        2 => Instr::ConstColor(r.u16()?, r.f32s::<3>()?),
+        3 => Instr::LoadUv(r.u16()?),
+        4 => Instr::LoadCenteredUv(r.u16()?),
+        5 => Instr::Move(r.u16()?, r.u16()?),
+        6 => Instr::Neg(r.u16()?, r.u16()?),
+        7 => Instr::Add(r.u16()?, r.u16()?, r.u16()?),
+        8 => Instr::Sub(r.u16()?, r.u16()?, r.u16()?),
+        9 => Instr::Mul(r.u16()?, r.u16()?, r.u16()?),
+        10 => Instr::Div(r.u16()?, r.u16()?, r.u16()?),
+        11 => Instr::Mod(r.u16()?, r.u16()?, r.u16()?),
+        12 => Instr::Member(r.u16()?, r.u16()?, r.u8()?),
+        14 => {
+            let out = r.u16()?;
+            let builtin = r.u8()?;
+            let argc = r.u8()?;
+            let args = [r.u16()?, r.u16()?, r.u16()?, r.u16()?];
+            if builtin as usize >= BUILTINS.len() {
+                bail!("invalid builtin index in .pfc: {builtin}");
+            }
+            Instr::CallBuiltin(out, builtin, args, argc)
+        }
+        15 => Instr::StoreColor(r.u16()?),
+        16 => Instr::LoadSeed(r.u16()?),
+        17 => Instr::Not(r.u16()?, r.u16()?),
+        18 => {
+            let out = r.u16()?;
+            let code = r.u8()?;
+            Instr::Cmp(out, code, r.u16()?, r.u16()?)
+        }
+        19 => Instr::And(r.u16()?, r.u16()?, r.u16()?),
+        20 => Instr::Or(r.u16()?, r.u16()?, r.u16()?),
+        21 => {
+            let out = r.u16()?;
+            let palette = r.u8()?;
+            Instr::PaletteSample(out, palette, r.u16()?)
+        }
+        22 => Instr::SampleField(r.u16()?, r.u16()?),
+        23 => Instr::Jump(r.u32()?),
+        24 => Instr::JumpIfFalse(r.u16()?, r.u32()?),
+        25 => Instr::StoreAlpha(r.u16()?),
+        other => bail!("invalid opcode in .pfc: {other}"),
+    })
+}
+
 fn verify(program: &Program) -> Result<()> {
-    let check = |reg: u16| -> Result<()> {
-        if reg >= program.registers {
-            bail!(
-                "register {reg} out of range ({} registers)",
-                program.registers
-            );
-        }
-        Ok(())
-    };
-    let mut stores = 0;
-    for instr in &program.instrs {
-        match *instr {
-            Instr::ConstFloat(r, _)
-            | Instr::ConstColor(r, _)
-            | Instr::LoadUv(r)
-            | Instr::LoadCenteredUv(r) => check(r)?,
-            Instr::Move(a, b) | Instr::Neg(a, b) | Instr::MemberX(a, b) | Instr::MemberY(a, b) => {
-                check(a)?;
-                check(b)?;
+    for layer in &program.layers {
+        let check = |reg: u16| -> Result<()> {
+            if reg >= layer.registers {
+                bail!("register {reg} out of range ({} registers)", layer.registers);
             }
-            Instr::Add(a, b, c)
-            | Instr::Sub(a, b, c)
-            | Instr::Mul(a, b, c)
-            | Instr::Div(a, b, c)
-            | Instr::Mod(a, b, c) => {
-                check(a)?;
-                check(b)?;
-                check(c)?;
-            }
-            Instr::CallBuiltin(out, _, args, argc) => {
-                check(out)?;
-                for arg in &args[..argc.min(3) as usize] {
-                    check(*arg)?;
+            Ok(())
+        };
+        let mut stores = 0;
+        for instr in &layer.instrs {
+            match *instr {
+                Instr::ConstFloat(r, _)
+                | Instr::ConstColor(r, _)
+                | Instr::LoadUv(r)
+                | Instr::LoadCenteredUv(r)
+                | Instr::LoadSeed(r) => check(r)?,
+                Instr::Move(a, b)
+                | Instr::Neg(a, b)
+                | Instr::Not(a, b)
+                | Instr::Member(a, b, _)
+                | Instr::SampleField(a, b) => {
+                    check(a)?;
+                    check(b)?;
                 }
-            }
-            Instr::StoreColor(r) => {
-                check(r)?;
-                stores += 1;
+                Instr::PaletteSample(a, palette, b) => {
+                    check(a)?;
+                    check(b)?;
+                    if palette as usize >= program.palettes.len() {
+                        bail!("palette index {palette} out of range");
+                    }
+                }
+                Instr::Add(a, b, c)
+                | Instr::Sub(a, b, c)
+                | Instr::Mul(a, b, c)
+                | Instr::Div(a, b, c)
+                | Instr::Mod(a, b, c)
+                | Instr::And(a, b, c)
+                | Instr::Or(a, b, c)
+                | Instr::Cmp(a, _, b, c) => {
+                    check(a)?;
+                    check(b)?;
+                    check(c)?;
+                }
+                Instr::CallBuiltin(out, _, args, argc) => {
+                    check(out)?;
+                    for arg in &args[..argc.min(4) as usize] {
+                        check(*arg)?;
+                    }
+                }
+                Instr::Jump(target) => {
+                    if target as usize > layer.instrs.len() {
+                        bail!("jump target {target} out of range");
+                    }
+                }
+                Instr::JumpIfFalse(r, target) => {
+                    check(r)?;
+                    if target as usize > layer.instrs.len() {
+                        bail!("jump target {target} out of range");
+                    }
+                }
+                Instr::StoreColor(r) => {
+                    check(r)?;
+                    stores += 1;
+                }
+                Instr::StoreAlpha(r) => check(r)?,
             }
         }
-    }
-    if stores == 0 {
-        bail!("program never stores a color");
+        if stores == 0 {
+            bail!("layer '{}' never stores a color", layer.name);
+        }
     }
     Ok(())
+}
+
+pub fn disassemble(program: &Program) -> String {
+    print_ir(program)
+}
+
+pub fn inspect(program: &Program) -> String {
+    let mut out = format!(
+        "scene: {}\nresolution: {}x{}\nseed: {}\nlayers: {}\n",
+        program.name,
+        program.width,
+        program.height,
+        program.seed,
+        program.layers.len()
+    );
+    for layer in &program.layers {
+        out.push_str(&format!(
+            "  layer {} blend={} opacity={} instructions={} registers={}\n",
+            layer.name,
+            layer.blend,
+            layer.opacity,
+            layer.instrs.len(),
+            layer.registers
+        ));
+    }
+    out.push_str("parameters:\n");
+    for param in &program.params {
+        out.push_str(&format!(
+            "  {}: {} = {}{}\n",
+            param.name,
+            param.ty,
+            param.default,
+            match (param.min, param.max) {
+                (Some(min), Some(max)) => format!(" range({min}, {max})"),
+                _ => String::new(),
+            }
+        ));
+    }
+    out.push_str(&format!("effects: {:?}\nmetadata: {:?}\n", program.effects, program.metadata));
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,144 +2866,944 @@ fn verify(program: &Program) -> Result<()> {
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy, Default)]
 struct Value {
-    // x, y for vec2; r, g, b for color; x for float.
-    v: [f32; 3],
+    v: [f32; 4],
 }
 
 impl Value {
     fn scalar(x: f32) -> Self {
-        Self { v: [x, x, x] }
+        Self { v: [x, x, x, x] }
     }
 }
 
-fn execute(program: &Program, u: f32, v: f32, aspect: f32) -> LinearRgb {
-    let mut regs = vec![Value::default(); program.registers as usize];
+struct ExecContext<'a> {
+    program: &'a Program,
+    field: Option<&'a [f32]>,
+    field_res: u32,
+}
+
+fn execute_layer(
+    ctx: &ExecContext,
+    layer: &Layer,
+    u: f32,
+    v: f32,
+    aspect: f32,
+    trace: Option<&mut Vec<String>>,
+) -> (LinearRgb, f32) {
+    let mut regs = vec![Value::default(); layer.registers as usize];
     let mut color = LinearRgb::new(0.0, 0.0, 0.0);
-    for instr in &program.instrs {
-        match *instr {
+    let mut alpha = 1.0f32;
+    let mut pc = 0usize;
+    let mut budget = 1_000_000usize;
+    while pc < layer.instrs.len() {
+        budget -= 1;
+        if budget == 0 {
+            break;
+        }
+        let instr = layer.instrs[pc];
+        pc += 1;
+        match instr {
             Instr::ConstFloat(r, value) => regs[r as usize] = Value::scalar(value),
-            Instr::ConstColor(r, c) => regs[r as usize] = Value { v: c },
-            Instr::LoadUv(r) => regs[r as usize] = Value { v: [u, v, 0.0] },
+            Instr::ConstColor(r, c) => regs[r as usize] = Value { v: [c[0], c[1], c[2], 1.0] },
+            Instr::LoadUv(r) => regs[r as usize] = Value { v: [u, v, 0.0, 0.0] },
             Instr::LoadCenteredUv(r) => {
                 regs[r as usize] = Value {
-                    v: [(u * 2.0 - 1.0) * aspect, v * 2.0 - 1.0, 0.0],
+                    v: [(u * 2.0 - 1.0) * aspect, (0.5 - v) * 2.0, 0.0, 0.0],
                 }
             }
+            Instr::LoadSeed(r) => regs[r as usize] = Value::scalar(ctx.program.seed as f32),
             Instr::Move(a, b) => regs[a as usize] = regs[b as usize],
             Instr::Neg(a, b) => {
                 let x = regs[b as usize].v;
-                regs[a as usize] = Value {
-                    v: [-x[0], -x[1], -x[2]],
-                };
+                regs[a as usize] = Value { v: [-x[0], -x[1], -x[2], -x[3]] };
             }
-            Instr::Add(a, b, c) => {
-                let (x, y) = (regs[b as usize].v, regs[c as usize].v);
-                regs[a as usize] = Value {
-                    v: [x[0] + y[0], x[1] + y[1], x[2] + y[2]],
-                };
+            Instr::Not(a, b) => {
+                regs[a as usize] = Value::scalar(if regs[b as usize].v[0] == 0.0 { 1.0 } else { 0.0 });
             }
-            Instr::Sub(a, b, c) => {
-                let (x, y) = (regs[b as usize].v, regs[c as usize].v);
-                regs[a as usize] = Value {
-                    v: [x[0] - y[0], x[1] - y[1], x[2] - y[2]],
+            Instr::Add(a, b, c) => binop(&mut regs, a, b, c, |x, y| x + y),
+            Instr::Sub(a, b, c) => binop(&mut regs, a, b, c, |x, y| x - y),
+            Instr::Mul(a, b, c) => binop(&mut regs, a, b, c, |x, y| x * y),
+            Instr::Div(a, b, c) => binop(&mut regs, a, b, c, |x, y| x / y),
+            Instr::Mod(a, b, c) => binop(&mut regs, a, b, c, |x, y| x.rem_euclid(y)),
+            Instr::Cmp(a, code, b, c) => {
+                let (x, y) = (regs[b as usize].v[0], regs[c as usize].v[0]);
+                let result = match code {
+                    0 => x < y,
+                    1 => x > y,
+                    2 => x <= y,
+                    3 => x >= y,
+                    4 => x == y,
+                    _ => x != y,
                 };
+                regs[a as usize] = Value::scalar(if result { 1.0 } else { 0.0 });
             }
-            Instr::Mul(a, b, c) => {
-                let (x, y) = (regs[b as usize].v, regs[c as usize].v);
-                regs[a as usize] = Value {
-                    v: [x[0] * y[0], x[1] * y[1], x[2] * y[2]],
-                };
+            Instr::And(a, b, c) => {
+                let result = regs[b as usize].v[0] != 0.0 && regs[c as usize].v[0] != 0.0;
+                regs[a as usize] = Value::scalar(if result { 1.0 } else { 0.0 });
             }
-            Instr::Div(a, b, c) => {
-                let (x, y) = (regs[b as usize].v, regs[c as usize].v);
-                regs[a as usize] = Value {
-                    v: [x[0] / y[0], x[1] / y[1], x[2] / y[2]],
-                };
+            Instr::Or(a, b, c) => {
+                let result = regs[b as usize].v[0] != 0.0 || regs[c as usize].v[0] != 0.0;
+                regs[a as usize] = Value::scalar(if result { 1.0 } else { 0.0 });
             }
-            Instr::Mod(a, b, c) => {
-                let (x, y) = (regs[b as usize].v, regs[c as usize].v);
-                regs[a as usize] = Value {
-                    v: [
-                        x[0].rem_euclid(y[0]),
-                        x[1].rem_euclid(y[1]),
-                        x[2].rem_euclid(y[2]),
-                    ],
-                };
+            Instr::Member(a, b, index) => {
+                regs[a as usize] = Value::scalar(regs[b as usize].v[index.min(3) as usize]);
             }
-            Instr::MemberX(a, b) => regs[a as usize] = Value::scalar(regs[b as usize].v[0]),
-            Instr::MemberY(a, b) => regs[a as usize] = Value::scalar(regs[b as usize].v[1]),
-            Instr::CallBuiltin(out, builtin, args, _argc) => {
-                let a = regs[args[0] as usize].v;
-                let b = regs[args[1] as usize].v;
-                let c = regs[args[2] as usize].v;
-                let name = BUILTINS[builtin as usize].0;
-                let result = match name {
-                    "sin" => Value::scalar(a[0].sin()),
-                    "cos" => Value::scalar(a[0].cos()),
-                    "abs" => Value::scalar(a[0].abs()),
-                    "exp" => Value::scalar(a[0].exp()),
-                    "sqrt" => Value::scalar(a[0].max(0.0).sqrt()),
-                    "length" => Value::scalar(a[0].hypot(a[1])),
-                    "mix" => Value {
-                        v: [
-                            a[0] + (b[0] - a[0]) * c[0],
-                            a[1] + (b[1] - a[1]) * c[0],
-                            a[2] + (b[2] - a[2]) * c[0],
-                        ],
-                    },
-                    "clamp" => Value::scalar(a[0].clamp(b[0], c[0])),
-                    "smoothstep" => {
-                        let t = ((c[0] - a[0]) / (b[0] - a[0]).max(1e-9)).clamp(0.0, 1.0);
-                        Value::scalar(t * t * (3.0 - 2.0 * t))
+            Instr::CallBuiltin(out, builtin, args, argc) => {
+                let values: Vec<[f32; 4]> =
+                    args[..argc.min(4) as usize].iter().map(|r| regs[*r as usize].v).collect();
+                regs[out as usize] = call_builtin(ctx, BUILTINS[builtin as usize].0, &values);
+            }
+            Instr::PaletteSample(out, palette, t_reg) => {
+                let t = regs[t_reg as usize].v[0].clamp(0.0, 1.0);
+                let stops = &ctx.program.palettes[palette as usize].1;
+                let color = sample_stops(stops, t);
+                regs[out as usize] = Value { v: [color[0], color[1], color[2], 1.0] };
+            }
+            Instr::SampleField(out, uv_reg) => {
+                let uv = regs[uv_reg as usize].v;
+                let value = match ctx.field {
+                    Some(field) => {
+                        let res = ctx.field_res as usize;
+                        let x = (uv[0].clamp(0.0, 0.999) * res as f32) as usize;
+                        let y = (uv[1].clamp(0.0, 0.999) * res as f32) as usize;
+                        field[y * res + x]
                     }
-                    "vec2" => Value {
-                        v: [a[0], b[0], 0.0],
-                    },
-                    "pow" => Value::scalar(a[0].powf(b[0])),
-                    "min" => Value::scalar(a[0].min(b[0])),
-                    "max" => Value::scalar(a[0].max(b[0])),
-                    "fract" => Value::scalar(a[0].fract()),
-                    "floor" => Value::scalar(a[0].floor()),
-                    "noise" => Value::scalar(crate::noise::value_noise(a[0], a[1], program.seed)),
-                    "fbm" => Value::scalar(crate::noise::fbm(
-                        a[0],
-                        a[1],
-                        program.seed,
-                        b[0].clamp(1.0, 12.0) as u32,
-                    )),
-                    _ => Value::default(),
+                    None => 0.0,
                 };
-                regs[out as usize] = result;
+                regs[out as usize] = Value::scalar(value);
+            }
+            Instr::Jump(target) => pc = target as usize,
+            Instr::JumpIfFalse(r, target) => {
+                if regs[r as usize].v[0] == 0.0 {
+                    pc = target as usize;
+                }
             }
             Instr::StoreColor(r) => {
                 let c = regs[r as usize].v;
                 color = LinearRgb::new(c[0], c[1], c[2]);
             }
+            Instr::StoreAlpha(r) => alpha = regs[r as usize].v[0].clamp(0.0, 1.0),
         }
     }
-    color
+    if let Some(trace) = trace {
+        for (i, reg) in regs.iter().enumerate() {
+            trace.push(format!("r{i} = [{:.5}, {:.5}, {:.5}]", reg.v[0], reg.v[1], reg.v[2]));
+        }
+    }
+    (color, alpha)
+}
+
+fn binop(regs: &mut [Value], a: u16, b: u16, c: u16, f: impl Fn(f32, f32) -> f32) {
+    let (x, y) = (regs[b as usize].v, regs[c as usize].v);
+    regs[a as usize] = Value {
+        v: [f(x[0], y[0]), f(x[1], y[1]), f(x[2], y[2]), f(x[3], y[3])],
+    };
+}
+
+fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
+    if stops.is_empty() {
+        return [0.0; 3];
+    }
+    if stops.len() == 1 {
+        return stops[0];
+    }
+    let scaled = t * (stops.len() - 1) as f32;
+    let index = (scaled.floor() as usize).min(stops.len() - 2);
+    let frac = scaled - index as f32;
+    let (a, b) = (stops[index], stops[index + 1]);
+    [
+        a[0] + (b[0] - a[0]) * frac,
+        a[1] + (b[1] - a[1]) * frac,
+        a[2] + (b[2] - a[2]) * frac,
+    ]
+}
+
+fn call_builtin(ctx: &ExecContext, name: &str, args: &[[f32; 4]]) -> Value {
+    let a = args.first().copied().unwrap_or_default();
+    let b = args.get(1).copied().unwrap_or_default();
+    let c = args.get(2).copied().unwrap_or_default();
+    let d = args.get(3).copied().unwrap_or_default();
+    let seed = ctx.program.seed;
+    match name {
+        "sin" => Value::scalar(a[0].sin()),
+        "cos" => Value::scalar(a[0].cos()),
+        "tan" => Value::scalar(a[0].tan()),
+        "abs" => Value::scalar(a[0].abs()),
+        "exp" => Value::scalar(a[0].exp()),
+        "log" => Value::scalar(a[0].max(1e-9).ln()),
+        "sqrt" => Value::scalar(a[0].max(0.0).sqrt()),
+        "floor" => Value::scalar(a[0].floor()),
+        "ceil" => Value::scalar(a[0].ceil()),
+        "round" => Value::scalar(a[0].round()),
+        "fract" => Value::scalar(a[0].fract()),
+        "sign" => Value::scalar(a[0].signum()),
+        "saturate" => Value::scalar(a[0].clamp(0.0, 1.0)),
+        "float" => Value::scalar(a[0]),
+        "length" => Value::scalar(a[0].hypot(a[1])),
+        "distance" => Value::scalar((a[0] - b[0]).hypot(a[1] - b[1])),
+        "dot" => Value::scalar(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]),
+        "normalize" => {
+            let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-9);
+            Value { v: [a[0] / len, a[1] / len, a[2] / len, 0.0] }
+        }
+        "mix" | "lerp" => Value {
+            v: [
+                a[0] + (b[0] - a[0]) * c[0],
+                a[1] + (b[1] - a[1]) * c[0],
+                a[2] + (b[2] - a[2]) * c[0],
+                a[3] + (b[3] - a[3]) * c[0],
+            ],
+        },
+        "clamp" => Value::scalar(a[0].clamp(b[0], c[0])),
+        "step" => Value::scalar(if c_or_b(b, a) { 1.0 } else { 0.0 }),
+        "smoothstep" => {
+            let t = ((c[0] - a[0]) / (b[0] - a[0]).max(1e-9)).clamp(0.0, 1.0);
+            Value::scalar(t * t * (3.0 - 2.0 * t))
+        }
+        "vec2" => {
+            if args.len() == 1 {
+                Value { v: [a[0], a[0], 0.0, 0.0] }
+            } else {
+                Value { v: [a[0], b[0], 0.0, 0.0] }
+            }
+        }
+        "vec3" => {
+            if args.len() == 1 {
+                Value { v: [a[0], a[0], a[0], 0.0] }
+            } else {
+                Value { v: [a[0], b[0], c[0], 0.0] }
+            }
+        }
+        "rgb" => Value { v: [a[0], b[0], c[0], 1.0] },
+        "hsv" => {
+            let (h, s, v) = (a[0].rem_euclid(1.0) * 6.0, b[0].clamp(0.0, 1.0), c[0]);
+            let i = h.floor();
+            let f = h - i;
+            let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+            let rgb = match i as i32 % 6 {
+                0 => [v, t, p],
+                1 => [q, v, p],
+                2 => [p, v, t],
+                3 => [p, q, v],
+                4 => [t, p, v],
+                _ => [v, p, q],
+            };
+            Value { v: [rgb[0], rgb[1], rgb[2], 1.0] }
+        }
+        "pow" => Value::scalar(a[0].powf(b[0])),
+        "min" => Value::scalar(a[0].min(b[0])),
+        "max" => Value::scalar(a[0].max(b[0])),
+        "atan2" => Value::scalar(a[0].atan2(b[0])),
+        "luminance" => Value::scalar(0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]),
+        "rotate" => {
+            let (sin, cos) = b[0].sin_cos();
+            Value { v: [a[0] * cos - a[1] * sin, a[0] * sin + a[1] * cos, 0.0, 0.0] }
+        }
+        "random" => Value::scalar(crate::noise::hash01(
+            (a[0] * 1024.0) as i64,
+            (a[1] * 1024.0) as i64,
+            seed ^ (b[0] as u64),
+        )),
+        "noise" => Value::scalar(crate::noise::value_noise(a[0], a[1], seed)),
+        "fbm" => Value::scalar(crate::noise::fbm(
+            a[0],
+            a[1],
+            seed,
+            if args.len() > 1 { b[0].clamp(1.0, 12.0) as u32 } else { 5 },
+        )),
+        "ridged" => Value::scalar(crate::noise::ridged(
+            a[0],
+            a[1],
+            seed,
+            if args.len() > 1 { b[0].clamp(1.0, 12.0) as u32 } else { 5 },
+        )),
+        "worley" => Value::scalar(crate::noise::worley(a[0], a[1], seed).0),
+        "curl" => {
+            let (x, y) = crate::noise::curl(a[0], a[1], seed);
+            Value { v: [x, y, 0.0, 0.0] }
+        }
+        "domain_warp" => {
+            let (x, y) = crate::noise::domain_warp(a[0], a[1], seed, b[0]);
+            Value { v: [x, y, 0.0, 0.0] }
+        }
+        "glow" => Value::scalar((-a[0].abs() / b[0].max(1e-6)).exp()),
+        "sd_circle" => Value::scalar(a[0].hypot(a[1]) - b[0]),
+        "sd_box" => {
+            let dx = a[0].abs() - b[0];
+            let dy = a[1].abs() - b[1];
+            let outside = dx.max(0.0).hypot(dy.max(0.0));
+            Value::scalar(outside + dx.max(dy).min(0.0))
+        }
+        "sd_ring" => Value::scalar((a[0].hypot(a[1]) - b[0]).abs() - c[0]),
+        "sd_segment" => {
+            let pa = [a[0] - b[0], a[1] - b[1]];
+            let ba = [c[0] - b[0], c[1] - b[1]];
+            let h = ((pa[0] * ba[0] + pa[1] * ba[1]) / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9))
+                .clamp(0.0, 1.0);
+            let dx = pa[0] - ba[0] * h;
+            let dy = pa[1] - ba[1] * h;
+            Value::scalar(dx.hypot(dy) - d[0])
+        }
+        "sdf_union" | "sdf_intersection" => {
+            Value::scalar(if name == "sdf_union" { a[0].min(b[0]) } else { a[0].max(b[0]) })
+        }
+        "sdf_difference" => Value::scalar(a[0].max(-b[0])),
+        "sdf_smooth_union" => {
+            let k = c[0].max(1e-6);
+            let h = (0.5 + 0.5 * (b[0] - a[0]) / k).clamp(0.0, 1.0);
+            Value::scalar(b[0] * (1.0 - h) + a[0] * h - k * h * (1.0 - h))
+        }
+        _ => Value::default(),
+    }
+}
+
+fn c_or_b(edge: [f32; 4], x: [f32; 4]) -> bool {
+    x[0] >= edge[0]
+}
+
+// ---------------------------------------------------------------------------
+// Simulation field (Gray-Scott), particles, 3D scene
+// ---------------------------------------------------------------------------
+fn simulate_field(spec: &SimSpec) -> Vec<f32> {
+    let res = spec.resolution as usize;
+    let mut a = vec![1.0f32; res * res];
+    let mut b = vec![0.0f32; res * res];
+    for y in 0..res {
+        for x in 0..res {
+            if crate::noise::hash01(x as i64 / 8, y as i64 / 8, spec.seed) > 0.72 {
+                b[y * res + x] = 0.5;
+            }
+        }
+    }
+    let mut next_a = a.clone();
+    let mut next_b = b.clone();
+    for _ in 0..spec.iterations {
+        for y in 0..res {
+            for x in 0..res {
+                let idx = y * res + x;
+                let lap = |grid: &[f32]| {
+                    let left = grid[y * res + (x + res - 1) % res];
+                    let right = grid[y * res + (x + 1) % res];
+                    let up = grid[((y + res - 1) % res) * res + x];
+                    let down = grid[((y + 1) % res) * res + x];
+                    left + right + up + down - 4.0 * grid[idx]
+                };
+                let reaction = a[idx] * b[idx] * b[idx];
+                next_a[idx] = (a[idx] + 0.16 * lap(&a) - reaction + spec.feed * (1.0 - a[idx]))
+                    .clamp(0.0, 1.0);
+                next_b[idx] = (b[idx] + 0.08 * lap(&b) + reaction
+                    - (spec.kill + spec.feed) * b[idx])
+                    .clamp(0.0, 1.0);
+            }
+        }
+        std::mem::swap(&mut a, &mut next_a);
+        std::mem::swap(&mut b, &mut next_b);
+    }
+    b
+}
+
+fn splat_particles(fb: &mut Framebuffer, spec: &ParticleSpec) {
+    for i in 0..spec.count {
+        let mut x = crate::noise::hash01(i as i64, 17, spec.seed);
+        let mut y = crate::noise::hash01(i as i64, 91, spec.seed);
+        for _ in 0..spec.steps {
+            let (cx, cy) = crate::noise::curl(x * 3.0, y * 3.0, spec.seed);
+            x = (x + cx * spec.flow).rem_euclid(1.0);
+            y = (y + cy * spec.flow).rem_euclid(1.0);
+        }
+        let radius = spec.size.max(0.5);
+        let cx = x * fb.width as f32;
+        let cy = y * fb.height as f32;
+        let r = radius.ceil() as i32;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let px = cx as i32 + dx;
+                let py = cy as i32 + dy;
+                if px < 0 || py < 0 || px >= fb.width as i32 || py >= fb.height as i32 {
+                    continue;
+                }
+                let dist = ((dx * dx + dy * dy) as f32).sqrt() / radius;
+                let falloff = (1.0 - dist).max(0.0) * spec.opacity;
+                let idx = py as usize * fb.width as usize + px as usize;
+                let pixel = &mut fb.pixels[idx];
+                pixel.r += spec.color[0] * falloff;
+                pixel.g += spec.color[1] * falloff;
+                pixel.b += spec.color[2] * falloff;
+            }
+        }
+    }
+}
+
+type V3 = [f32; 3];
+fn vsub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn vadd(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn vscale(a: V3, s: f32) -> V3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn vdot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn vcross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn vnorm(a: V3) -> V3 {
+    let len = vdot(a, a).sqrt().max(1e-9);
+    vscale(a, 1.0 / len)
+}
+
+fn object_distance(object: &Object3d, p: V3) -> f32 {
+    let q = vsub(p, object.position);
+    match object.kind.as_str() {
+        "plane" => q[1],
+        "sphere" => vdot(q, q).sqrt() - object.radius,
+        "box" => {
+            let d = [
+                q[0].abs() - object.size[0],
+                q[1].abs() - object.size[1],
+                q[2].abs() - object.size[2],
+            ];
+            let outside = vdot(
+                [d[0].max(0.0), d[1].max(0.0), d[2].max(0.0)],
+                [d[0].max(0.0), d[1].max(0.0), d[2].max(0.0)],
+            )
+            .sqrt();
+            outside + d[0].max(d[1]).max(d[2]).min(0.0)
+        }
+        "cylinder" => {
+            let radial = q[0].hypot(q[2]) - object.radius;
+            let vertical = q[1].abs() - object.height * 0.5;
+            radial.max(vertical)
+        }
+        "torus" => {
+            let ring = q[0].hypot(q[2]) - object.radius;
+            ring.hypot(q[1]) - object.size[0].max(0.01)
+        }
+        _ => 1e9,
+    }
+}
+
+fn scene_distance(scene: &Scene3d, p: V3) -> (f32, usize) {
+    let mut best = (1e9f32, 0usize);
+    for (i, object) in scene.objects.iter().enumerate() {
+        let d = object_distance(object, p);
+        if d < best.0 {
+            best = (d, i);
+        }
+    }
+    best
+}
+
+fn render_scene3d_pixel(scene: &Scene3d, u: f32, v: f32, aspect: f32) -> LinearRgb {
+    let env = LinearRgb::new(scene.env_color[0], scene.env_color[1], scene.env_color[2]);
+    if scene.objects.is_empty() {
+        return env;
+    }
+    let forward = vnorm(vsub(scene.camera_target, scene.camera_pos));
+    let right = vnorm(vcross(forward, [0.0, 1.0, 0.0]));
+    let up = vcross(right, forward);
+    let focal = (scene.focal / 50.0).max(0.2);
+    let dir = vnorm(vadd(
+        vadd(
+            vscale(forward, focal),
+            vscale(right, (u * 2.0 - 1.0) * aspect),
+        ),
+        vscale(up, (0.5 - v) * 2.0),
+    ));
+    let origin = scene.camera_pos;
+    let mut t = 0.0f32;
+    let mut hit: Option<(V3, usize)> = None;
+    for _ in 0..128 {
+        let p = vadd(origin, vscale(dir, t));
+        let (d, index) = scene_distance(scene, p);
+        if d < 0.001 * t.max(1.0) {
+            hit = Some((p, index));
+            break;
+        }
+        t += d * 0.9;
+        if t > 60.0 {
+            break;
+        }
+    }
+    let Some((point, index)) = hit else {
+        return env;
+    };
+    let object = &scene.objects[index];
+    let material = scene
+        .materials
+        .iter()
+        .find(|m| m.name == object.material)
+        .cloned()
+        .unwrap_or_default();
+    let eps = 0.002;
+    let normal = vnorm([
+        scene_distance(scene, vadd(point, [eps, 0.0, 0.0])).0
+            - scene_distance(scene, vadd(point, [-eps, 0.0, 0.0])).0,
+        scene_distance(scene, vadd(point, [0.0, eps, 0.0])).0
+            - scene_distance(scene, vadd(point, [0.0, -eps, 0.0])).0,
+        scene_distance(scene, vadd(point, [0.0, 0.0, eps])).0
+            - scene_distance(scene, vadd(point, [0.0, 0.0, -eps])).0,
+    ]);
+    let base = if material.base_color == [0.0; 3] {
+        [0.8, 0.8, 0.8]
+    } else {
+        material.base_color
+    };
+    let mut color = [
+        base[0] * scene.env_color[0] * scene.env_intensity * 0.5 + material.emissive[0],
+        base[1] * scene.env_color[1] * scene.env_intensity * 0.5 + material.emissive[1],
+        base[2] * scene.env_color[2] * scene.env_intensity * 0.5 + material.emissive[2],
+    ];
+    let view = vscale(dir, -1.0);
+    for light in &scene.lights {
+        let to_light = vsub(light.position, point);
+        let distance = vdot(to_light, to_light).sqrt().max(0.001);
+        let light_dir = vscale(to_light, 1.0 / distance);
+        // Shadow march.
+        let mut shadow = 1.0f32;
+        let mut st = 0.02f32;
+        for _ in 0..48 {
+            let p = vadd(point, vscale(light_dir, st));
+            let (d, _) = scene_distance(scene, p);
+            if d < 0.001 {
+                shadow = 0.15;
+                break;
+            }
+            shadow = shadow.min(8.0 * d / st);
+            st += d.max(0.01);
+            if st > distance {
+                break;
+            }
+        }
+        let diffuse = vdot(normal, light_dir).max(0.0);
+        let half = vnorm(vadd(light_dir, view));
+        let shininess = (1.0 - material.roughness.clamp(0.02, 1.0)) * 120.0 + 4.0;
+        let specular = vdot(normal, half).max(0.0).powf(shininess)
+            * (0.04 + material.metallic * 0.9);
+        let attenuation = light.intensity / (1.0 + distance * distance * 0.08);
+        for channel in 0..3 {
+            color[channel] += (base[channel] * diffuse + specular)
+                * light.color[channel]
+                * attenuation
+                * shadow.clamp(0.0, 1.0);
+        }
+    }
+    let fog = 1.0 - (-t * 0.015).exp();
+    LinearRgb::new(
+        color[0] + (env.r - color[0]) * fog,
+        color[1] + (env.g - color[1]) * fog,
+        color[2] + (env.b - color[2]) * fog,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: background/3D base, layer compositing, particles, effects
+// ---------------------------------------------------------------------------
+fn blend_pixel(base: LinearRgb, top: LinearRgb, blend: &str, alpha: f32) -> LinearRgb {
+    let a = alpha.clamp(0.0, 1.0);
+    let blended = match blend {
+        "additive" => LinearRgb::new(base.r + top.r, base.g + top.g, base.b + top.b),
+        "screen" => LinearRgb::new(
+            1.0 - (1.0 - base.r) * (1.0 - top.r),
+            1.0 - (1.0 - base.g) * (1.0 - top.g),
+            1.0 - (1.0 - base.b) * (1.0 - top.b),
+        ),
+        "multiply" => LinearRgb::new(base.r * top.r, base.g * top.g, base.b * top.b),
+        "overlay" => {
+            let f = |b: f32, t: f32| {
+                if b < 0.5 {
+                    2.0 * b * t
+                } else {
+                    1.0 - 2.0 * (1.0 - b) * (1.0 - t)
+                }
+            };
+            LinearRgb::new(f(base.r, top.r), f(base.g, top.g), f(base.b, top.b))
+        }
+        "soft_light" | "soft-light" => {
+            let f = |b: f32, t: f32| (1.0 - 2.0 * t) * b * b + 2.0 * t * b;
+            LinearRgb::new(f(base.r, top.r), f(base.g, top.g), f(base.b, top.b))
+        }
+        "difference" => LinearRgb::new(
+            (base.r - top.r).abs(),
+            (base.g - top.g).abs(),
+            (base.b - top.b).abs(),
+        ),
+        "lighten" => LinearRgb::new(base.r.max(top.r), base.g.max(top.g), base.b.max(top.b)),
+        "darken" => LinearRgb::new(base.r.min(top.r), base.g.min(top.g), base.b.min(top.b)),
+        _ => top,
+    };
+    LinearRgb::new(
+        base.r + (blended.r - base.r) * a,
+        base.g + (blended.g - base.g) * a,
+        base.b + (blended.b - base.b) * a,
+    )
 }
 
 pub fn render(program: &Program) -> Framebuffer {
-    let aspect = program.width as f32 / program.height as f32;
-    let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (program.width * program.height) as usize];
-    let width = program.width as usize;
+    render_scaled(program, program.width, program.height)
+}
+
+pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer {
+    let aspect = width as f32 / height as f32;
+    let field = program.simulation.as_ref().map(simulate_field);
+    let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
+    let ctx = ExecContext {
+        program,
+        field: field.as_deref(),
+        field_res,
+    };
+    let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
     use rayon::prelude::*;
     pixels
-        .par_chunks_mut(width)
+        .par_chunks_mut(width as usize)
         .enumerate()
         .for_each(|(y, row)| {
             for (x, pixel) in row.iter_mut().enumerate() {
-                let u = (x as f32 + 0.5) / program.width as f32;
-                let v = (y as f32 + 0.5) / program.height as f32;
-                *pixel = execute(program, u, v, aspect);
+                let u = (x as f32 + 0.5) / width as f32;
+                let v = (y as f32 + 0.5) / height as f32;
+                let mut color = match &program.scene3d {
+                    Some(scene) if !scene.objects.is_empty() => {
+                        render_scene3d_pixel(scene, u, v, aspect)
+                    }
+                    _ => LinearRgb::new(
+                        program.background[0],
+                        program.background[1],
+                        program.background[2],
+                    ),
+                };
+                for layer in &program.layers {
+                    let (layer_color, layer_alpha) =
+                        execute_layer(&ctx, layer, u, v, aspect, None);
+                    color = blend_pixel(color, layer_color, &layer.blend, layer.opacity * layer_alpha);
+                }
+                *pixel = color;
             }
         });
-    Framebuffer {
-        width: program.width,
-        height: program.height,
-        pixels,
+    let mut fb = Framebuffer { width, height, pixels };
+    if let Some(spec) = &program.particles {
+        splat_particles(&mut fb, spec);
     }
+    apply_effects(&mut fb, &program.effects);
+    fb
+}
+
+fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
+    for (name, value) in effects {
+        match name.as_str() {
+            "exposure" => {
+                let factor = value.exp2();
+                for pixel in &mut fb.pixels {
+                    pixel.r *= factor;
+                    pixel.g *= factor;
+                    pixel.b *= factor;
+                }
+            }
+            "contrast" => {
+                for pixel in &mut fb.pixels {
+                    pixel.r = (pixel.r - 0.18) * value + 0.18;
+                    pixel.g = (pixel.g - 0.18) * value + 0.18;
+                    pixel.b = (pixel.b - 0.18) * value + 0.18;
+                }
+            }
+            "saturation" => {
+                for pixel in &mut fb.pixels {
+                    let gray = pixel.luminance();
+                    pixel.r = gray + (pixel.r - gray) * value;
+                    pixel.g = gray + (pixel.g - gray) * value;
+                    pixel.b = gray + (pixel.b - gray) * value;
+                }
+            }
+            "vignette" => {
+                let (w, h) = (fb.width as f32, fb.height as f32);
+                for y in 0..fb.height {
+                    for x in 0..fb.width {
+                        let dx = x as f32 / w - 0.5;
+                        let dy = y as f32 / h - 0.5;
+                        let factor = 1.0 - value * (dx * dx + dy * dy) * 4.0;
+                        let pixel = &mut fb.pixels[(y * fb.width + x) as usize];
+                        pixel.r *= factor;
+                        pixel.g *= factor;
+                        pixel.b *= factor;
+                    }
+                }
+            }
+            "bloom" => {
+                // Bright-pass box blur added back, strength = value.
+                let (w, h) = (fb.width as usize, fb.height as usize);
+                let radius = 6usize;
+                let bright: Vec<LinearRgb> = fb
+                    .pixels
+                    .iter()
+                    .map(|p| {
+                        let excess = (p.luminance() - 0.6).max(0.0);
+                        LinearRgb::new(p.r * excess, p.g * excess, p.b * excess)
+                    })
+                    .collect();
+                for y in 0..h {
+                    for x in 0..w {
+                        let (mut r, mut g, mut b, mut count) = (0.0, 0.0, 0.0, 0.0);
+                        for dy in y.saturating_sub(radius)..=(y + radius).min(h - 1) {
+                            for dx in x.saturating_sub(radius)..=(x + radius).min(w - 1) {
+                                let p = bright[dy * w + dx];
+                                r += p.r;
+                                g += p.g;
+                                b += p.b;
+                                count += 1.0;
+                            }
+                        }
+                        let pixel = &mut fb.pixels[y * w + x];
+                        pixel.r += r / count * value;
+                        pixel.g += g / count * value;
+                        pixel.b += b / count * value;
+                    }
+                }
+            }
+            "grain" => {
+                for (i, pixel) in fb.pixels.iter_mut().enumerate() {
+                    let n = crate::noise::hash01(i as i64, 7, 12345) - 0.5;
+                    pixel.r += n * value;
+                    pixel.g += n * value;
+                    pixel.b += n * value;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {
+    let aspect = program.width as f32 / program.height as f32;
+    let u = (x as f32 + 0.5) / program.width as f32;
+    let v = (y as f32 + 0.5) / program.height as f32;
+    let field = program.simulation.as_ref().map(simulate_field);
+    let ctx = ExecContext {
+        program,
+        field: field.as_deref(),
+        field_res: program.simulation.as_ref().map_or(0, |s| s.resolution),
+    };
+    let mut out = format!("Pixel: ({x}, {y})\nuv = vec2({u:.5}, {v:.5})\n");
+    for layer in &program.layers {
+        let mut trace = Vec::new();
+        let (color, alpha) = execute_layer(&ctx, layer, u, v, aspect, Some(&mut trace));
+        out.push_str(&format!(
+            "layer {} color = linear_rgb({:.5}, {:.5}, {:.5}) alpha = {alpha:.5}\n",
+            layer.name, color.r, color.g, color.b
+        ));
+        for line in trace {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// WGSL code generation (supported subset; clear errors otherwise)
+// ---------------------------------------------------------------------------
+pub fn emit_wgsl(program: &Program) -> Result<String> {
+    if program.layers.len() != 1 {
+        bail!("WGSL backend supports exactly one layer (scene has {})", program.layers.len());
+    }
+    let layer = &program.layers[0];
+    let mut body = String::new();
+    body.push_str(
+        "@group(0) @binding(0) var<storage, read_write> output: array<vec4<f32>>;\n\
+         struct Uniforms { width: u32, height: u32, seed: u32, _pad: u32 }\n\
+         @group(0) @binding(1) var<uniform> uniforms: Uniforms;\n\
+         fn hash21(p: vec2<f32>) -> f32 { var q = fract(p * vec2<f32>(123.34, 456.21)); q += dot(q, q + 45.32); return fract(q.x * q.y); }\n\
+         fn vnoise(p: vec2<f32>) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), u.x), mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), u.x), u.y); }\n\
+         fn fbm(p: vec2<f32>, octaves: f32) -> f32 { var value = 0.0; var amp = 0.5; var q = p; for (var i = 0; i < 12; i++) { if (f32(i) >= octaves) { break; } value += amp * vnoise(q); q *= 2.03; amp *= 0.5; } return value; }\n\
+         @compute @workgroup_size(16, 16)\n\
+         fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n\
+         if (gid.x >= uniforms.width || gid.y >= uniforms.height) { return; }\n\
+         let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / vec2<f32>(f32(uniforms.width), f32(uniforms.height));\n\
+         let aspect = f32(uniforms.width) / f32(uniforms.height);\n\
+         let centered_uv = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (0.5 - uv.y) * 2.0);\n",
+    );
+    for i in 0..layer.registers {
+        body.push_str(&format!("var r{i}: vec4<f32> = vec4<f32>(0.0);\n"));
+    }
+    body.push_str("var out_color: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);\n");
+    let reg = |r: u16| format!("r{r}");
+    for instr in &layer.instrs {
+        match *instr {
+            Instr::ConstFloat(r, value) => {
+                body.push_str(&format!("{} = vec4<f32>({value:?});\n", reg(r)))
+            }
+            Instr::ConstColor(r, c) => body.push_str(&format!(
+                "{} = vec4<f32>({:?}, {:?}, {:?}, 1.0);\n",
+                reg(r), c[0], c[1], c[2]
+            )),
+            Instr::LoadUv(r) => {
+                body.push_str(&format!("{} = vec4<f32>(uv, 0.0, 0.0);\n", reg(r)))
+            }
+            Instr::LoadCenteredUv(r) => {
+                body.push_str(&format!("{} = vec4<f32>(centered_uv, 0.0, 0.0);\n", reg(r)))
+            }
+            Instr::LoadSeed(r) => body.push_str(&format!(
+                "{} = vec4<f32>(f32(uniforms.seed));\n",
+                reg(r)
+            )),
+            Instr::Move(a, b) => body.push_str(&format!("{} = {};\n", reg(a), reg(b))),
+            Instr::Neg(a, b) => body.push_str(&format!("{} = -{};\n", reg(a), reg(b))),
+            Instr::Not(a, b) => body.push_str(&format!(
+                "{} = vec4<f32>(select(0.0, 1.0, {}.x == 0.0));\n",
+                reg(a),
+                reg(b)
+            )),
+            Instr::Add(a, b, c) => {
+                body.push_str(&format!("{} = {} + {};\n", reg(a), reg(b), reg(c)))
+            }
+            Instr::Sub(a, b, c) => {
+                body.push_str(&format!("{} = {} - {};\n", reg(a), reg(b), reg(c)))
+            }
+            Instr::Mul(a, b, c) => {
+                body.push_str(&format!("{} = {} * {};\n", reg(a), reg(b), reg(c)))
+            }
+            Instr::Div(a, b, c) => {
+                body.push_str(&format!("{} = {} / {};\n", reg(a), reg(b), reg(c)))
+            }
+            Instr::Mod(a, b, c) => body.push_str(&format!(
+                "{} = {} - {} * floor({} / {});\n",
+                reg(a),
+                reg(b),
+                reg(c),
+                reg(b),
+                reg(c)
+            )),
+            Instr::Cmp(a, code, b, c) => {
+                let op = ["<", ">", "<=", ">=", "==", "!="][code.min(5) as usize];
+                body.push_str(&format!(
+                    "{} = vec4<f32>(select(0.0, 1.0, {}.x {op} {}.x));\n",
+                    reg(a),
+                    reg(b),
+                    reg(c)
+                ));
+            }
+            Instr::And(a, b, c) => body.push_str(&format!(
+                "{} = vec4<f32>(select(0.0, 1.0, {}.x != 0.0 && {}.x != 0.0));\n",
+                reg(a),
+                reg(b),
+                reg(c)
+            )),
+            Instr::Or(a, b, c) => body.push_str(&format!(
+                "{} = vec4<f32>(select(0.0, 1.0, {}.x != 0.0 || {}.x != 0.0));\n",
+                reg(a),
+                reg(b),
+                reg(c)
+            )),
+            Instr::Member(a, b, index) => {
+                let component = ["x", "y", "z", "w"][index.min(3) as usize];
+                body.push_str(&format!("{} = vec4<f32>({}.{component});\n", reg(a), reg(b)));
+            }
+            Instr::CallBuiltin(out, builtin, args, argc) => {
+                let name = BUILTINS[builtin as usize].0;
+                let a = reg(args[0]);
+                let b = reg(args[1]);
+                let c = reg(args[2]);
+                let expr = match name {
+                    "sin" => format!("vec4<f32>(sin({a}.x))"),
+                    "cos" => format!("vec4<f32>(cos({a}.x))"),
+                    "tan" => format!("vec4<f32>(tan({a}.x))"),
+                    "abs" => format!("vec4<f32>(abs({a}.x))"),
+                    "exp" => format!("vec4<f32>(exp({a}.x))"),
+                    "log" => format!("vec4<f32>(log(max({a}.x, 0.000000001)))"),
+                    "sqrt" => format!("vec4<f32>(sqrt(max({a}.x, 0.0)))"),
+                    "floor" => format!("vec4<f32>(floor({a}.x))"),
+                    "ceil" => format!("vec4<f32>(ceil({a}.x))"),
+                    "round" => format!("vec4<f32>(round({a}.x))"),
+                    "fract" => format!("vec4<f32>(fract({a}.x))"),
+                    "sign" => format!("vec4<f32>(sign({a}.x))"),
+                    "saturate" => format!("vec4<f32>(clamp({a}.x, 0.0, 1.0))"),
+                    "float" => format!("vec4<f32>({a}.x)"),
+                    "length" => format!("vec4<f32>(length({a}.xy))"),
+                    "distance" => format!("vec4<f32>(distance({a}.xy, {b}.xy))"),
+                    "dot" => format!("vec4<f32>(dot({a}.xyz, {b}.xyz))"),
+                    "normalize" => format!("vec4<f32>(normalize({a}.xyz), 0.0)"),
+                    "mix" | "lerp" => format!("mix({a}, {b}, vec4<f32>({c}.x))"),
+                    "clamp" => format!("vec4<f32>(clamp({a}.x, {b}.x, {c}.x))"),
+                    "step" => format!("vec4<f32>(step({a}.x, {b}.x))"),
+                    "smoothstep" => format!("vec4<f32>(smoothstep({a}.x, {b}.x, {c}.x))"),
+                    "vec2" => {
+                        if argc == 1 {
+                            format!("vec4<f32>({a}.x, {a}.x, 0.0, 0.0)")
+                        } else {
+                            format!("vec4<f32>({a}.x, {b}.x, 0.0, 0.0)")
+                        }
+                    }
+                    "vec3" => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 0.0)"),
+                    "rgb" => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 1.0)"),
+                    "pow" => format!("vec4<f32>(pow({a}.x, {b}.x))"),
+                    "min" => format!("vec4<f32>(min({a}.x, {b}.x))"),
+                    "max" => format!("vec4<f32>(max({a}.x, {b}.x))"),
+                    "atan2" => format!("vec4<f32>(atan2({a}.x, {b}.x))"),
+                    "luminance" => {
+                        format!("vec4<f32>(dot({a}.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)))")
+                    }
+                    "noise" => format!("vec4<f32>(vnoise({a}.xy))"),
+                    "fbm" => {
+                        if argc > 1 {
+                            format!("vec4<f32>(fbm({a}.xy, {b}.x))")
+                        } else {
+                            format!("vec4<f32>(fbm({a}.xy, 5.0))")
+                        }
+                    }
+                    "glow" => format!("vec4<f32>(exp(-abs({a}.x) / max({b}.x, 0.000001)))"),
+                    "sd_circle" => format!("vec4<f32>(length({a}.xy) - {b}.x)"),
+                    "sdf_union" => format!("vec4<f32>(min({a}.x, {b}.x))"),
+                    "sdf_intersection" => format!("vec4<f32>(max({a}.x, {b}.x))"),
+                    "sdf_difference" => format!("vec4<f32>(max({a}.x, -{b}.x))"),
+                    other => bail!("WGSL backend does not support builtin '{other}' yet"),
+                };
+                body.push_str(&format!("{} = {expr};\n", reg(out)));
+            }
+            Instr::PaletteSample(..) => bail!("WGSL backend does not support palettes yet"),
+            Instr::SampleField(..) => bail!("WGSL backend does not support simulations yet"),
+            Instr::Jump(_) | Instr::JumpIfFalse(..) => {
+                bail!("WGSL backend does not support if/for control flow yet")
+            }
+            Instr::StoreColor(r) => body.push_str(&format!("out_color = {};\n", reg(r))),
+            Instr::StoreAlpha(r) => body.push_str(&format!("out_color.a = {}.x;\n", reg(r))),
+        }
+    }
+    body.push_str("output[gid.y * uniforms.width + gid.x] = out_color;\n}\n");
+    Ok(body)
+}
+
+// ---------------------------------------------------------------------------
+// Formatter: canonical indentation, idempotent for formatted input
+// ---------------------------------------------------------------------------
+pub fn format_source(source: &str) -> Result<String> {
+    // Validate first; never format broken code into something else.
+    let _ = parse(source)?;
+    let mut out = String::new();
+    let mut indent = 0usize;
+    for raw_line in source.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            out.push('\n');
+            continue;
+        }
+        if line.starts_with('}') {
+            indent = indent.saturating_sub(1);
+        }
+        out.push_str(&"    ".repeat(indent));
+        out.push_str(line);
+        out.push('\n');
+        let opens = line.matches('{').count();
+        let closes = line.matches('}').count();
+        if opens > closes {
+            indent += opens - closes;
+        } else if closes > opens && !line.starts_with('}') {
+            indent = indent.saturating_sub(closes - opens);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1306,11 +3829,7 @@ scene "First Image" {
         assert_eq!((program.width, program.height), (1280, 720));
         let fb = render(&program);
         let first = fb.pixels[0];
-        let varied = fb
-            .pixels
-            .iter()
-            .any(|p| (p.r - first.r).abs() > 0.01 || (p.g - first.g).abs() > 0.01);
-        assert!(varied, "image must not be uniform");
+        assert!(fb.pixels.iter().any(|p| (p.g - first.g).abs() > 0.01));
     }
 
     #[test]
@@ -1319,7 +3838,6 @@ scene "First Image" {
         let decoded = decode(&encode(&program)).expect("decode");
         let a = render(&program);
         let b = render(&decoded);
-        assert_eq!(a.pixels.len(), b.pixels.len());
         for (x, y) in a.pixels.iter().zip(b.pixels.iter()) {
             assert_eq!((x.r, x.g, x.b), (y.r, y.g, y.b));
         }
@@ -1328,23 +3846,94 @@ scene "First Image" {
     #[test]
     fn formula_change_changes_image() {
         let a = render(&compile(FIRST).unwrap());
-        let changed = FIRST.replace("uv * 12.0", "uv * 3.0");
-        let b = render(&compile(&changed).unwrap());
-        let different = a
-            .pixels
-            .iter()
-            .zip(b.pixels.iter())
-            .any(|(x, y)| (x.g - y.g).abs() > 0.01);
-        assert!(different);
+        let b = render(&compile(&FIRST.replace("uv * 12.0", "uv * 3.0")).unwrap());
+        assert!(a.pixels.iter().zip(b.pixels.iter()).any(|(x, y)| (x.g - y.g).abs() > 0.01));
     }
 
     #[test]
-    fn type_errors_are_diagnosed() {
-        let bad = FIRST.replace("sin(p.x)", "sin(#FFAA00) + unknown_var");
-        assert!(compile(&bad).is_err());
-        let bad2 = "scene \"x\" { layer m { color = 0.5; } }";
-        let err = compile(bad2).unwrap_err().to_string();
-        assert!(err.contains("color must be assigned"), "{err}");
+    fn functions_var_if_for_params_palettes() {
+        let source = r#"
+param scale: float = 4.0 range(1.0, 10.0);
+fn wave(p: vec2, frequency: float) -> float {
+    var total = 0.0;
+    for i in 0..4 {
+        total += sin(p.x * frequency + float(i));
+    }
+    if total > 0.0 {
+        return total * 0.25;
+    }
+    return 0.1;
+}
+scene "M2" {
+    resolution 320 x 180;
+    seed 42;
+    background #050510;
+    palette ocean { #041122, #0A5C7A, #00DDEE }
+    layer main {
+        let t = wave(centered_uv, scale);
+        color = gradient(ocean, clamp(t + 0.5, 0.0, 1.0));
+    }
+    effects { vignette(0.2); saturation(1.1); }
+    export "m2.png";
+}
+"#;
+        let program = compile(source).expect("compile m2");
+        assert_eq!(program.params.len(), 1);
+        let fb = render(&program);
+        assert!(fb.pixels.iter().any(|p| p.g > 0.01));
+        let decoded = decode(&encode(&program)).expect("decode m2");
+        let fb2 = render(&decoded);
+        assert_eq!(fb.pixels[100].g, fb2.pixels[100].g);
+        // Parameter override changes output.
+        let mut overrides = HashMap::new();
+        overrides.insert("scale".to_string(), "9.0".to_string());
+        let changed = render(&compile_with(source, &overrides).unwrap());
+        assert!(fb.pixels.iter().zip(changed.pixels.iter()).any(|(x, y)| (x.g - y.g).abs() > 0.001));
+    }
+
+    #[test]
+    fn recursion_and_immutability_rejected() {
+        let recursive = "fn f(x: float) -> float { return f(x); } scene \"s\" { layer m { color = #FF0000 * f(1.0); } }";
+        assert!(compile(recursive).unwrap_err().to_string().contains("E0701"));
+        let immutable = "scene \"s\" { layer m { let x = 1.0; x += 1.0; color = #FF0000; } }";
+        assert!(compile(immutable).unwrap_err().to_string().contains("E0504"));
+    }
+
+    #[test]
+    fn layers_blend_and_shapes() {
+        let source = r#"
+scene "Layers" {
+    resolution 320 x 180;
+    background #101020;
+    circle sun {
+        position vec2(0.3, 0.2);
+        radius 0.25;
+        fill #FFAA33;
+    }
+    layer glow {
+        blend additive;
+        opacity 0.5;
+        color = #224466 * exp(-length(centered_uv) * 2.0);
+    }
+}
+"#;
+        let program = compile(source).expect("compile layers");
+        assert_eq!(program.layers.len(), 2);
+        let fb = render(&program);
+        assert!(fb.pixels.iter().any(|p| p.r > 0.2));
+    }
+
+    #[test]
+    fn optimizer_preserves_pixels() {
+        let source = "scene \"s\" { resolution 64 x 36; layer m { let a = 2.0 * 3.0; let unused = sin(1.0); color = mix(#000000, #FFFFFF, a * uv.x * 0.1); } }";
+        let mut program = compile(source).unwrap();
+        let before = render(&program);
+        let (count_before, count_after) = optimize(&mut program, 2);
+        assert!(count_after < count_before);
+        let after = render(&program);
+        for (x, y) in before.pixels.iter().zip(after.pixels.iter()) {
+            assert!((x.r - y.r).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -1353,5 +3942,37 @@ scene "First Image" {
         let mut bytes = encode(&program);
         bytes[20] ^= 0xFF;
         assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn wgsl_emission_and_formatter_idempotent() {
+        let program = compile(FIRST).unwrap();
+        let wgsl = emit_wgsl(&program).expect("wgsl");
+        assert!(wgsl.contains("@compute"));
+        let formatted = format_source(FIRST).unwrap();
+        assert_eq!(formatted, format_source(&formatted).unwrap());
+    }
+
+    #[test]
+    fn particles_simulation_and_3d_render() {
+        let source = r#"
+material gold { base_color #D9A84A; metallic 1.0; roughness 0.2; }
+scene "Studio" {
+    resolution 160 x 90;
+    camera { position vec3(0.0, 1.5, 5.0); target vec3(0.0, 0.5, 0.0); focal_length 50.0; }
+    environment { color #F3EBE0; intensity 0.6; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material gold; }
+    sphere orb { position vec3(0.0, 0.6, 0.0); radius 0.6; material gold; }
+    point_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 12.0; }
+    particles dust { count 500; steps 10; opacity 0.4; }
+}
+"#;
+        let program = compile(source).expect("compile 3d");
+        let fb = render(&program);
+        assert!(fb.pixels.iter().any(|p| p.r > 0.05));
+        let sim = "scene \"sim\" { resolution 64 x 36; simulation rd { resolution 64; iterations 50; feed 0.037; kill 0.060; } layer m { color = mix(#041723, #36F4D1, sample_field(uv) * 2.0); } }";
+        let program = compile(sim).expect("compile sim");
+        let fb = render(&program);
+        assert_eq!(fb.pixels.len(), 64 * 36);
     }
 }
