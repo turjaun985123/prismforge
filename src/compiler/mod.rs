@@ -10,11 +10,13 @@
 pub mod diagnostics;
 pub mod frontend;
 pub mod lexer;
+pub mod modules;
 pub mod source;
 pub mod symbols;
 pub mod types;
 
 pub use diagnostics::{Diagnostic, QuickFix};
 pub use frontend::{Analysis, analyze};
+pub use modules::{CacheStats, ModuleCache, ModuleRunStats};
 pub use source::{SourceFile, SourceManager};
 pub use symbols::{Occurrence, Symbol, SymbolKind};

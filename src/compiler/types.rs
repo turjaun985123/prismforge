@@ -88,3 +88,155 @@ pub fn builtin_lookup(name: &str) -> Option<(&'static str, usize, usize)> {
         .into_iter()
         .find(|(builtin, _, _)| *builtin == name)
 }
+
+// ---------------------------------------------------------------------------
+// Standard library namespaces (V3 P1): every builtin belongs to a
+// documented namespace. Flat names keep working; qualified access
+// (`noise.fbm(...)`) and namespace imports
+// (`import math.noise as noise;`) resolve through this table.
+// ---------------------------------------------------------------------------
+
+pub const STDLIB_NAMESPACES: &[&str] = &[
+    "math",
+    "vector",
+    "color",
+    "noise",
+    "sdf",
+    "geometry",
+    "sampling",
+    "animation",
+];
+
+const MATH: &[&str] = &[
+    "sin",
+    "cos",
+    "tan",
+    "atan2",
+    "abs",
+    "exp",
+    "log",
+    "sqrt",
+    "pow",
+    "min",
+    "max",
+    "clamp",
+    "saturate",
+    "fract",
+    "floor",
+    "ceil",
+    "round",
+    "sign",
+    "step",
+    "smoothstep",
+    "mix",
+    "lerp",
+    "remap",
+    "float",
+];
+const VECTOR: &[&str] = &[
+    "vec2",
+    "vec3",
+    "length",
+    "dot",
+    "distance",
+    "normalize",
+    "rotate",
+];
+const COLOR: &[&str] = &["rgb", "hsv", "luminance", "gradient", "palette"];
+const NOISE: &[&str] = &["noise", "fbm", "worley", "ridged", "curl", "domain_warp"];
+const SDF: &[&str] = &[
+    "sd_circle",
+    "sd_box",
+    "sd_ring",
+    "sd_segment",
+    "sdf_union",
+    "sdf_smooth_union",
+    "sdf_intersection",
+    "sdf_difference",
+];
+const GEOMETRY: &[&str] = &["rotate", "glow", "domain_warp"];
+const SAMPLING: &[&str] = &["random", "sample_field"];
+/// Easing/timing helpers; deterministic time/frame inputs are a
+/// later V3 slice, the namespace is reserved and documented now.
+const ANIMATION: &[&str] = &["step", "smoothstep", "mix", "lerp"];
+
+pub fn stdlib_namespace_members(namespace: &str) -> Option<&'static [&'static str]> {
+    Some(match namespace {
+        "math" => MATH,
+        "vector" => VECTOR,
+        "color" => COLOR,
+        "noise" => NOISE,
+        "sdf" => SDF,
+        "geometry" => GEOMETRY,
+        "sampling" => SAMPLING,
+        "animation" => ANIMATION,
+        _ => return None,
+    })
+}
+
+/// Primary namespace of a builtin (first table containing it).
+pub fn builtin_namespace(name: &str) -> Option<&'static str> {
+    STDLIB_NAMESPACES.iter().copied().find(|namespace| {
+        stdlib_namespace_members(namespace)
+            .is_some_and(|members| members.contains(&name))
+    })
+}
+
+/// Resolve a dotted import path to a stdlib namespace:
+/// `noise`, `math.noise` and `sdf` are stdlib modules.
+pub fn stdlib_module_namespace(segments: &[String]) -> Option<&'static str> {
+    let last = segments.last()?;
+    let namespace = STDLIB_NAMESPACES
+        .iter()
+        .copied()
+        .find(|candidate| candidate == last)?;
+    if segments[..segments.len() - 1]
+        .iter()
+        .all(|segment| STDLIB_NAMESPACES.contains(&segment.as_str()))
+    {
+        Some(namespace)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_builtin_has_a_namespace() {
+        for (name, _, _) in builtin_signatures() {
+            assert!(
+                builtin_namespace(name).is_some(),
+                "builtin {name} has no stdlib namespace"
+            );
+        }
+        for namespace in STDLIB_NAMESPACES {
+            let members = stdlib_namespace_members(namespace).unwrap();
+            assert!(!members.is_empty(), "namespace {namespace} is empty");
+            for member in members {
+                assert!(
+                    builtin_lookup(member).is_some(),
+                    "{namespace}.{member} is not a builtin"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stdlib_module_paths_resolve() {
+        let dotted = |parts: &[&str]| {
+            stdlib_module_namespace(
+                &parts
+                    .iter()
+                    .map(|part| part.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(dotted(&["noise"]), Some("noise"));
+        assert_eq!(dotted(&["math", "noise"]), Some("noise"));
+        assert_eq!(dotted(&["lib", "helpers"]), None);
+        assert_eq!(dotted(&["math", "helpers"]), None);
+    }
+}

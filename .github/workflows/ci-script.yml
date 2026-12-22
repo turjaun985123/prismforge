@@ -74,6 +74,36 @@ jobs:
           ./target/release/prismforge watch examples/first.pf --max-renders 1 --debounce-ms 10
           ./target/release/prismforge sweep examples/warp.pf --param strength=1.0,2.0,3.0 --dry-run
           ./target/release/prismforge compile-dir examples -o /tmp/compiled-all
+          ./target/release/prismforge check examples/module-alias.pf
+          ./target/release/prismforge explain E1001
+          python3 - <<'PYEOF'
+          import os
+          os.makedirs('/tmp/pf-modules/lib', exist_ok=True)
+          imports = []
+          terms = []
+          for m in range(12):
+              with open(f'/tmp/pf-modules/lib/mod{m}.pf', 'w') as f:
+                  for i in range(60):
+                      f.write(f"pub fn f{i}(p: vec2) -> float {{ return sin(p.x * {i + 1}.0 + p.y) * 0.5 + fbm(p * {m + 1}.0); }}\n")
+              imports.append(f'import "lib/mod{m}.pf" as mod{m};')
+              terms.append(f'mod{m}.f0(uv)')
+          with open('/tmp/pf-modules/main.pf', 'w') as f:
+              f.write("\n".join(imports))
+              f.write('\nscene "Modules" { resolution 320 x 180; layer main { color = mix(#000000, #FFFFFF, '
+                      + " + ".join(terms) + '); } export "modules.png"; }\n')
+          PYEOF
+          ./target/release/prismforge module-bench /tmp/pf-modules/main.pf --iterations 7 | tee /tmp/module-bench.json
+          python3 - <<'PYEOF'
+          import json
+          report = json.load(open('/tmp/module-bench.json'))
+          print(f"module-bench: {report['modules']} modules cold median "
+                f"{report['cold_median_ms']:.3f}ms warm median "
+                f"{report['warm_median_ms']:.3f}ms speedup "
+                f"{report['warm_speedup']:.2f}x hits={report['cache_hits']}")
+          assert report['modules'] == 13, report
+          assert report['cache_hits'] == 13, report
+          assert report['warm_median_ms'] <= report['cold_median_ms'] * 0.7, report
+          PYEOF
           mkdir -p /tmp/pf-project && cd /tmp/pf-project
           $GITHUB_WORKSPACE/target/release/prismforge init demo
           cd demo

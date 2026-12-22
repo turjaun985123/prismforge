@@ -132,7 +132,13 @@ scene "Studio" {
   (declared type, range, finite; color `#RRGGBB`, vec2 `x,y`,
   vec3 `x,y,z`, bool `true|false`); unknown/out-of-range values
   and `--param` on `.pfc` are errors.
-- `import "path.pf";` brings functions/consts/params; cycles rejected.
+- `import "path.pf";` brings exported functions/consts/params/materials;
+  `import "path.pf" as alias;` namespaces them (`alias.fn(...)`,
+  `alias.CONST`); `import math.noise as noise;` aliases a stdlib
+  namespace; `pub` = exported, non-`pub` = private (module with no
+  `pub` exports everything); `pub import` re-exports. Missing/cyclic/
+  ambiguous/private imports are E1001 with original file:line.
+  Content-hash module cache; `module-bench` measures cold vs warm.
 - `Prism.toml` project: `init/build/clean/package`.
 
 ## Diagnostics

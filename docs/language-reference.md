@@ -12,7 +12,7 @@ implementation) and rejects 3D scenes with a clear error.
 ## Program structure
 
 ```prismscript
-import "lib/helpers.pf";          // functions/consts/params
+import "lib/helpers.pf";          // exported functions/consts/params/materials
 param scale: float = 4.0 range(1.0, 10.0);
 const TAU: float = 6.2831853;
 fn wave(p: vec2, f: float) -> float { return sin(p.x * f); }
@@ -36,6 +36,27 @@ scene "Name" {
     export "name.png";
 }
 ```
+
+## Modules
+`import "lib/helpers.pf";` brings exported declarations in
+unqualified; `import "lib/helpers.pf" as helpers;` namespaces
+them (`helpers.glow_band(uv, 6.0)`, `helpers.GAIN`);
+`import lib.helpers;` is the dotted file form;
+`import math.noise as noise;` aliases a stdlib namespace
+(`noise.fbm(uv)`). `pub fn/const/param/material` are exported,
+other declarations are private to their module — except that a
+module with no `pub` at all exports everything (compatibility
+with pre-module helper files). `pub import` re-exports.
+Missing files, cycles, duplicate/ambiguous exports and private
+access are E1001 errors naming the original file and line;
+diagnostics inside imported modules point at their own file.
+Module files may omit the scene; imported scenes are dropped.
+Palettes stay scene-local. Compilation caches parsed modules and
+compiled programs by content hash (bounded, clearable;
+`PRISMFORGE_NO_MODULE_CACHE=1` disables;
+`prismforge module-bench <file>` measures cold vs warm rebuilds).
+`--param` overrides work through imports by original name or
+`alias.name`.
 
 ## Types
 `float`, `int` (float-backed), `bool`, `vec2`, `vec3`, `color`

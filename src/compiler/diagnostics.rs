@@ -121,12 +121,18 @@ pub fn from_compiler_message(
             };
             current = Some((code, message));
         } else if let Some(rest) = trimmed.strip_prefix("-->") {
-            let location = rest.trim().split_once(':').and_then(|(line, col)| {
-                Some((
-                    line.trim().parse::<u32>().ok()?.saturating_sub(1),
-                    col.trim().parse::<u32>().ok()?.saturating_sub(1),
-                ))
-            });
+            // `-->` may carry a file prefix from the module
+            // graph: `path/to/lib.pf:3:17`.
+            let location = {
+                let parts: Vec<&str> = rest.trim().rsplitn(3, ':').collect();
+                match parts.as_slice() {
+                    [col, line, ..] => Some((
+                        line.trim().parse::<u32>().ok()?.saturating_sub(1),
+                        col.trim().parse::<u32>().ok()?.saturating_sub(1),
+                    )),
+                    _ => None,
+                }
+            };
             flush(&mut current, location, &mut diagnostics);
         } else if current.is_none() && !trimmed.is_empty() && diagnostics.is_empty() {
             // Unstructured error (no code/location): keep it whole.

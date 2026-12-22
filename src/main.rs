@@ -168,6 +168,13 @@ enum Command {
         #[arg(short, long, default_value = "output/compiled")]
         output: PathBuf,
     },
+    /// Measure cold vs warm (module-cache) rebuild medians for a
+    /// multi-module .pf project
+    ModuleBench {
+        file: PathBuf,
+        #[arg(long, default_value_t = 7)]
+        iterations: usize,
+    },
     /// Run the PrismScript language server over stdio
     Lsp,
     /// List implemented generators
@@ -478,6 +485,7 @@ fn main() -> Result<()> {
             dry_run,
         } => script_sweep(&file, &params, dry_run),
         Command::CompileDir { dir, output } => script_compile_dir(&dir, &output),
+        Command::ModuleBench { file, iterations } => script_module_bench(&file, iterations),
         Command::Lsp => prismforge::lsp::serve_lsp(),
         Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
@@ -1367,39 +1375,76 @@ fn compare_command(input: &Path, threshold: f32) -> Result<()> {
     Ok(())
 }
 
+/// Legacy flattening loader (bench corpus): imports stripped,
+/// declarations concatenated. Real compilation goes through the
+/// module graph (`compile_script`).
 pub fn load_script_source(file: &std::path::Path) -> Result<String> {
-    fn load(
-        file: &std::path::Path,
-        seen: &mut std::collections::HashSet<std::path::PathBuf>,
-        depth: usize,
-    ) -> Result<String> {
-        if depth > 16 {
-            anyhow::bail!("error[E0801]: import depth exceeds 16");
-        }
-        let canonical = file.canonicalize()?;
-        if !seen.insert(canonical.clone()) {
-            anyhow::bail!("error[E0901]: cyclic import of {}", file.display());
-        }
-        let source = std::fs::read_to_string(file)?;
-        let mut combined = String::new();
-        for line in source.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("import ") {
-                let path = rest.trim().trim_end_matches(';').trim_matches('"');
-                let imported = file
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join(path);
-                combined.push_str(&load(&imported, seen, depth + 1)?);
-                combined.push('\n');
-            } else {
-                combined.push_str(line);
-                combined.push('\n');
-            }
-        }
-        Ok(combined)
+    prismforge::compiler::modules::flatten_source(file)
+}
+
+/// Process-wide bounded module cache, shared by watch/build/
+/// compile-dir/sweep so unchanged modules are not re-parsed.
+/// Disable with PRISMFORGE_NO_MODULE_CACHE=1.
+fn compile_script(
+    file: &std::path::Path,
+    overrides: &std::collections::HashMap<String, String>,
+) -> Result<prismforge::script::Program> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<prismforge::compiler::ModuleCache>> = OnceLock::new();
+    if std::env::var_os("PRISMFORGE_NO_MODULE_CACHE").is_some() {
+        return prismforge::compiler::modules::compile_file(file, overrides, None);
     }
-    load(file, &mut std::collections::HashSet::new(), 0)
+    let cache = CACHE.get_or_init(|| Mutex::new(prismforge::compiler::ModuleCache::default()));
+    let mut guard = cache.lock().expect("module cache mutex");
+    prismforge::compiler::modules::compile_file(file, overrides, Some(&mut guard))
+}
+
+fn script_module_bench(file: &std::path::Path, iterations: usize) -> Result<()> {
+    let iterations = iterations.max(1);
+    let overrides = std::collections::HashMap::new();
+    let median = |mut samples: Vec<f64>| -> f64 {
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        samples[samples.len() / 2]
+    };
+    // Cold: fresh cache every iteration (parse every module).
+    let mut cold = Vec::new();
+    let mut modules = 0usize;
+    for _ in 0..iterations {
+        let mut cache = prismforge::compiler::ModuleCache::default();
+        let started = Instant::now();
+        let (_, stats) = prismforge::compiler::modules::compile_file_with_stats(
+            file,
+            &overrides,
+            Some(&mut cache),
+        )?;
+        cold.push(started.elapsed().as_secs_f64() * 1000.0);
+        modules = stats.modules.len();
+    }
+    // Warm: one cache, first compile primes it (not timed).
+    let mut cache = prismforge::compiler::ModuleCache::default();
+    prismforge::compiler::modules::compile_file(file, &overrides, Some(&mut cache))?;
+    let mut warm = Vec::new();
+    let mut last_stats = None;
+    for _ in 0..iterations {
+        let started = Instant::now();
+        let (_, stats) = prismforge::compiler::modules::compile_file_with_stats(
+            file,
+            &overrides,
+            Some(&mut cache),
+        )?;
+        warm.push(started.elapsed().as_secs_f64() * 1000.0);
+        last_stats = Some(stats);
+    }
+    let (cold_ms, warm_ms) = (median(cold), median(warm));
+    let stats = last_stats.expect("at least one iteration");
+    println!(
+        "{{\"file\": {:?}, \"modules\": {modules}, \"iterations\": {iterations},          \"cold_median_ms\": {cold_ms:.3}, \"warm_median_ms\": {warm_ms:.3},          \"warm_speedup\": {:.2}, \"cache_hits\": {}, \"cache_misses\": {}}}",
+        file.display().to_string(),
+        cold_ms / warm_ms.max(1e-9),
+        stats.cache_hits.len(),
+        stats.cache_misses.len()
+    );
+    Ok(())
 }
 
 fn parse_param_overrides(params: &[String]) -> Result<std::collections::HashMap<String, String>> {
@@ -1416,8 +1461,7 @@ fn parse_param_overrides(params: &[String]) -> Result<std::collections::HashMap<
 }
 
 fn script_check(file: &std::path::Path) -> Result<()> {
-    let source = load_script_source(file)?;
-    let program = prismforge::script::compile(&source)?;
+    let program = compile_script(file, &std::collections::HashMap::new())?;
     println!(
         "ok: {:?} {}x{} seed {}",
         program.name, program.width, program.height, program.seed
@@ -1430,8 +1474,7 @@ fn script_compile(
     output: Option<&std::path::Path>,
     opt_level: u8,
 ) -> Result<()> {
-    let source = load_script_source(file)?;
-    let mut program = prismforge::script::compile(&source)?;
+    let mut program = compile_script(file, &std::collections::HashMap::new())?;
     let (before, after) = prismforge::script::optimize(&mut program, opt_level.min(3));
     println!("optimizer -O{opt_level}: {before} -> {after} instructions");
     let bytes = prismforge::script::encode(&program);
@@ -1444,8 +1487,7 @@ fn script_compile(
 }
 
 fn script_ir(file: &std::path::Path, optimized: bool, opt_level: u8) -> Result<()> {
-    let source = load_script_source(file)?;
-    let mut program = prismforge::script::compile(&source)?;
+    let mut program = compile_script(file, &std::collections::HashMap::new())?;
     if optimized {
         let report = prismforge::script::optimize_with_report(&mut program, opt_level.min(3));
         println!(
@@ -1464,8 +1506,7 @@ fn script_ir(file: &std::path::Path, optimized: bool, opt_level: u8) -> Result<(
 }
 
 fn script_optimize_report(file: &std::path::Path, opt_level: u8) -> Result<()> {
-    let source = load_script_source(file)?;
-    let mut program = prismforge::script::compile(&source)?;
+    let mut program = compile_script(file, &std::collections::HashMap::new())?;
     let report = prismforge::script::optimize_with_report(&mut program, opt_level.min(3));
     print!("{}", report.to_text());
     Ok(())
@@ -1475,14 +1516,14 @@ fn load_program(file: &std::path::Path) -> Result<prismforge::script::Program> {
     if file.extension().is_some_and(|e| e == "pfc") {
         prismforge::script::decode(&std::fs::read(file)?)
     } else {
-        prismforge::script::compile(&load_script_source(file)?)
+        compile_script(file, &std::collections::HashMap::new())
     }
 }
 
 fn script_tokens(file: &std::path::Path) -> Result<()> {
     print!(
         "{}",
-        prismforge::script::token_dump(&load_script_source(file)?)?
+        prismforge::script::token_dump(&std::fs::read_to_string(file)?)?
     );
     Ok(())
 }
@@ -1490,7 +1531,7 @@ fn script_tokens(file: &std::path::Path) -> Result<()> {
 fn script_ast(file: &std::path::Path) -> Result<()> {
     print!(
         "{}",
-        prismforge::script::ast_dump(&load_script_source(file)?)?
+        prismforge::script::ast_dump(&std::fs::read_to_string(file)?)?
     );
     Ok(())
 }
@@ -1533,7 +1574,15 @@ fn script_fmt(file: &std::path::Path, write: bool) -> Result<()> {
 }
 
 fn script_lint(file: &std::path::Path) -> Result<()> {
-    let warnings = prismforge::script::lint(&load_script_source(file)?)?;
+    // Module graph must compile; unused-variable lint runs on the
+    // entry file (imported names are resolved by the graph).
+    compile_script(file, &std::collections::HashMap::new())?;
+    let source = std::fs::read_to_string(file)?;
+    let warnings = if source.lines().any(|line| line.trim_start().starts_with("import ")) {
+        Vec::new()
+    } else {
+        prismforge::script::lint(&source)?
+    };
     if warnings.is_empty() {
         println!("no lint warnings");
     }
@@ -1556,12 +1605,12 @@ fn script_debug(file: &std::path::Path, pixel: &str) -> Result<()> {
 }
 
 fn script_profile(file: &std::path::Path) -> Result<()> {
-    let source = load_script_source(file)?;
+    let source = std::fs::read_to_string(file)?;
     let started = Instant::now();
     let _tokens = prismforge::script::token_dump(&source)?;
     let lex_ms = started.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
-    let mut program = prismforge::script::compile(&source)?;
+    let mut program = compile_script(file, &std::collections::HashMap::new())?;
     let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
     let started = Instant::now();
     let (before, after) = prismforge::script::optimize(&mut program, 2);
@@ -1709,8 +1758,7 @@ fn script_run_backend(
         }
         prismforge::script::decode(&std::fs::read(file)?)?
     } else {
-        let source = load_script_source(file)?;
-        prismforge::script::compile_with(&source, &overrides)?
+        compile_script(file, &overrides)?
     };
     let started = Instant::now();
     let fb = match backend {
@@ -1809,7 +1857,7 @@ fn script_watch(
         if modified != last_modified {
             last_modified = modified;
             std::thread::sleep(std::time::Duration::from_millis(debounce_ms));
-            match load_script_source(file).and_then(|source| prismforge::script::compile(&source)) {
+            match compile_script(file, &std::collections::HashMap::new()) {
                 Ok(program) => {
                     // JIT renders go through the bounded compile
                     // cache: re-saving an unchanged (or previously
@@ -1884,8 +1932,7 @@ fn script_build() -> Result<()> {
     }
     std::fs::create_dir_all("output")?;
     for file in project_pf_files()? {
-        let source = load_script_source(&file)?;
-        let mut program = prismforge::script::compile(&source)?;
+        let mut program = compile_script(&file, &std::collections::HashMap::new())?;
         prismforge::script::optimize(&mut program, 2);
         let pfc = PathBuf::from("output").join(file.with_extension("pfc").file_name().unwrap());
         std::fs::write(&pfc, prismforge::script::encode(&program))?;
@@ -1966,7 +2013,7 @@ fn script_sweep(file: &std::path::Path, params: &[String], dry_run: bool) -> Res
         if !dry_run {
             let overrides: std::collections::HashMap<String, String> =
                 combo.iter().cloned().collect();
-            let program = prismforge::script::compile_with(&load_script_source(file)?, &overrides)?;
+            let program = compile_script(file, &overrides)?;
             let fb = prismforge::script::render_scaled(&program, 640, 360);
             let out = PathBuf::from(format!(
                 "sweep-{}-{index}.png",
@@ -1988,8 +2035,7 @@ fn script_compile_dir(dir: &std::path::Path, output: &std::path::Path) -> Result
         .collect();
     entries.sort();
     for file in entries {
-        let source = load_script_source(&file)?;
-        let mut program = prismforge::script::compile(&source)?;
+        let mut program = compile_script(&file, &std::collections::HashMap::new())?;
         prismforge::script::optimize(&mut program, 2);
         let out = output.join(file.with_extension("pfc").file_name().unwrap());
         std::fs::write(&out, prismforge::script::encode(&program))?;

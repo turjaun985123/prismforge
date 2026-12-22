@@ -1,0 +1,15 @@
+// Module aliases + stdlib namespace import (V3 P1 modules).
+import "lib/helpers.pf" as helpers;
+import math.noise as noise;
+
+scene "Module Alias" {
+    resolution 1280 x 720;
+    seed 4242;
+    background #0A0618;
+    layer main {
+        let band = helpers.glow_band(centered_uv, 5.0);
+        let grain = noise.fbm(centered_uv * 3.0, octaves: 5);
+        color = mix(#0A0618, #36F4D1, band * 0.7 + grain * 0.45);
+    }
+    export "module-alias.png";
+}

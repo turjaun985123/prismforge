@@ -1,5 +1,6 @@
-program        = { import | function | param | const | material } scene ;
-import         = "import" string ";" ;
+program        = { [ "pub" ] ( import | function | param_decl | const_decl | material ) } [ scene ] ;
+               (* scene required in the entry module, optional in imported modules *)
+import         = "import" ( string | ident { "." ident } ) [ "as" ident ] ";" ;
 function       = "fn" ident "(" [ param { "," param } ] ")" [ "->" type ] block ;
 param          = ident ":" type ;
 param_decl     = "param" ident ":" type "=" expr [ "range" "(" number "," number ")" ] ";" ;
@@ -44,7 +45,8 @@ mul_expr       = unary { ("*"|"/"|"%") unary } ;
 unary          = ("-"|"!") unary | postfix ;
 postfix        = primary { "." ident } ;
 primary        = number | color | "true" | "false" | ident
-               | ident "(" [ arg { "," arg } ] ")" | "(" expr ")" ;
+               | ident { "." ident } "(" [ arg { "," arg } ] ")"  (* qualified call: alias.fn / noise.fbm *)
+               | "(" expr ")" ;
 arg            = [ ident ":" ] expr ;
 type           = "float" | "int" | "bool" | "vec2" | "vec3" | "color" ;
 camera         = "camera" "{" { "position" vec3 ";" | "target" vec3 ";"

@@ -113,6 +113,9 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0801" => {
             "Resource limit exceeded: loops, particles, simulation steps, resolution or instructions are bounded."
         }
+        "E1001" => {
+            "Module error: missing/cyclic import, duplicate or ambiguous export, private declaration accessed from another module, or unknown module alias. Imports are resolved relative to the importing file; `pub` declarations are exported (a module with no `pub` exports everything, for compatibility)."
+        }
         "E0901" => {
             "Scene structure error: duplicate layer, missing color assignment, or invalid declaration."
         }
@@ -489,6 +492,8 @@ pub(crate) enum Stmt {
 #[derive(Clone, Debug)]
 pub(crate) struct Function {
     pub(crate) name: String,
+    /// `pub fn` — exported from its module (V3 P1 modules).
+    pub(crate) public: bool,
     pub(crate) params: Vec<(String, String)>,
     pub(crate) return_type: String,
     pub(crate) body: Vec<Stmt>,
@@ -497,6 +502,8 @@ pub(crate) struct Function {
 #[derive(Clone, Debug)]
 pub struct ParamInfo {
     pub name: String,
+    /// `pub param` — exported from its module (V3 P1 modules).
+    pub public: bool,
     pub ty: String,
     pub default: String,
     pub min: Option<f32>,
@@ -545,6 +552,8 @@ pub struct TextureProgram {
 #[derive(Clone, Debug, Default)]
 pub struct MaterialSpec {
     pub name: String,
+    /// `pub material` — exported from its module (V3 P1 modules).
+    pub public: bool,
     pub base_color: [f32; 3],
     pub metallic: f32,
     pub roughness: f32,
@@ -554,7 +563,7 @@ pub struct MaterialSpec {
     /// 0 = opaque, 1 = fully transmissive (refractive).
     pub transmission: f32,
     /// Parsed `texture {}` statements, compiled in compile_ast.
-    texture_stmts: Vec<Stmt>,
+    pub(crate) texture_stmts: Vec<Stmt>,
     pub texture: Option<TextureProgram>,
 }
 
@@ -596,6 +605,7 @@ pub struct Scene3d {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneAst {
+    pub(crate) has_scene: bool,
     pub(crate) name: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -615,9 +625,38 @@ pub(crate) struct SceneAst {
 pub(crate) struct ProgramAst {
     pub(crate) functions: Vec<Function>,
     pub(crate) params: Vec<(ParamInfo, Expr)>,
-    pub(crate) consts: Vec<(String, Expr)>,
-    pub(crate) imports: Vec<String>,
+    /// (name, initializer, is `pub`)
+    pub(crate) consts: Vec<(String, Expr, bool)>,
+    pub(crate) imports: Vec<ImportDecl>,
     pub(crate) scene: SceneAst,
+}
+
+/// One `import` declaration (V3 P1 module graph).
+#[derive(Clone, Debug)]
+pub(crate) struct ImportDecl {
+    pub(crate) path: ImportPath,
+    pub(crate) alias: Option<String>,
+    /// `pub import` — re-export the imported module's exports.
+    pub(crate) public: bool,
+    pub(crate) span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ImportPath {
+    /// `import "lib/helpers.pf"` — relative file path.
+    File(String),
+    /// `import math.noise` — dotted module path (stdlib namespace
+    /// or `math/noise.pf` relative to the importing file).
+    Dotted(Vec<String>),
+}
+
+impl ImportDecl {
+    pub(crate) fn display_path(&self) -> String {
+        match &self.path {
+            ImportPath::File(path) => path.clone(),
+            ImportPath::Dotted(segments) => segments.join("."),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -631,6 +670,8 @@ struct Parser<'a> {
     depth: usize,
     /// Recovered statement-level errors (V3 PR5 multi-diagnostic).
     errors: Vec<String>,
+    /// Module files may omit the scene (declarations only).
+    allow_no_scene: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -749,17 +790,52 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn parse_import(&mut self, public: bool) -> Result<ImportDecl> {
+        let span = self.expect_keyword("import")?;
+        let path = if matches!(self.peek().kind, TokenKind::Str(_)) {
+            ImportPath::File(self.expect_string()?)
+        } else {
+            let mut segments = vec![self.expect_ident()?.0];
+            while self.accept_symbol('.') {
+                segments.push(self.expect_ident()?.0);
+            }
+            ImportPath::Dotted(segments)
+        };
+        let alias = if self.peek_ident() == Some("as") {
+            self.next();
+            Some(self.expect_ident()?.0)
+        } else {
+            None
+        };
+        self.expect_symbol(';')?;
+        Ok(ImportDecl {
+            path,
+            alias,
+            public,
+            span,
+        })
+    }
+
     fn parse_program(&mut self) -> Result<ProgramAst> {
         let mut ast = ProgramAst::default();
         loop {
+            // Optional `pub` visibility prefix (V3 P1 modules).
+            let public = if self.peek_ident() == Some("pub") {
+                self.next();
+                true
+            } else {
+                false
+            };
             match self.peek_ident() {
                 Some("import") => {
-                    self.next();
-                    let path = self.expect_string()?;
-                    self.expect_symbol(';')?;
-                    ast.imports.push(path);
+                    let import = self.parse_import(public)?;
+                    ast.imports.push(import);
                 }
-                Some("fn") => ast.functions.push(self.parse_function()?),
+                Some("fn") => {
+                    let mut function = self.parse_function()?;
+                    function.public = public;
+                    ast.functions.push(function);
+                }
                 Some("param") => {
                     self.next();
                     let (name, _) = self.expect_ident()?;
@@ -786,6 +862,7 @@ impl<'a> Parser<'a> {
                     ast.params.push((
                         ParamInfo {
                             name,
+                            public,
                             ty,
                             default: default_text,
                             min,
@@ -803,14 +880,15 @@ impl<'a> Parser<'a> {
                     self.expect_symbol('=')?;
                     let expr = self.parse_expr(0)?;
                     self.expect_symbol(';')?;
-                    ast.consts.push((name, expr));
+                    ast.consts.push((name, expr, public));
                 }
                 Some("material") => {
-                    let material = self.parse_material()?;
+                    let mut material = self.parse_material()?;
+                    material.public = public;
                     let scene3d = ast.scene.scene3d.get_or_insert_with(Scene3d::default);
                     scene3d.materials.push(material);
                 }
-                Some("scene") => {
+                Some("scene") if !public => {
                     let mut scene = self.parse_scene()?;
                     // Preserve materials declared before the scene.
                     if let Some(existing) = ast.scene.scene3d.take() {
@@ -820,11 +898,17 @@ impl<'a> Parser<'a> {
                     ast.scene = scene;
                     break;
                 }
+                None if self.allow_no_scene
+                    && !public
+                    && self.peek().kind == TokenKind::Eof =>
+                {
+                    break;
+                }
                 _ => {
                     let token = self.peek().clone();
                     return Err(self.error(
                         token.span,
-                        "expected import, fn, param, const, material or scene",
+                        "expected [pub] import, fn, param, const, material or scene",
                     ));
                 }
             }
@@ -873,6 +957,7 @@ impl<'a> Parser<'a> {
         let _ = span;
         Ok(Function {
             name,
+            public: false,
             params,
             return_type,
             body,
@@ -947,6 +1032,7 @@ impl<'a> Parser<'a> {
         self.expect_keyword("scene")?;
         let name = self.expect_string()?;
         let mut scene = SceneAst {
+            has_scene: true,
             name,
             width: 1280,
             height: 720,
@@ -1405,7 +1491,14 @@ impl<'a> Parser<'a> {
                         "radius" | "major_radius" => object.radius = self.parse_number()?,
                         "minor_radius" => object.size[0] = self.parse_number()?,
                         "height" => object.height = self.parse_number()?,
-                        "material" => object.material = self.expect_ident()?.0,
+                        "material" => {
+                            let (first, _) = self.expect_ident()?;
+                            object.material = if self.accept_symbol('.') {
+                                format!("{first}.{}", self.expect_ident()?.0)
+                            } else {
+                                first
+                            };
+                        }
                         _ => {
                             let _ = self.parse_expr(0)?;
                         }
@@ -1637,6 +1730,42 @@ impl<'a> Parser<'a> {
                         span: token.span,
                     });
                 }
+                // Qualified call `alias.name(args)` (module alias
+                // or stdlib namespace, V3 P1): only when a call
+                // follows, so `p.x` stays member access.
+                let mut name = name;
+                while self.peek().kind == TokenKind::Symbol('.')
+                    && matches!(self.peek2().kind, TokenKind::Ident(_))
+                {
+                    // Look ahead for '(' after the member name.
+                    let after_member = self
+                        .tokens
+                        .get(self.pos + 2)
+                        .map(|token| &token.kind);
+                    if after_member == Some(&TokenKind::Symbol('(')) {
+                        self.next(); // '.'
+                        let (member, _) = self.expect_ident()?;
+                        name = format!("{name}.{member}");
+                        break;
+                    }
+                    // `math.noise.fbm(...)`: consume one segment
+                    // only if a further `.member(` follows.
+                    let further = (
+                        self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                        self.tokens.get(self.pos + 3).map(|t| &t.kind),
+                        self.tokens.get(self.pos + 4).map(|t| &t.kind),
+                    );
+                    if further.0 == Some(&TokenKind::Symbol('.'))
+                        && matches!(further.1, Some(TokenKind::Ident(_)))
+                        && further.2 == Some(&TokenKind::Symbol('('))
+                    {
+                        self.next(); // '.'
+                        let (member, _) = self.expect_ident()?;
+                        name = format!("{name}.{member}");
+                        continue;
+                    }
+                    break;
+                }
                 if self.accept_symbol('(') {
                     let mut args = Vec::new();
                     if !self.accept_symbol(')') {
@@ -1678,6 +1807,20 @@ pub(crate) fn parse(source: &str) -> Result<ProgramAst> {
 }
 
 fn parse_tokens(source: &str, tokens: Vec<Token>) -> Result<ProgramAst> {
+    parse_tokens_mode(source, tokens, false)
+}
+
+/// Parse a module file: declarations only, scene optional
+/// (V3 P1 module graph).
+pub(crate) fn parse_module(source: &str) -> Result<ProgramAst> {
+    parse_tokens_mode(source, lex(source)?, true)
+}
+
+fn parse_tokens_mode(
+    source: &str,
+    tokens: Vec<Token>,
+    allow_no_scene: bool,
+) -> Result<ProgramAst> {
     let mut parser = Parser {
         source,
         map: SourceMap::new(source),
@@ -1685,6 +1828,7 @@ fn parse_tokens(source: &str, tokens: Vec<Token>) -> Result<ProgramAst> {
         pos: 0,
         depth: 0,
         errors: Vec::new(),
+        allow_no_scene,
     };
     parser.parse_program()
 }
@@ -3404,7 +3548,7 @@ fn compile_prelude(
     ast: &ProgramAst,
     overrides: &HashMap<String, ParamOverride>,
 ) -> Result<()> {
-    for (name, expr) in &ast.consts {
+    for (name, expr, _) in &ast.consts {
         let (reg, ty) = compiler.compile_expr(expr)?;
         compiler.declare_var(name.clone(), (reg, ty, false));
     }
@@ -3428,7 +3572,7 @@ fn compile_prelude(
     Ok(())
 }
 
-fn compile_ast(
+pub(crate) fn compile_ast(
     source: &str,
     ast: &ProgramAst,
     overrides: &HashMap<String, String>,
@@ -5403,6 +5547,7 @@ pub fn decode(data: &[u8]) -> Result<Program> {
         let [min, max] = r.f32s::<2>()?;
         params.push(ParamInfo {
             name: param_name,
+            public: false,
             ty,
             default,
             min: if min.is_nan() { None } else { Some(min) },
@@ -5524,6 +5669,7 @@ pub fn decode(data: &[u8]) -> Result<Program> {
             };
             materials.push(MaterialSpec {
                 name: material_name,
+                public: false,
                 base_color,
                 metallic,
                 roughness,
@@ -7482,8 +7628,11 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
 // Formatter: canonical indentation, idempotent for formatted input
 // ---------------------------------------------------------------------------
 pub fn format_source(source: &str) -> Result<String> {
-    // Validate first; never format broken code into something else.
-    let _ = parse(source)?;
+    // Validate first; never format broken code into something
+    // else. Module files (no scene) format too.
+    if parse(source).is_err() {
+        parse_module(source)?;
+    }
     let mut out = String::new();
     let mut indent = 0usize;
     for raw_line in source.lines() {

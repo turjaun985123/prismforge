@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased — V3 P1 slice 2: module graph + incremental cache
+
+- Real modules (`src/compiler/modules.rs`): `import "lib/x.pf";`
+  (unqualified), `import "lib/x.pf" as x;` (namespaced
+  `x.fn(...)` / `x.CONST`), `import math.noise as noise;`
+  (stdlib namespace alias), dotted file imports
+  (`import lib.helpers;`), `pub import` re-exports, and
+  `pub fn/const/param/material` visibility — non-`pub`
+  declarations are private (a module with no `pub` at all still
+  exports everything, so pre-module helper files keep working).
+  Module files may omit the scene; imported scenes are dropped
+  (modules export declarations, not scenes).
+- E1001 diagnostics with original file:line for missing files,
+  cycles (full chain), duplicate exports, ambiguous unqualified
+  imports, private access and unknown aliases/members; compiler
+  diagnostics inside imported modules are remapped to their
+  original file and line. Imported params keep their display
+  names and `--param` overrides work through imports
+  (`--param gain=...`, `--param alias.gain=...`).
+- Content-hash incremental cache (bounded LRU by entries+bytes,
+  clearable): parsed modules keyed by canonical path +
+  BLAKE3(content) + compiler version, plus a compiled-program
+  level keyed by the transitive graph hash + overrides. Hits are
+  byte-identical bytecode/pixels to misses (tested); a leaf
+  change re-parses only the leaf and reports dependents as the
+  recompiled set. CLI compile paths share one process cache
+  (watch/build/compile-dir/sweep benefit;
+  `PRISMFORGE_NO_MODULE_CACHE=1` disables); new
+  `prismforge module-bench <file>` prints cold vs warm rebuild
+  medians as JSON. LSP diagnostics for file-backed documents
+  compile through the module graph.
+- Example: `examples/module-alias.pf` (+ `pub` in
+  `examples/lib/helpers.pf`). `.pfc` v3 unchanged.
+
 ## Unreleased — V3 P1 slice 1: shared compiler/LSP frontend
 
 - New `src/compiler/` shared frontend: `source` (SourceFile/

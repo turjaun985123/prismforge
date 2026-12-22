@@ -266,8 +266,14 @@ Expected: Teal coral-like reaction-diffusion with drifting dust particles.
 
 ### 11. Modules and projects
 
-`import "lib/helpers.pf";` shares functions/consts/params (cycles and
-depth > 16 rejected). `prismforge init demo` creates Prism.toml +
+`import "lib/helpers.pf";` shares exported functions/consts/params/
+materials; `import "lib/helpers.pf" as helpers;` namespaces them
+(`helpers.glow_band(...)`), `import math.noise as noise;` aliases a
+stdlib namespace, `pub` marks exports (no `pub` anywhere = export
+everything, for old helper files), `pub import` re-exports. Missing/
+cyclic/ambiguous/private imports are E1001 with original file:line.
+Rebuilds use a bounded content-hash module cache
+(`prismforge module-bench <file>` measures cold vs warm). `prismforge init demo` creates Prism.toml +
 main.pf; build/package/clean manage outputs; compile-dir, watch and
 sweep cover folders, live preview and parameter combinations. The LSP
 (`prismforge lsp`) runs on the shared compiler frontend (same lexer,

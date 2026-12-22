@@ -1,4 +1,9 @@
 // Shared PrismScript helpers, imported by other programs.
-fn glow_band(p: vec2, frequency: float) -> float {
+// `pub` declarations are exported; the rest stays private.
+pub fn glow_band(p: vec2, frequency: float) -> float {
     return exp(-abs(sin(p.x * frequency + p.y * 2.0)) * 4.0);
+}
+
+fn helper_secret() -> float {
+    return 0.125;
 }

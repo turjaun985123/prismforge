@@ -40,7 +40,28 @@ impl Analysis {
     /// Full compiler diagnostics (multiple, with quick fixes),
     /// from the same `compile` the CLI runs.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
-        match crate::script::compile(&self.source.text) {
+        // File-backed documents compile through the module graph
+        // (imports resolved, original file:line diagnostics);
+        // untitled/unsaved documents compile single-file.
+        let module_result = self
+            .source
+            .name
+            .strip_prefix("file://")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.exists())
+            .map(|path| {
+                super::modules::compile_source(
+                    &path,
+                    &self.source.text,
+                    &std::collections::HashMap::new(),
+                    None,
+                )
+            });
+        let result = match module_result {
+            Some(result) => result,
+            None => crate::script::compile(&self.source.text),
+        };
+        match result {
             Ok(_) => Vec::new(),
             Err(error) => {
                 let mut candidates: Vec<&str> =

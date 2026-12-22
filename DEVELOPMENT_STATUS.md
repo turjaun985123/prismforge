@@ -9,6 +9,16 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P1 slice 2: module graph + incremental cache (landed)
+Namespaces/aliases/`pub` visibility/re-exports, E1001 diagnostics
+with original file:line, bounded content-hash cache (parsed
+modules + compiled program), `module-bench` cold/warm medians
+(measured in CI, recorded below when the run lands). Limits:
+imported scenes dropped; palettes are scene-local (not exported);
+single-file `script::compile` (playground/serve/wasm) does not
+resolve imports — file-based compile does; LSP symbol resolution
+still single-document (diagnostics are module-aware).
+
 ### V3 P1 slice 1: shared frontend (landed)
 `src/compiler/` (source/lexer/diagnostics/symbols/types/frontend)
 is the one semantic frontend for compiler + LSP; the LSP's private

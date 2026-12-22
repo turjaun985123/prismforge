@@ -380,6 +380,17 @@ scene "Uses Helpers" {
     }
     export "uses-helpers.png";
 }</pre></div>
+<p>Modules: <code>import "lib/helpers.pf";</code> shares exported
+declarations, <code>import "lib/helpers.pf" as helpers;</code>
+namespaces them (<code>helpers.glow_band(...)</code>),
+<code>import math.noise as noise;</code> aliases a stdlib namespace,
+<code>pub</code> marks exports (a module with no <code>pub</code>
+exports everything, for old helper files) and
+<code>pub import</code> re-exports. Missing, cyclic, ambiguous or
+private imports fail with E1001 naming the original file and line.
+Rebuilds use a bounded content-hash module cache;
+<code>prismforge module-bench &lt;file&gt;</code> measures cold vs
+warm rebuild medians.</p>
 <p>For a project: <code>prismforge init demo</code> creates
 <code>Prism.toml</code> + <code>main.pf</code>;
 <code>prismforge build</code> compiles and renders every <code>.pf</code>

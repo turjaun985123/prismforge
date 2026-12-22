@@ -55,6 +55,7 @@ Config precedence: defaults < profile < TOML config < CLI.
 | `watch file.pf` | hot-reload preview on save |
 | `sweep file.pf --param scale=2,4,6` | parameter variation renders |
 | `compile-dir DIR` | batch-compile `.pf` files |
+| `module-bench file.pf` | cold vs warm module-cache rebuild medians (JSON) |
 | `init\|build\|clean\|package` | `Prism.toml` project workflow |
 | `lsp` | stdio language server on the shared compiler frontend (completion incl. import paths/definition/symbols/references/rename on resolved symbols/format/hover/signature/quick-fix code actions/semantic tokens/document links/incremental sync) |
 
