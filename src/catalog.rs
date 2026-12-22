@@ -873,7 +873,7 @@ fn shade(u: float, v: float) -> color {
     }
     return rgb(t * 0.1, mat_t, found);
 }
-scene "t" { resolution 320 x 180; layer m { color = shade(uv.x, uv.y); } }
+scene "t" { resolution 320 x 180; layer m { color = rgb(map_scene(vec3(0.0, 1.73, 4.51)).d * 0.1, map_scene(vec3(0.0, 1.05, 0.3)).d, map_scene(vec3(0.0, 1.9, 5.8)).d * 0.1); } }
 "#;
         let program = script::compile(source).unwrap();
         let fb = script::render_scaled(&program, 320, 180);
