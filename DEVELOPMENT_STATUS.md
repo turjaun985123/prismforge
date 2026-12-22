@@ -40,6 +40,12 @@ contact sheets, metadata, SDF ray marching, formats
   is the quality knob (default 16 when aperture > 0).
 - 3D is ray-marched SDF (no triangle meshes).
 - Studio is a web page served by `prismforge serve`, not a desktop app.
-- JIT backend not implemented; VM + GPU are the backends.
+- JIT backend (`--features jit`, explicit `--backend jit`):
+  Cranelift native code per layer, trusted local programs only.
+  All layer IR is supported (builtins/palette/field via host
+  callbacks sharing the VM implementation; particles/effects
+  host-side as on CPU). 3D scenes with objects are rejected with
+  a clear error. Off by default; without the feature the flag
+  explains the rebuild.
 - Real-GPU (Vega 7) speed/appearance verdict remains the user's;
   CI GPU proof is llvmpipe software Vulkan.

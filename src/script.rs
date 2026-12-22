@@ -1573,7 +1573,7 @@ impl Type {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Instr {
+pub(crate) enum Instr {
     ConstFloat(u16, f32),
     ConstColor(u16, [f32; 3]),
     LoadUv(u16),
@@ -1689,8 +1689,8 @@ pub struct Layer {
     pub name: String,
     pub blend: String,
     pub opacity: f32,
-    instrs: Vec<Instr>,
-    registers: u16,
+    pub(crate) instrs: Vec<Instr>,
+    pub(crate) registers: u16,
 }
 
 #[derive(Clone, Debug)]
@@ -3313,7 +3313,7 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
     })
 }
 
-fn verify(program: &Program) -> Result<()> {
+pub(crate) fn verify(program: &Program) -> Result<()> {
     for layer in &program.layers {
         verify_instrs(
             &layer.instrs,
@@ -3641,7 +3641,7 @@ fn execute_instrs(
                     .iter()
                     .map(|r| regs[*r as usize].v)
                     .collect();
-                regs[out as usize] = call_builtin(ctx, BUILTINS[builtin as usize].0, &values);
+                regs[out as usize] = call_builtin(ctx.program.seed, BUILTINS[builtin as usize].0, &values);
             }
             Instr::PaletteSample(out, palette, t_reg) => {
                 let t = regs[t_reg as usize].v[0].clamp(0.0, 1.0);
@@ -3719,7 +3719,7 @@ fn binop(regs: &mut [Value], a: u16, b: u16, c: u16, f: impl Fn(f32, f32) -> f32
     };
 }
 
-fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
+pub(crate) fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
     if stops.is_empty() {
         return [0.0; 3];
     }
@@ -3737,12 +3737,11 @@ fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
     ]
 }
 
-fn call_builtin(ctx: &ExecContext, name: &str, args: &[[f32; 4]]) -> Value {
+fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
     let a = args.first().copied().unwrap_or_default();
     let b = args.get(1).copied().unwrap_or_default();
     let c = args.get(2).copied().unwrap_or_default();
     let d = args.get(3).copied().unwrap_or_default();
-    let seed = ctx.program.seed;
     match name {
         "sin" => Value::scalar(a[0].sin()),
         "cos" => Value::scalar(a[0].cos()),
@@ -3906,10 +3905,20 @@ fn call_builtin(ctx: &ExecContext, name: &str, args: &[[f32; 4]]) -> Value {
     }
 }
 
+/// Shared builtin evaluation for the JIT host callback: identical
+/// semantics to the VM because it is the same code path, addressed
+/// by bytecode builtin id.
+pub(crate) fn builtin_value(id: usize, seed: u64, args: &[[f32; 4]]) -> [f32; 4] {
+    match BUILTINS.get(id) {
+        Some((name, _, _)) => call_builtin(seed, name, args).v,
+        None => [0.0; 4],
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Simulation field (Gray-Scott), particles, 3D scene
 // ---------------------------------------------------------------------------
-fn simulate_field(spec: &SimSpec) -> Vec<f32> {
+pub(crate) fn simulate_field(spec: &SimSpec) -> Vec<f32> {
     let res = spec.resolution as usize;
     let mut a = vec![1.0f32; res * res];
     let mut b = vec![0.0f32; res * res];
@@ -3947,7 +3956,7 @@ fn simulate_field(spec: &SimSpec) -> Vec<f32> {
     b
 }
 
-fn splat_particles(fb: &mut Framebuffer, spec: &ParticleSpec) {
+pub(crate) fn splat_particles(fb: &mut Framebuffer, spec: &ParticleSpec) {
     for i in 0..spec.count {
         let mut x = crate::noise::hash01(i as i64, 17, spec.seed);
         let mut y = crate::noise::hash01(i as i64, 91, spec.seed);
@@ -4422,7 +4431,7 @@ fn render_scene3d_pixel(
 // ---------------------------------------------------------------------------
 // Rendering: background/3D base, layer compositing, particles, effects
 // ---------------------------------------------------------------------------
-fn blend_pixel(base: LinearRgb, top: LinearRgb, blend: &str, alpha: f32) -> LinearRgb {
+pub(crate) fn blend_pixel(base: LinearRgb, top: LinearRgb, blend: &str, alpha: f32) -> LinearRgb {
     let a = alpha.clamp(0.0, 1.0);
     let blended = match blend {
         "additive" => LinearRgb::new(base.r + top.r, base.g + top.g, base.b + top.b),
@@ -4518,7 +4527,7 @@ pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer 
     fb
 }
 
-fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
+pub(crate) fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
     for (name, value) in effects {
         match name.as_str() {
             "exposure" => {

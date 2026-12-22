@@ -1,0 +1,74 @@
+name: CI JIT backend (Cranelift)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/jit.rs"
+      - "src/script.rs"
+      - "src/main.rs"
+      - "src/lib.rs"
+      - "examples/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-jit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-jit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jit:
+    name: cranelift jit vs vm
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: jit
+      - name: Build with JIT feature
+        run: cargo build --release --features jit
+      - name: Test with JIT feature (includes JIT-vs-VM pixel agreement)
+        run: cargo test --release --features jit
+      - name: Benchmark report (measured only)
+        run: |
+          cargo test --release --features jit jit_benchmark_report -- --nocapture
+          ./target/release/prismforge profile examples/marble.pf
+      - name: Render examples via CPU and JIT backends
+        run: |
+          mkdir -p output/jit
+          for name in first energy marble warp aurora; do
+            ./target/release/prismforge run "examples/$name.pf" --backend cpu -o "output/jit/$name-cpu.png" --overwrite
+            ./target/release/prismforge run "examples/$name.pf" --backend jit -o "output/jit/$name-jit.png" --overwrite
+            test -s "output/jit/$name-cpu.png"
+            test -s "output/jit/$name-jit.png"
+          done
+          md5sum output/jit/*.png
+          ls -lh output/jit
+      - name: JIT rejects 3D scenes with a clear error
+        run: |
+          if ./target/release/prismforge run examples/glass-sphere.pf --backend jit -o output/jit/glass.png --overwrite; then
+            echo "expected JIT to reject the 3D scene" >&2
+            exit 1
+          fi
+      - name: Without the feature, --backend jit explains the rebuild
+        run: |
+          cargo build --release
+          if ./target/release/prismforge run examples/first.pf --backend jit -o output/jit/nojit.png --overwrite 2>output/jit/nojit.err; then
+            echo "expected --backend jit to fail without the feature" >&2
+            exit 1
+          fi
+          cat output/jit/nojit.err
+          grep -q "rebuild with --features jit" output/jit/nojit.err
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-jit
+          path: output/jit
+          if-no-files-found: error
+          retention-days: 30

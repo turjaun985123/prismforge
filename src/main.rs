@@ -51,7 +51,7 @@ enum Command {
         /// Parameter override, e.g. --param scale=6.0
         #[arg(long = "param")]
         params: Vec<String>,
-        /// Execution backend: cpu, gpu or auto
+        /// Execution backend: cpu, gpu, jit (native code; trusted local programs only) or auto
         #[arg(long, default_value = "cpu")]
         backend: String,
     },
@@ -1500,6 +1500,31 @@ fn script_profile(file: &std::path::Path) -> Result<()> {
         "batched speedup (measured): {:.2}x",
         scalar_secs / render_secs.max(1e-9)
     );
+    #[cfg(feature = "jit")]
+    match prismforge::jit::compile_jit(&program) {
+        Ok(jit) => {
+            let started = Instant::now();
+            match jit.render(&program, 640, 360) {
+                Ok(_native) => {
+                    let jit_secs = started.elapsed().as_secs_f64();
+                    println!(
+                        "render 640x360 jit (native code): {:.1} ms ({:.0} pixels/sec), compile {:.1} ms",
+                        jit_secs * 1000.0,
+                        pixels / jit_secs.max(1e-9),
+                        jit.compile_ms
+                    );
+                    println!(
+                        "jit speedup vs scalar (measured): {:.2}x",
+                        scalar_secs / jit_secs.max(1e-9)
+                    );
+                }
+                Err(error) => println!("jit render unavailable: {error}"),
+            }
+        }
+        Err(error) => println!("jit compile unavailable: {error}"),
+    }
+    #[cfg(not(feature = "jit"))]
+    println!("jit: not compiled in (rebuild with --features jit)");
     Ok(())
 }
 
@@ -1568,7 +1593,17 @@ fn script_run_backend(
                 prismforge::script::render(&program)
             }
         }
-        other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|auto)"),
+        "jit" => {
+            #[cfg(feature = "jit")]
+            {
+                prismforge::jit::render_jit(&program)?
+            }
+            #[cfg(not(feature = "jit"))]
+            {
+                anyhow::bail!("JIT support not compiled in; rebuild with --features jit")
+            }
+        }
+        other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|jit|auto)"),
     };
     let out = output
         .map(|p| p.to_path_buf())

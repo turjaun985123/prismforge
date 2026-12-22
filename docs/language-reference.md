@@ -2,7 +2,12 @@
 
 PrismScript (`.pf`) is PrismForge's statically typed, graphics-oriented
 language. Programs compile to `.pfc` bytecode and run on a register VM
-(CPU), or generate WGSL for the GPU backend.
+(CPU), generate WGSL for the GPU backend, or — with the optional
+`jit` cargo feature and explicit `--backend jit` — compile each
+layer to native machine code with Cranelift. The JIT is for
+trusted local programs only; it supports all layer IR (builtins,
+palettes and simulation fields via host callbacks sharing the VM
+implementation) and rejects 3D scenes with a clear error.
 
 ## Program structure
 
@@ -102,7 +107,7 @@ exposure, contrast, saturation, vignette, bloom, grain — applied in
 source order after compositing.
 
 ## Commands
-check, compile (-O0..-O3), run (--param, --backend cpu|gpu|auto),
+check, compile (-O0..-O3), run (--param, --backend cpu|gpu|jit|auto),
 render (.pf/.pfc), ir [--optimized], tokens, ast, disassemble,
 inspect, params, explain, fmt, lint, debug --pixel, profile,
 emit-wgsl, watch, init/build/clean/package, sweep, compile-dir, lsp,

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- JIT backend: optional `jit` feature (Cranelift 0.139) compiles
+  each layer's verified register IR to native code; explicit
+  `--backend jit`, trusted local programs only. Arithmetic/logic/
+  control flow inline, builtins/palette/field sampling via host
+  callbacks reusing the VM implementation, per-pixel instruction
+  budget as in the VM. 3D scenes rejected with a clear error;
+  without the feature the flag says to rebuild with
+  `--features jit`. `profile` reports measured scalar VM vs
+  batched VM vs JIT times plus JIT compile time. CI: ci-jit.yml
+  (JIT-vs-VM pixel agreement tests, benchmark report, CPU/JIT
+  example renders)
+
 - Material texture shading: `texture {}` blocks compile to a
   register program evaluated per surface point with `surface_uv`
   (plane: world XZ; sphere: spherical 0..1; box/cylinder/torus:
