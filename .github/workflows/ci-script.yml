@@ -56,6 +56,9 @@ jobs:
           ./target/release/prismforge tokens examples/first.pf | head -5
           ./target/release/prismforge ast examples/first.pf | head -5
           ./target/release/prismforge ir examples/warp.pf --optimized | head -8
+          ./target/release/prismforge ir examples/aurora.pf --optimized -O3 | head -14
+          ./target/release/prismforge optimize-report examples/aurora.pf -O2
+          ./target/release/prismforge optimize-report examples/textured-marble.pf -O3
           ./target/release/prismforge disassemble output/script/warp.pfc | head -8
           ./target/release/prismforge inspect examples/nebula.pf
           ./target/release/prismforge params examples/warp.pf
@@ -214,6 +217,28 @@ jobs:
                     f"hash={e['pixel_hash'][:16]}")
           PY
           cat output/script/bench.json
+          echo "--- same-runner O0 vs O3 (subset, medians) ---"
+          ./target/release/prismforge bench --resolution 256x144 \
+            --iterations 5 --warmup 1 -O0 \
+            --only tiny,stress,first,aurora,marble \
+            --output output/script/bench-o0.json >/dev/null
+          ./target/release/prismforge bench --resolution 256x144 \
+            --iterations 5 --warmup 1 -O3 \
+            --only tiny,stress,first,aurora,marble \
+            --output output/script/bench-o3.json >/dev/null
+          python3 - <<'PYEOF'
+          import json
+          o0 = {e['name']: e for e in json.load(open('output/script/bench-o0.json'))['entries']}
+          o3 = {e['name']: e for e in json.load(open('output/script/bench-o3.json'))['entries']}
+          for name in o0:
+              a, b = o0[name], o3[name]
+              assert a['pixel_hash'] == b['pixel_hash'], (name, 'O3 changed pixels')
+              print("%s instrs %d->%d render_vm median %.3fms -> %.3fms (%.2fx) optimize %.3fms" % (
+                  name, a['instructions'], b['instructions'],
+                  a['render_vm']['median_ms'], b['render_vm']['median_ms'],
+                  a['render_vm']['median_ms'] / max(b['render_vm']['median_ms'], 1e-9),
+                  b['optimize']['median_ms']))
+          PYEOF
       - uses: actions/upload-artifact@v4
         with:
           name: prismforge-script

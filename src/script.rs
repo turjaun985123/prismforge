@@ -2322,7 +2322,7 @@ pub fn compile_timed(source: &str, opt_level: u8) -> Result<(Program, CompileSta
 }
 
 /// Total IR instructions across layers and material texture
-/// programs (the optimizer currently rewrites layers only).
+/// programs (the optimizer rewrites both).
 pub fn instruction_count(program: &Program) -> usize {
     let layers: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
     let textures: usize = program
@@ -2661,140 +2661,1386 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
 }
 
 // ---------------------------------------------------------------------------
-// Optimizer: constant folding + dead instruction elimination
+// Optimizer (V3 PR4): CFG-based passes over register IR.
 //
-// Current (V2) level semantics, locked by tests before the V3
-// optimizer rewrite (PR4):
-// - O0: identity; instruction stream untouched.
-// - O1: scalar constant folding only. Neg/Add/Sub/Mul/Div with both
-//   operands known-constant (finite result) fold in place, so the
-//   instruction count does not change. Constant knowledge is
-//   dropped at jumps, so nothing folds across control flow.
-// - O2: O1 plus dead-instruction elimination, but only for layers
-//   with no jumps at all; branch/loop layers keep every instruction.
-// - O3: currently identical to O2 (no extra pass yet).
-// Material texture programs are not optimized at any level yet.
+// Level semantics (distinct, documented, tested):
+// - O0: identity; validation only (pass verifier still runs).
+// - O1: local copy propagation, constant folding (scalar + vector
+//   constants), typed algebraic simplification (only identities
+//   exact for every f32 incl. NaN/inf/-0: x*1, x/1, x-0, x*-1,
+//   and(x,0), or(x,nonzero); no reassociation, no approximate
+//   math), and branch simplification when the condition is a
+//   block-local constant. Dead code is kept.
+// - O2: O1 plus sparse conditional constant propagation (SCCP)
+//   over the CFG with executable-edge tracking, unreachable-block
+//   elimination, block-local CSE, and branch-aware dead-code
+//   elimination (CFG liveness). Material texture programs are
+//   optimized too.
+// - O3: O2 plus small constant-trip-count loop unrolling
+//   (<=8 trips, <=64 body instructions, no escaping jumps, loop
+//   counter not written by the body) and register compaction
+//   (dense renumbering from liveness of the final program).
+//
+// Every pass is verified with the bytecode verifier
+// (`verify_instrs`); a pass that would produce invalid IR is
+// rolled back instead of miscompiling. `optimize-report` exposes
+// per-pass before/after/changed counts.
 // ---------------------------------------------------------------------------
-pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
-    let before: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
-    if level == 0 {
-        return (before, before);
+
+/// Per-pass optimizer statistics for `prismforge optimize-report`.
+#[derive(Clone, Debug)]
+pub struct PassStats {
+    pub name: String,
+    pub before: usize,
+    pub after: usize,
+    /// Instructions rewritten or removed by this pass.
+    pub changed: usize,
+}
+
+/// Whole-program optimizer report (layers + texture programs).
+#[derive(Clone, Debug)]
+pub struct OptimizeReport {
+    pub level: u8,
+    pub before: usize,
+    pub after: usize,
+    pub passes: Vec<PassStats>,
+}
+
+impl OptimizeReport {
+    pub fn to_text(&self) -> String {
+        let mut out = format!(
+            "optimize-report -O{}: {} -> {} instructions\n",
+            self.level, self.before, self.after
+        );
+        for pass in &self.passes {
+            out.push_str(&format!(
+                "  {:<28} {} -> {} ({} changed)\n",
+                pass.name, pass.before, pass.after, pass.changed
+            ));
+        }
+        out
     }
-    for layer in &mut program.layers {
-        // Constant folding: track registers known to hold constants.
-        let mut consts: HashMap<u16, f32> = HashMap::new();
-        for instr in layer.instrs.iter_mut() {
-            match *instr {
-                Instr::ConstFloat(reg, value) => {
-                    consts.insert(reg, value);
+}
+
+fn instr_dest(instr: Instr) -> Option<u16> {
+    match instr {
+        Instr::ConstFloat(r, _)
+        | Instr::ConstColor(r, _)
+        | Instr::LoadUv(r)
+        | Instr::LoadCenteredUv(r)
+        | Instr::LoadSeed(r)
+        | Instr::LoadSurfacePos(r)
+        | Instr::LoadSurfaceNormal(r)
+        | Instr::Move(r, _)
+        | Instr::Neg(r, _)
+        | Instr::Not(r, _)
+        | Instr::Add(r, _, _)
+        | Instr::Sub(r, _, _)
+        | Instr::Mul(r, _, _)
+        | Instr::Div(r, _, _)
+        | Instr::Mod(r, _, _)
+        | Instr::Cmp(r, _, _, _)
+        | Instr::And(r, _, _)
+        | Instr::Or(r, _, _)
+        | Instr::Member(r, _, _)
+        | Instr::CallBuiltin(r, _, _, _)
+        | Instr::PaletteSample(r, _, _)
+        | Instr::SampleField(r, _) => Some(r),
+        Instr::Jump(_)
+        | Instr::JumpIfFalse(..)
+        | Instr::StoreColor(_)
+        | Instr::StoreAlpha(_)
+        | Instr::StoreOutput(..) => None,
+    }
+}
+
+fn instr_sources(instr: Instr) -> Vec<u16> {
+    match instr {
+        Instr::ConstFloat(..)
+        | Instr::ConstColor(..)
+        | Instr::LoadUv(_)
+        | Instr::LoadCenteredUv(_)
+        | Instr::LoadSeed(_)
+        | Instr::LoadSurfacePos(_)
+        | Instr::LoadSurfaceNormal(_)
+        | Instr::Jump(_) => Vec::new(),
+        Instr::Move(_, a)
+        | Instr::Neg(_, a)
+        | Instr::Not(_, a)
+        | Instr::Member(_, a, _)
+        | Instr::PaletteSample(_, _, a)
+        | Instr::SampleField(_, a)
+        | Instr::JumpIfFalse(a, _)
+        | Instr::StoreColor(a)
+        | Instr::StoreAlpha(a)
+        | Instr::StoreOutput(_, a) => vec![a],
+        Instr::Add(_, a, b)
+        | Instr::Sub(_, a, b)
+        | Instr::Mul(_, a, b)
+        | Instr::Div(_, a, b)
+        | Instr::Mod(_, a, b)
+        | Instr::And(_, a, b)
+        | Instr::Or(_, a, b)
+        | Instr::Cmp(_, _, a, b) => vec![a, b],
+        Instr::CallBuiltin(_, _, args, argc) => args[..argc.min(4) as usize].to_vec(),
+    }
+}
+
+fn rewrite_sources(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
+    match instr {
+        Instr::Move(_, a)
+        | Instr::Neg(_, a)
+        | Instr::Not(_, a)
+        | Instr::Member(_, a, _)
+        | Instr::PaletteSample(_, _, a)
+        | Instr::SampleField(_, a)
+        | Instr::JumpIfFalse(a, _)
+        | Instr::StoreColor(a)
+        | Instr::StoreAlpha(a)
+        | Instr::StoreOutput(_, a) => *a = map(*a),
+        Instr::Add(_, a, b)
+        | Instr::Sub(_, a, b)
+        | Instr::Mul(_, a, b)
+        | Instr::Div(_, a, b)
+        | Instr::Mod(_, a, b)
+        | Instr::And(_, a, b)
+        | Instr::Or(_, a, b)
+        | Instr::Cmp(_, _, a, b) => {
+            *a = map(*a);
+            *b = map(*b);
+        }
+        Instr::CallBuiltin(_, _, args, argc) => {
+            for arg in &mut args[..(*argc).min(4) as usize] {
+                *arg = map(*arg);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_dest(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
+    match instr {
+        Instr::ConstFloat(r, _)
+        | Instr::ConstColor(r, _)
+        | Instr::LoadUv(r)
+        | Instr::LoadCenteredUv(r)
+        | Instr::LoadSeed(r)
+        | Instr::LoadSurfacePos(r)
+        | Instr::LoadSurfaceNormal(r)
+        | Instr::Move(r, _)
+        | Instr::Neg(r, _)
+        | Instr::Not(r, _)
+        | Instr::Add(r, _, _)
+        | Instr::Sub(r, _, _)
+        | Instr::Mul(r, _, _)
+        | Instr::Div(r, _, _)
+        | Instr::Mod(r, _, _)
+        | Instr::Cmp(r, _, _, _)
+        | Instr::And(r, _, _)
+        | Instr::Or(r, _, _)
+        | Instr::Member(r, _, _)
+        | Instr::CallBuiltin(r, _, _, _)
+        | Instr::PaletteSample(r, _, _)
+        | Instr::SampleField(r, _) => *r = map(*r),
+        _ => {}
+    }
+}
+
+fn is_side_effect(instr: Instr) -> bool {
+    matches!(
+        instr,
+        Instr::Jump(_)
+            | Instr::JumpIfFalse(..)
+            | Instr::StoreColor(_)
+            | Instr::StoreAlpha(_)
+            | Instr::StoreOutput(..)
+    )
+}
+
+/// Basic blocks over the instruction stream.
+struct CfgBlock {
+    start: usize,
+    end: usize,
+    succs: Vec<usize>,
+}
+
+fn build_cfg(instrs: &[Instr]) -> (Vec<CfgBlock>, Vec<usize>) {
+    let mut leaders = std::collections::BTreeSet::from([0usize]);
+    for (pc, instr) in instrs.iter().enumerate() {
+        match *instr {
+            Instr::Jump(target) => {
+                if (target as usize) < instrs.len() {
+                    leaders.insert(target as usize);
                 }
-                Instr::Neg(out, a) => {
-                    if let Some(&v) = consts.get(&a) {
-                        *instr = Instr::ConstFloat(out, -v);
-                        consts.insert(out, -v);
-                    } else {
-                        consts.remove(&out);
+            }
+            Instr::JumpIfFalse(_, target) => {
+                if (target as usize) < instrs.len() {
+                    leaders.insert(target as usize);
+                }
+                if pc + 1 < instrs.len() {
+                    leaders.insert(pc + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let starts: Vec<usize> = leaders.into_iter().filter(|s| *s < instrs.len()).collect();
+    let mut block_of_pc = vec![0usize; instrs.len()];
+    let mut blocks: Vec<CfgBlock> = Vec::new();
+    for (index, start) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(instrs.len());
+        for pc in *start..end {
+            block_of_pc[pc] = index;
+        }
+        blocks.push(CfgBlock {
+            start: *start,
+            end,
+            succs: Vec::new(),
+        });
+    }
+    for index in 0..blocks.len() {
+        let (start, end) = (blocks[index].start, blocks[index].end);
+        let mut succs = Vec::new();
+        if end > start {
+            match instrs[end - 1] {
+                Instr::Jump(target) => {
+                    if (target as usize) < instrs.len() {
+                        succs.push(block_of_pc[target as usize]);
                     }
                 }
-                Instr::Add(out, a, b)
-                | Instr::Sub(out, a, b)
-                | Instr::Mul(out, a, b)
-                | Instr::Div(out, a, b) => {
-                    if let (Some(&x), Some(&y)) = (consts.get(&a), consts.get(&b)) {
-                        let value = match *instr {
-                            Instr::Add(..) => x + y,
-                            Instr::Sub(..) => x - y,
-                            Instr::Mul(..) => x * y,
-                            _ => x / y,
-                        };
-                        if value.is_finite() {
-                            *instr = Instr::ConstFloat(out, value);
-                            consts.insert(out, value);
+                Instr::JumpIfFalse(_, target) => {
+                    if (target as usize) < instrs.len() {
+                        succs.push(block_of_pc[target as usize]);
+                    }
+                    if end < instrs.len() {
+                        succs.push(block_of_pc[end]);
+                    }
+                }
+                _ => {
+                    if end < instrs.len() {
+                        succs.push(block_of_pc[end]);
+                    }
+                }
+            }
+        }
+        succs.sort_unstable();
+        succs.dedup();
+        blocks[index].succs = succs;
+    }
+    (blocks, block_of_pc)
+}
+
+/// Remove instructions where `keep` is false, remapping jump
+/// targets to the next kept instruction (or the new end).
+fn compact_instrs(instrs: &[Instr], keep: &[bool]) -> Vec<Instr> {
+    let mut new_pc = vec![usize::MAX; instrs.len() + 1];
+    let mut next = 0usize;
+    for (pc, kept) in keep.iter().enumerate() {
+        if *kept {
+            new_pc[pc] = next;
+            next += 1;
+        }
+    }
+    new_pc[instrs.len()] = next;
+    // A jump to a removed instruction lands on the next kept one.
+    let mut following = next;
+    for pc in (0..instrs.len()).rev() {
+        if keep[pc] {
+            following = new_pc[pc];
+        } else {
+            new_pc[pc] = following;
+        }
+    }
+    let mut out = Vec::with_capacity(next);
+    for (pc, instr) in instrs.iter().enumerate() {
+        if !keep[pc] {
+            continue;
+        }
+        let mut instr = *instr;
+        match &mut instr {
+            Instr::Jump(target) => {
+                *target = new_pc[(*target as usize).min(instrs.len())] as u32;
+            }
+            Instr::JumpIfFalse(_, target) => {
+                *target = new_pc[(*target as usize).min(instrs.len())] as u32;
+            }
+            _ => {}
+        }
+        out.push(instr);
+    }
+    out
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ConstVal {
+    Scalar(f32),
+    Vec([f32; 4]),
+}
+
+impl ConstVal {
+    fn lanes(self) -> [f32; 4] {
+        match self {
+            ConstVal::Scalar(v) => [v; 4],
+            ConstVal::Vec(v) => v,
+        }
+    }
+    fn from_lanes(lanes: [f32; 4]) -> Option<ConstVal> {
+        if !lanes.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if lanes.iter().all(|v| *v == lanes[0]) {
+            Some(ConstVal::Scalar(lanes[0]))
+        } else {
+            Some(ConstVal::Vec(lanes))
+        }
+    }
+    fn scalar(self) -> f32 {
+        self.lanes()[0]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lattice {
+    Undef,
+    Const(ConstVal),
+    Over,
+}
+
+fn lattice_meet(a: Lattice, b: Lattice) -> Lattice {
+    match (a, b) {
+        (Lattice::Undef, other) | (other, Lattice::Undef) => other,
+        (Lattice::Over, _) | (_, Lattice::Over) => Lattice::Over,
+        (Lattice::Const(x), Lattice::Const(y)) => {
+            if x == y {
+                Lattice::Const(x)
+            } else {
+                Lattice::Over
+            }
+        }
+    }
+}
+
+/// Evaluate a pure instruction under constant inputs. `None` means
+/// not constant-foldable here (side effects, input-dependent
+/// loads, non-finite results, and builtin calls other than the
+/// pure constructors/identity, which stay host calls so random /
+/// noise semantics are never folded).
+fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
+    let get = |reg: u16| -> Option<ConstVal> {
+        match state.get(reg as usize) {
+            Some(Lattice::Const(value)) => Some(*value),
+            _ => None,
+        }
+    };
+    let undef_input = instr_sources(instr)
+        .iter()
+        .any(|reg| matches!(state.get(*reg as usize), Some(Lattice::Undef) | None));
+    let value: Option<ConstVal> = match instr {
+        Instr::ConstFloat(_, v) => ConstVal::from_lanes([v; 4]),
+        Instr::ConstColor(_, c) => ConstVal::from_lanes([c[0], c[1], c[2], 1.0]),
+        Instr::LoadSeed(_) => ConstVal::from_lanes([seed as f32; 4]),
+        Instr::Move(_, a) => get(a),
+        Instr::Neg(_, a) => get(a).and_then(|v| {
+            let l = v.lanes();
+            ConstVal::from_lanes([-l[0], -l[1], -l[2], -l[3]])
+        }),
+        Instr::Not(_, a) => get(a).and_then(|v| {
+            ConstVal::from_lanes([if v.scalar() == 0.0 { 1.0 } else { 0.0 }; 4])
+        }),
+        Instr::Member(_, a, index) => {
+            get(a).and_then(|v| ConstVal::from_lanes([v.lanes()[index.min(3) as usize]; 4]))
+        }
+        Instr::Add(_, a, b)
+        | Instr::Sub(_, a, b)
+        | Instr::Mul(_, a, b)
+        | Instr::Div(_, a, b)
+        | Instr::Mod(_, a, b) => match (get(a), get(b)) {
+            (Some(x), Some(y)) => {
+                let (x, y) = (x.lanes(), y.lanes());
+                let mut lanes = [0.0f32; 4];
+                for lane in 0..4 {
+                    lanes[lane] = match instr {
+                        Instr::Add(..) => x[lane] + y[lane],
+                        Instr::Sub(..) => x[lane] - y[lane],
+                        Instr::Mul(..) => x[lane] * y[lane],
+                        Instr::Div(..) => x[lane] / y[lane],
+                        _ => x[lane].rem_euclid(y[lane]),
+                    };
+                }
+                ConstVal::from_lanes(lanes)
+            }
+            _ => None,
+        },
+        Instr::Cmp(_, code, a, b) => match (get(a), get(b)) {
+            (Some(x), Some(y)) => {
+                let (x, y) = (x.scalar(), y.scalar());
+                let result = match code {
+                    0 => x < y,
+                    1 => x > y,
+                    2 => x <= y,
+                    3 => x >= y,
+                    4 => x == y,
+                    _ => x != y,
+                };
+                ConstVal::from_lanes([if result { 1.0 } else { 0.0 }; 4])
+            }
+            _ => None,
+        },
+        Instr::And(_, a, b) | Instr::Or(_, a, b) => match (get(a), get(b)) {
+            (Some(x), Some(y)) => {
+                let result = if matches!(instr, Instr::And(..)) {
+                    x.scalar() != 0.0 && y.scalar() != 0.0
+                } else {
+                    x.scalar() != 0.0 || y.scalar() != 0.0
+                };
+                ConstVal::from_lanes([if result { 1.0 } else { 0.0 }; 4])
+            }
+            _ => None,
+        },
+        Instr::CallBuiltin(_, builtin, args, argc) => {
+            // Pure constructors / identity only (ids: vec2=9,
+            // vec3=25, rgb=23, float=48).
+            let arg = |index: usize| get(args[index]).map(|v| v.scalar());
+            match builtin {
+                48 => arg(0).and_then(|v| ConstVal::from_lanes([v; 4])),
+                9 => match (arg(0), if argc <= 1 { arg(0) } else { arg(1) }) {
+                    (Some(x), Some(y)) => ConstVal::from_lanes([x, y, 0.0, 0.0]),
+                    _ => None,
+                },
+                25 => {
+                    if argc <= 1 {
+                        arg(0).and_then(|v| ConstVal::from_lanes([v, v, v, 0.0]))
+                    } else {
+                        match (arg(0), arg(1), arg(2)) {
+                            (Some(x), Some(y), Some(z)) => {
+                                ConstVal::from_lanes([x, y, z, 0.0])
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+                23 => match (arg(0), arg(1), arg(2)) {
+                    (Some(r), Some(g), Some(b)) => ConstVal::from_lanes([r, g, b, 1.0]),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    match value {
+        Some(value) => Some(Lattice::Const(value)),
+        None => {
+            if instr_dest(instr).is_none() {
+                None
+            } else if undef_input
+                && !matches!(
+                    instr,
+                    Instr::LoadUv(_)
+                        | Instr::LoadCenteredUv(_)
+                        | Instr::LoadSurfacePos(_)
+                        | Instr::LoadSurfaceNormal(_)
+                        | Instr::PaletteSample(..)
+                        | Instr::SampleField(..)
+                )
+            {
+                Some(Lattice::Undef)
+            } else {
+                Some(Lattice::Over)
+            }
+        }
+    }
+}
+
+/// Replace a pure instruction with a constant load when its value
+/// is a representable constant. Returns true when rewritten.
+fn fold_to_const(instr: &mut Instr, value: ConstVal) -> bool {
+    let Some(dest) = instr_dest(*instr) else {
+        return false;
+    };
+    if is_side_effect(*instr) {
+        return false;
+    }
+    let replacement = match value {
+        ConstVal::Scalar(v) => Instr::ConstFloat(dest, v),
+        ConstVal::Vec(lanes) if lanes[3] == 1.0 => {
+            Instr::ConstColor(dest, [lanes[0], lanes[1], lanes[2]])
+        }
+        ConstVal::Vec(_) => return false,
+    };
+    if format!("{:?}", *instr) == format!("{:?}", replacement) {
+        return false;
+    }
+    *instr = replacement;
+    true
+}
+
+fn leaders_of(instrs: &[Instr]) -> HashSet<usize> {
+    let (blocks, _) = build_cfg(instrs);
+    blocks.iter().map(|block| block.start).collect()
+}
+
+/// O1: block-local copy propagation.
+fn pass_copy_prop(instrs: &mut Vec<Instr>) -> usize {
+    let leaders = leaders_of(instrs);
+    let mut copies: HashMap<u16, u16> = HashMap::new();
+    let mut changed = 0usize;
+    for pc in 0..instrs.len() {
+        if leaders.contains(&pc) {
+            copies.clear();
+        }
+        let resolve = |copies: &HashMap<u16, u16>, mut reg: u16| -> u16 {
+            let mut seen = HashSet::new();
+            while let Some(next) = copies.get(&reg) {
+                if !seen.insert(reg) {
+                    break;
+                }
+                reg = *next;
+            }
+            reg
+        };
+        let before = format!("{:?}", instrs[pc]);
+        let snapshot = copies.clone();
+        rewrite_sources(&mut instrs[pc], &|reg| resolve(&snapshot, reg));
+        if format!("{:?}", instrs[pc]) != before {
+            changed += 1;
+        }
+        if let Some(dest) = instr_dest(instrs[pc]) {
+            copies.retain(|key, value| *key != dest && *value != dest);
+            if let Instr::Move(out, src) = instrs[pc]
+                && out != src
+            {
+                copies.insert(out, src);
+            }
+        }
+    }
+    changed
+}
+
+/// O1: block-local constant folding + typed algebraic
+/// simplification (exact identities only).
+fn pass_const_fold(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
+    let leaders = leaders_of(instrs);
+    let mut state = vec![Lattice::Over; registers.max(1) as usize];
+    let mut changed = 0usize;
+    for pc in 0..instrs.len() {
+        if leaders.contains(&pc) {
+            state.iter_mut().for_each(|slot| *slot = Lattice::Over);
+        }
+        // Algebraic identities with one block-local constant.
+        let algebraic = match instrs[pc] {
+            Instr::Mul(out, a, b) | Instr::Div(out, a, b) => {
+                // Scalar constants only: a vector constant whose
+                // lane 0 is 1.0 is not a multiplicative identity.
+                let const_of = |reg: u16| match state.get(reg as usize) {
+                    Some(Lattice::Const(ConstVal::Scalar(value))) => Some(*value),
+                    _ => None,
+                };
+                if const_of(b) == Some(1.0) {
+                    Some(Instr::Move(out, a))
+                } else if matches!(instrs[pc], Instr::Mul(..)) && const_of(a) == Some(1.0) {
+                    Some(Instr::Move(out, b))
+                } else if matches!(instrs[pc], Instr::Mul(..)) && const_of(b) == Some(-1.0) {
+                    Some(Instr::Neg(out, a))
+                } else if matches!(instrs[pc], Instr::Mul(..)) && const_of(a) == Some(-1.0) {
+                    Some(Instr::Neg(out, b))
+                } else {
+                    None
+                }
+            }
+            Instr::Sub(out, a, b) => match state.get(b as usize) {
+                Some(Lattice::Const(ConstVal::Scalar(value))) if *value == 0.0 => {
+                    Some(Instr::Move(out, a))
+                }
+                _ => None,
+            },
+            Instr::And(out, a, b) => {
+                let is_zero = |reg: u16| {
+                    matches!(state.get(reg as usize), Some(Lattice::Const(v)) if v.scalar() == 0.0)
+                };
+                if is_zero(a) || is_zero(b) {
+                    Some(Instr::ConstFloat(out, 0.0))
+                } else {
+                    None
+                }
+            }
+            Instr::Or(out, a, b) => {
+                let is_nonzero = |reg: u16| {
+                    matches!(state.get(reg as usize), Some(Lattice::Const(v)) if v.scalar() != 0.0)
+                };
+                if is_nonzero(a) || is_nonzero(b) {
+                    Some(Instr::ConstFloat(out, 1.0))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(replacement) = algebraic {
+            instrs[pc] = replacement;
+            changed += 1;
+        }
+        if let Some(result) = eval_const(instrs[pc], &state, seed) {
+            if let Lattice::Const(value) = result
+                && fold_to_const(&mut instrs[pc], value)
+            {
+                changed += 1;
+            }
+            if let Some(dest) = instr_dest(instrs[pc])
+                && (dest as usize) < state.len()
+            {
+                state[dest as usize] = result;
+            }
+        }
+    }
+    changed
+}
+
+/// O1/O2: branch simplification with block-local constants, plus
+/// jump-to-next-instruction removal.
+fn pass_branch_simplify(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
+    let leaders = leaders_of(instrs);
+    let mut state = vec![Lattice::Over; registers.max(1) as usize];
+    let mut keep = vec![true; instrs.len()];
+    let mut changed = 0usize;
+    for pc in 0..instrs.len() {
+        if leaders.contains(&pc) {
+            state.iter_mut().for_each(|slot| *slot = Lattice::Over);
+        }
+        match instrs[pc] {
+            Instr::Jump(target) if target as usize == pc + 1 => {
+                keep[pc] = false;
+                changed += 1;
+            }
+            Instr::JumpIfFalse(reg, target) => {
+                if let Some(Lattice::Const(value)) = state.get(reg as usize) {
+                    if value.scalar() == 0.0 {
+                        if target as usize == pc + 1 {
+                            keep[pc] = false;
                         } else {
-                            consts.remove(&out);
+                            instrs[pc] = Instr::Jump(target);
                         }
                     } else {
-                        // The destination may be a mutable variable's
-                        // register (e.g. `x += uv.x`): its previous
-                        // constant value is gone either way. Keeping
-                        // it would miscompile later folds.
-                        consts.remove(&out);
+                        keep[pc] = false;
+                    }
+                    changed += 1;
+                }
+            }
+            _ => {}
+        }
+        if let Some(result) = eval_const(instrs[pc], &state, seed)
+            && let Some(dest) = instr_dest(instrs[pc])
+            && (dest as usize) < state.len()
+        {
+            state[dest as usize] = result;
+        }
+    }
+    if changed > 0 {
+        *instrs = compact_instrs(instrs, &keep);
+    }
+    changed
+}
+
+/// SCCP analysis: per-instruction entry lattice state for
+/// executable instructions (`None` = unreachable). Executable
+/// edges only: a block reached solely through a provably-dead
+/// branch contributes nothing.
+fn sccp_states(
+    instrs: &[Instr],
+    registers: u16,
+    seed: u64,
+) -> Vec<Option<Vec<Lattice>>> {
+    let (blocks, block_of_pc) = build_cfg(instrs);
+    let width = registers.max(1) as usize;
+    if blocks.is_empty() {
+        return Vec::new();
+    }
+    let mut entry: Vec<Vec<Lattice>> = vec![vec![Lattice::Undef; width]; blocks.len()];
+    // Registers are zero-filled before each run.
+    entry[0] = vec![Lattice::Const(ConstVal::Scalar(0.0)); width];
+    let mut executable = vec![false; blocks.len()];
+    executable[0] = true;
+    let mut worklist: std::collections::VecDeque<usize> = std::collections::VecDeque::from([0]);
+    let mut in_worklist = vec![false; blocks.len()];
+    in_worklist[0] = true;
+    while let Some(block_index) = worklist.pop_front() {
+        in_worklist[block_index] = false;
+        if !executable[block_index] {
+            continue;
+        }
+        let block = &blocks[block_index];
+        let mut state = entry[block_index].clone();
+        for pc in block.start..block.end {
+            if let Some(result) = eval_const(instrs[pc], &state, seed)
+                && let Some(dest) = instr_dest(instrs[pc])
+                && (dest as usize) < width
+            {
+                state[dest as usize] = result;
+            }
+        }
+        // Which successors are executable from here?
+        let mut live_succs: Vec<usize> = Vec::new();
+        if block.end > block.start {
+            match instrs[block.end - 1] {
+                Instr::JumpIfFalse(reg, target) => {
+                    let cond = state.get(reg as usize).copied();
+                    // NOTE: cond register state after the block is
+                    // the state at the jump (the jump writes
+                    // nothing), which is what we need.
+                    match cond {
+                        Some(Lattice::Const(value)) => {
+                            if value.scalar() == 0.0 {
+                                if (target as usize) < instrs.len() {
+                                    live_succs.push(block_of_pc[target as usize]);
+                                }
+                            } else if block.end < instrs.len() {
+                                live_succs.push(block_of_pc[block.end]);
+                            }
+                        }
+                        _ => live_succs.extend(block.succs.iter().copied()),
                     }
                 }
-                Instr::Move(out, a) => {
-                    if let Some(&v) = consts.get(&a) {
-                        consts.insert(out, v);
+                _ => live_succs.extend(block.succs.iter().copied()),
+            }
+        }
+        for succ in live_succs {
+            let mut changed = !executable[succ];
+            executable[succ] = true;
+            for reg in 0..width {
+                let merged = lattice_meet(entry[succ][reg], state[reg]);
+                if merged != entry[succ][reg] {
+                    entry[succ][reg] = merged;
+                    changed = true;
+                }
+            }
+            if changed && !in_worklist[succ] {
+                worklist.push_back(succ);
+                in_worklist[succ] = true;
+            }
+        }
+    }
+    // Per-instruction states for executable blocks.
+    let mut per_pc: Vec<Option<Vec<Lattice>>> = vec![None; instrs.len()];
+    for (index, block) in blocks.iter().enumerate() {
+        if !executable[index] {
+            continue;
+        }
+        let mut state = entry[index].clone();
+        for pc in block.start..block.end {
+            per_pc[pc] = Some(state.clone());
+            if let Some(result) = eval_const(instrs[pc], &state, seed)
+                && let Some(dest) = instr_dest(instrs[pc])
+                && (dest as usize) < width
+            {
+                state[dest as usize] = result;
+            }
+        }
+    }
+    per_pc
+}
+
+/// O2: SCCP folding + branch simplification from global constants.
+fn pass_sccp(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
+    let states = sccp_states(instrs, registers, seed);
+    let mut keep = vec![true; instrs.len()];
+    let mut changed = 0usize;
+    for pc in 0..instrs.len() {
+        let Some(state) = &states[pc] else {
+            continue;
+        };
+        match instrs[pc] {
+            Instr::JumpIfFalse(reg, target) => {
+                if let Some(Lattice::Const(value)) = state.get(reg as usize) {
+                    if value.scalar() == 0.0 {
+                        if target as usize == pc + 1 {
+                            keep[pc] = false;
+                        } else {
+                            instrs[pc] = Instr::Jump(target);
+                        }
                     } else {
-                        consts.remove(&out);
+                        keep[pc] = false;
+                    }
+                    changed += 1;
+                }
+            }
+            Instr::Jump(target) if target as usize == pc + 1 => {
+                keep[pc] = false;
+                changed += 1;
+            }
+            _ => {
+                if let Some(Lattice::Const(value)) = eval_const(instrs[pc], state, seed)
+                    && fold_to_const(&mut instrs[pc], value)
+                {
+                    changed += 1;
+                }
+            }
+        }
+    }
+    if changed > 0 {
+        *instrs = compact_instrs(instrs, &keep);
+    }
+    changed
+}
+
+/// O2: remove blocks unreachable from the entry block.
+fn pass_unreachable(instrs: &mut Vec<Instr>) -> usize {
+    let (blocks, _) = build_cfg(instrs);
+    if blocks.is_empty() {
+        return 0;
+    }
+    let mut reachable = vec![false; blocks.len()];
+    let mut stack = vec![0usize];
+    reachable[0] = true;
+    while let Some(index) = stack.pop() {
+        for succ in &blocks[index].succs {
+            if !reachable[*succ] {
+                reachable[*succ] = true;
+                stack.push(*succ);
+            }
+        }
+    }
+    let mut keep = vec![false; instrs.len()];
+    let mut removed = 0usize;
+    for (index, block) in blocks.iter().enumerate() {
+        for pc in block.start..block.end {
+            keep[pc] = reachable[index];
+            if !reachable[index] {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        *instrs = compact_instrs(instrs, &keep);
+    }
+    removed
+}
+
+/// O2: block-local common subexpression elimination. Pure
+/// instructions only; deterministic builtins (incl. random/noise,
+/// whose result is a pure function of args + seed) may be shared.
+fn pass_cse(instrs: &mut Vec<Instr>) -> usize {
+    let leaders = leaders_of(instrs);
+    // key -> (dest register, source registers)
+    let mut available: HashMap<String, (u16, Vec<u16>)> = HashMap::new();
+    let mut changed = 0usize;
+    for pc in 0..instrs.len() {
+        if leaders.contains(&pc) {
+            available.clear();
+        }
+        let instr = instrs[pc];
+        if is_side_effect(instr) {
+            continue;
+        }
+        let Some(dest) = instr_dest(instr) else {
+            continue;
+        };
+        // Normalized key: same instruction with dest zeroed.
+        let mut normalized = instr;
+        rewrite_dest(&mut normalized, &|_| 0);
+        let key = format!("{:?}", normalized);
+        let sources = instr_sources(instr);
+        let mut replaced = false;
+        if let Some((previous, _)) = available.get(&key).copied()
+            && previous != dest
+        {
+            instrs[pc] = Instr::Move(dest, previous);
+            changed += 1;
+            replaced = true;
+        }
+        available.retain(|_, (reg, srcs)| *reg != dest && !srcs.contains(&dest));
+        if !replaced {
+            available.insert(key, (dest, sources));
+        }
+    }
+    changed
+}
+
+/// O2: branch-aware dead-code elimination via CFG liveness.
+/// Side-effect instructions (stores, jumps) always stay; a pure
+/// instruction stays only when its destination is live.
+fn pass_dce(instrs: &mut Vec<Instr>) -> usize {
+    let (blocks, _) = build_cfg(instrs);
+    if blocks.is_empty() {
+        return 0;
+    }
+    let mut live_in: Vec<HashSet<u16>> = vec![HashSet::new(); blocks.len()];
+    let mut live_out: Vec<HashSet<u16>> = vec![HashSet::new(); blocks.len()];
+    loop {
+        let mut changed = false;
+        for index in (0..blocks.len()).rev() {
+            let mut out: HashSet<u16> = HashSet::new();
+            for succ in &blocks[index].succs {
+                out.extend(live_in[*succ].iter().copied());
+            }
+            let mut live = out.clone();
+            for pc in (blocks[index].start..blocks[index].end).rev() {
+                let instr = instrs[pc];
+                if is_side_effect(instr) {
+                    live.extend(instr_sources(instr));
+                } else if let Some(dest) = instr_dest(instr)
+                    && live.contains(&dest)
+                {
+                    live.remove(&dest);
+                    live.extend(instr_sources(instr));
+                }
+            }
+            if live != live_in[index] || out != live_out[index] {
+                live_in[index] = live;
+                live_out[index] = out;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut keep = vec![false; instrs.len()];
+    let mut removed = 0usize;
+    for (index, block) in blocks.iter().enumerate() {
+        let mut live = live_out[index].clone();
+        for pc in (block.start..block.end).rev() {
+            let instr = instrs[pc];
+            let needed = if is_side_effect(instr) {
+                true
+            } else {
+                instr_dest(instr).is_some_and(|dest| live.contains(&dest))
+            };
+            keep[pc] = needed;
+            if needed {
+                if let Some(dest) = instr_dest(instr) {
+                    live.remove(&dest);
+                }
+                live.extend(instr_sources(instr));
+            } else {
+                removed += 1;
+            }
+        }
+    }
+    if removed > 0 {
+        *instrs = compact_instrs(instrs, &keep);
+    }
+    removed
+}
+
+/// O3: unroll small constant-trip-count `for` loops. Recognizes
+/// the compiler's loop shape:
+///   head: Cmp(cmp, <, counter, end); JumpIfFalse(cmp, exit)
+///         body...
+///         ConstFloat(one, 1); Add(counter, counter, one);
+///         Jump(head)
+///   exit:
+/// with counter/end SCCP-constant at the head, <=8 trips, body
+/// <=64 instructions, no body writes to counter/cmp/end/one, and
+/// no jumps escaping the body. Final counter/cmp/one values are
+/// materialized so post-loop register state is preserved.
+fn pass_unroll(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
+    let states = sccp_states(instrs, registers, seed);
+    let mut pc = 0usize;
+    let mut unrolled = 0usize;
+    while pc < instrs.len() {
+        let Instr::Jump(head) = instrs[pc] else {
+            pc += 1;
+            continue;
+        };
+        let head = head as usize;
+        let exit = pc + 1;
+        let shape = (|| -> Option<(u16, u16, u16, u16, f32, f32, usize)> {
+            if head + 1 >= pc || exit > instrs.len() {
+                return None;
+            }
+            let Instr::Cmp(cmp_reg, 0, counter, end_reg) = instrs[head] else {
+                return None;
+            };
+            let Instr::JumpIfFalse(cond, target) = instrs[head + 1] else {
+                return None;
+            };
+            if cond != cmp_reg || target as usize != exit {
+                return None;
+            }
+            // Increment: ConstFloat(one, 1); Add(counter, counter, one)
+            if pc < 2 {
+                return None;
+            }
+            let Instr::Add(inc_dest, inc_src, one_reg) = instrs[pc - 1] else {
+                return None;
+            };
+            if inc_dest != counter || inc_src != counter {
+                return None;
+            }
+            let Instr::ConstFloat(one_dest, one_value) = instrs[pc - 2] else {
+                return None;
+            };
+            if one_dest != one_reg || one_value != 1.0 {
+                return None;
+            }
+            let body_start = head + 2;
+            let body_end = pc - 2;
+            if body_end < body_start || body_end - body_start > 64 {
+                return None;
+            }
+            // End must be SCCP-constant at head (it is not written
+            // in the body, checked below). The counter itself is
+            // Over at head (back-edge meet), so recover its start
+            // from the initializing write immediately before the
+            // head: ConstFloat(counter, v) or Move(counter, src)
+            // with src SCCP-constant and not written in the body.
+            let state = states.get(head)?.as_ref()?;
+            let mut start = None;
+            let mut scan = head;
+            while scan > 0 && head - scan < 24 {
+                scan -= 1;
+                match instrs[scan] {
+                    Instr::Jump(_) | Instr::JumpIfFalse(..) => break,
+                    Instr::ConstFloat(dest, value) if dest == counter => {
+                        start = Some(value);
+                        break;
+                    }
+                    Instr::Move(dest, src) if dest == counter => {
+                        if let Some(Lattice::Const(value)) = state.get(src as usize) {
+                            start = Some(value.scalar());
+                        }
+                        break;
+                    }
+                    instr if instr_dest(instr) == Some(counter) => break,
+                    _ => {}
+                }
+            }
+            let start = start?;
+            let end = match state.get(end_reg as usize) {
+                Some(Lattice::Const(value)) => value.scalar(),
+                _ => return None,
+            };
+            if !start.is_finite() || !end.is_finite() {
+                return None;
+            }
+            let trips = if end > start {
+                (end - start).ceil()
+            } else {
+                0.0
+            };
+            if trips > 8.0 {
+                return None;
+            }
+            // Body must not write loop registers or jump outside.
+            for instr in &instrs[body_start..body_end] {
+                if let Some(dest) = instr_dest(*instr)
+                    && [counter, cmp_reg, end_reg, one_reg].contains(&dest)
+                {
+                    return None;
+                }
+                match *instr {
+                    Instr::Jump(target) | Instr::JumpIfFalse(_, target) => {
+                        let target = target as usize;
+                        if target < body_start || target > body_end {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some((counter, cmp_reg, end_reg, one_reg, start, trips, body_start))
+        })();
+        let Some((counter, cmp_reg, one_reg, start, trips, body_start)) =
+            shape.map(|(counter, cmp_reg, _end, one, start, trips, body)| {
+                (counter, cmp_reg, one, start, trips, body)
+            })
+        else {
+            pc += 1;
+            continue;
+        };
+        let body_end = pc - 2;
+        let body: Vec<Instr> = instrs[body_start..body_end].to_vec();
+        let trips = trips as usize;
+        let mut replacement: Vec<Instr> = Vec::new();
+        for trip in 0..trips {
+            replacement.push(Instr::ConstFloat(counter, start + trip as f32));
+            let copy_start = replacement.len();
+            for instr in &body {
+                let mut instr = *instr;
+                // Remap body-internal jumps into this copy; a jump
+                // to body_end lands on the next copy / epilogue.
+                let remap = |target: u32| -> u32 {
+                    let target = target as usize;
+                    if target >= body_start && target <= body_end {
+                        (head + copy_start + (target - body_start)) as u32
+                    } else {
+                        target as u32
+                    }
+                };
+                match &mut instr {
+                    Instr::Jump(target) => *target = remap(*target),
+                    Instr::JumpIfFalse(_, target) => *target = remap(*target),
+                    _ => {}
+                }
+                replacement.push(instr);
+            }
+        }
+        // Preserve post-loop register values.
+        replacement.push(Instr::ConstFloat(counter, start + trips as f32));
+        replacement.push(Instr::ConstFloat(cmp_reg, 0.0));
+        replacement.push(Instr::ConstFloat(one_reg, 1.0));
+        // Splice [head, exit) -> replacement, shifting later jump
+        // targets by the size delta. Jumps into the loop from
+        // outside (other than fallthrough to head) would break;
+        // reject those loops.
+        let delta = replacement.len() as i64 - (exit - head) as i64;
+        let mut external_jump = false;
+        for (index, instr) in instrs.iter().enumerate() {
+            if (head..exit).contains(&index) {
+                continue;
+            }
+            let target = match *instr {
+                Instr::Jump(target) | Instr::JumpIfFalse(_, target) => target as usize,
+                _ => continue,
+            };
+            if target > head && target < exit {
+                external_jump = true;
+            }
+        }
+        if external_jump {
+            pc += 1;
+            continue;
+        }
+        let mut next: Vec<Instr> = Vec::with_capacity(instrs.len());
+        next.extend_from_slice(&instrs[..head]);
+        next.extend(replacement);
+        for instr in &instrs[exit..] {
+            let mut instr = *instr;
+            match &mut instr {
+                Instr::Jump(target) | Instr::JumpIfFalse(_, target) => {
+                    if (*target as usize) >= exit {
+                        *target = (*target as i64 + delta) as u32;
                     }
                 }
-                Instr::Jump(_) | Instr::JumpIfFalse(..) => consts.clear(),
+                _ => {}
+            }
+            next.push(instr);
+        }
+        // Jumps before the loop targeting exit-or-later shift too;
+        // targeting head stays (fallthrough into unrolled body).
+        for instr in &mut next[..head] {
+            match instr {
+                Instr::Jump(target) | Instr::JumpIfFalse(_, target) => {
+                    if (*target as usize) >= exit {
+                        *target = (*target as i64 + delta) as u32;
+                    }
+                }
                 _ => {}
             }
         }
-        if level >= 2 {
-            // Dead code elimination: keep instructions that (transitively)
-            // feed StoreColor/StoreAlpha or control flow. Registers are
-            // SSA-like except mutable vars and loop counters, so iterate
-            // backwards collecting live registers; jumps keep everything
-            // from the jump target onward conservative.
-            let has_jumps = layer
-                .instrs
-                .iter()
-                .any(|i| matches!(i, Instr::Jump(_) | Instr::JumpIfFalse(..)));
-            if !has_jumps {
-                let mut live: HashSet<u16> = HashSet::new();
-                let mut keep = vec![false; layer.instrs.len()];
-                for (i, instr) in layer.instrs.iter().enumerate().rev() {
-                    let (dest, sources): (Option<u16>, Vec<u16>) = match *instr {
-                        Instr::StoreColor(r) | Instr::StoreAlpha(r) => (None, vec![r]),
-                        Instr::StoreOutput(_, r) => (None, vec![r]),
-                        Instr::ConstFloat(r, _)
-                        | Instr::ConstColor(r, _)
-                        | Instr::LoadUv(r)
-                        | Instr::LoadCenteredUv(r)
-                        | Instr::LoadSurfacePos(r)
-                        | Instr::LoadSurfaceNormal(r)
-                        | Instr::LoadSeed(r) => (Some(r), vec![]),
-                        Instr::Move(a, b)
-                        | Instr::Neg(a, b)
-                        | Instr::Not(a, b)
-                        | Instr::Member(a, b, _)
-                        | Instr::PaletteSample(a, _, b)
-                        | Instr::SampleField(a, b) => (Some(a), vec![b]),
-                        Instr::Add(a, b, c)
-                        | Instr::Sub(a, b, c)
-                        | Instr::Mul(a, b, c)
-                        | Instr::Div(a, b, c)
-                        | Instr::Mod(a, b, c)
-                        | Instr::And(a, b, c)
-                        | Instr::Or(a, b, c) => (Some(a), vec![b, c]),
-                        Instr::Cmp(a, _, b, c) => (Some(a), vec![b, c]),
-                        Instr::CallBuiltin(a, _, args, argc) => {
-                            (Some(a), args[..argc.min(4) as usize].to_vec())
-                        }
-                        Instr::Jump(_) => (None, vec![]),
-                        Instr::JumpIfFalse(r, _) => (None, vec![r]),
-                    };
-                    let needed = dest.is_none() || dest.is_some_and(|d| live.contains(&d));
-                    if needed {
-                        keep[i] = true;
-                        for source in sources {
-                            live.insert(source);
-                        }
-                    }
-                }
-                let mut index = 0;
-                layer.instrs.retain(|_| {
-                    let k = keep[index];
-                    index += 1;
-                    k
-                });
+        *instrs = next;
+        unrolled += 1;
+        // States are stale after a splice; restart the scan with
+        // fresh analysis on the next pass invocation. One loop
+        // per call keeps this simple and safe; the pipeline calls
+        // unroll repeatedly via changed-count looping below.
+        break;
+    }
+    unrolled
+}
+
+/// O3: dense register renumbering (register reuse/compaction):
+/// only registers that appear in the final program keep slots.
+fn pass_register_compaction(instrs: &mut Vec<Instr>, registers: &mut u16) -> usize {
+    let mut used: Vec<u16> = Vec::new();
+    for instr in instrs.iter() {
+        if let Some(dest) = instr_dest(*instr)
+            && !used.contains(&dest)
+        {
+            used.push(dest);
+        }
+        for source in instr_sources(*instr) {
+            if !used.contains(&source) {
+                used.push(source);
             }
         }
     }
-    let after: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
-    (before, after)
+    used.sort_unstable();
+    let map: HashMap<u16, u16> = used
+        .iter()
+        .enumerate()
+        .map(|(index, reg)| (*reg, index as u16))
+        .collect();
+    let mut changed = 0usize;
+    for instr in instrs.iter_mut() {
+        let before = format!("{:?}", instr);
+        rewrite_dest(instr, &|reg| map.get(&reg).copied().unwrap_or(reg));
+        rewrite_sources(instr, &|reg| map.get(&reg).copied().unwrap_or(reg));
+        if format!("{:?}", instr) != before {
+            changed += 1;
+        }
+    }
+    let new_registers = (used.len() as u16).max(1);
+    if new_registers != *registers {
+        changed += 1;
+        *registers = new_registers;
+    }
+    changed
+}
+
+fn optimize_instrs(
+    instrs: &mut Vec<Instr>,
+    registers: &mut u16,
+    level: u8,
+    seed: u64,
+    palette_count: usize,
+    allow_surface_output: bool,
+) -> Vec<PassStats> {
+    let mut report = Vec::new();
+    if level == 0 {
+        // Validation only.
+        let _ = verify_instrs(instrs, *registers, palette_count, allow_surface_output);
+        report.push(PassStats {
+            name: "validate".to_string(),
+            before: instrs.len(),
+            after: instrs.len(),
+            changed: 0,
+        });
+        return report;
+    }
+    // Run one pass with verifier rollback.
+    macro_rules! run_pass {
+        ($name:expr, $body:expr) => {{
+            let before = instrs.len();
+            let snapshot = instrs.clone();
+            let snapshot_registers = *registers;
+            let changed: usize = $body;
+            match verify_instrs(instrs, *registers, palette_count, allow_surface_output) {
+                Ok(()) => report.push(PassStats {
+                    name: $name.to_string(),
+                    before,
+                    after: instrs.len(),
+                    changed,
+                }),
+                Err(_) => {
+                    *instrs = snapshot;
+                    *registers = snapshot_registers;
+                    report.push(PassStats {
+                        name: format!("{} (verifier rollback)", $name),
+                        before,
+                        after: before,
+                        changed: 0,
+                    });
+                }
+            }
+        }};
+    }
+    // O1
+    run_pass!("copy-propagation", pass_copy_prop(instrs));
+    run_pass!("constant-folding", pass_const_fold(instrs, *registers, seed));
+    run_pass!(
+        "branch-simplification",
+        pass_branch_simplify(instrs, *registers, seed)
+    );
+    if level >= 2 {
+        run_pass!("sccp", pass_sccp(instrs, *registers, seed));
+        run_pass!("unreachable-elimination", pass_unreachable(instrs));
+        run_pass!("cse", pass_cse(instrs));
+        run_pass!("copy-propagation-2", pass_copy_prop(instrs));
+        run_pass!("cfg-dce", pass_dce(instrs));
+        run_pass!("sccp-2", pass_sccp(instrs, *registers, seed));
+        run_pass!("unreachable-elimination-2", pass_unreachable(instrs));
+        run_pass!("cfg-dce-2", pass_dce(instrs));
+    }
+    if level >= 3 {
+        // Unroll one loop per call (fresh SCCP states each time),
+        // bounded so pathological programs stay cheap to compile.
+        let unroll_before = instrs.len();
+        let mut total_unrolled = 0usize;
+        for _ in 0..16 {
+            let before_len = instrs.len();
+            let snapshot = instrs.clone();
+            let changed = pass_unroll(instrs, *registers, seed);
+            if changed == 0 {
+                break;
+            }
+            if verify_instrs(instrs, *registers, palette_count, allow_surface_output).is_err() {
+                *instrs = snapshot;
+                break;
+            }
+            total_unrolled += changed;
+            let _ = before_len;
+        }
+        report.push(PassStats {
+            name: "loop-unroll".to_string(),
+            before: unroll_before,
+            after: instrs.len(),
+            changed: total_unrolled,
+        });
+        run_pass!("cse-2", pass_cse(instrs));
+        run_pass!("copy-propagation-3", pass_copy_prop(instrs));
+        run_pass!("cfg-dce-3", pass_dce(instrs));
+        run_pass!(
+            "register-compaction",
+            pass_register_compaction(instrs, registers)
+        );
+    }
+    report
+}
+
+/// Optimize with a per-pass report (layers + material textures).
+pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport {
+    let level = level.min(3);
+    let before = instruction_count(program);
+    let mut passes: Vec<PassStats> = Vec::new();
+    let mut merge = |stats: Vec<PassStats>| {
+        for stat in stats {
+            if let Some(existing) = passes.iter_mut().find(|p| p.name == stat.name) {
+                existing.before += stat.before;
+                existing.after += stat.after;
+                existing.changed += stat.changed;
+            } else {
+                passes.push(stat);
+            }
+        }
+    };
+    let palette_count = program.palettes.len();
+    let seed = program.seed;
+    for layer in &mut program.layers {
+        let stats = optimize_instrs(
+            &mut layer.instrs,
+            &mut layer.registers,
+            level,
+            seed,
+            palette_count,
+            false,
+        );
+        merge(stats);
+    }
+    if let Some(scene) = &mut program.scene3d {
+        for material in &mut scene.materials {
+            if let Some(texture) = &mut material.texture {
+                let stats = optimize_instrs(
+                    &mut texture.instrs,
+                    &mut texture.registers,
+                    level,
+                    seed,
+                    palette_count,
+                    true,
+                );
+                texture.has_height = texture
+                    .instrs
+                    .iter()
+                    .any(|i| matches!(i, Instr::StoreOutput(0, _)));
+                texture.has_albedo = texture
+                    .instrs
+                    .iter()
+                    .any(|i| matches!(i, Instr::StoreColor(_)));
+                merge(stats);
+            }
+        }
+    }
+    OptimizeReport {
+        level,
+        before,
+        after: instruction_count(program),
+        passes,
+    }
+}
+
+pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
+    let report = optimize_with_report(program, level);
+    (report.before, report.after)
 }
 
 // ---------------------------------------------------------------------------
@@ -5731,36 +6977,35 @@ scene "LoopPalette" {
     }
 
     #[test]
-    fn opt_levels_current_semantics_locked() {
+    fn opt_levels_distinct_semantics() {
         // Jump-free layer with dead code and foldable constants.
         let straight = "scene \"s\" { resolution 64 x 36; layer m { \
             let a = 2.0 * 3.0 + 1.0; let dead = sin(1.0) * 4.0; \
             let dead2 = dead + 2.0; \
             color = mix(#000000, #FFFFFF, a * uv.x * 0.1); } }";
         let levels = opt_counts_and_hashes(straight);
-        // O1 folds in place: same count as O0. O2 DCE removes the
-        // dead chain. O3 is currently identical to O2.
-        assert_eq!(levels[1].0, levels[0].0, "O1 must not change count");
+        // O1 folds but keeps dead code; O2 DCE removes it.
         assert!(
             levels[2].0 < levels[1].0,
-            "O2 DCE must shrink jump-free layer"
+            "O2 DCE must shrink jump-free layer: {levels:?}"
         );
-        assert_eq!(levels[3].0, levels[2].0, "O3 == O2 today");
         for level in &levels {
             assert_eq!(level.1, levels[0].1, "O-level changed pixels");
         }
 
-        // Layer with jumps: DCE is skipped entirely today, so
-        // O2/O3 keep exactly the O1 instruction count.
+        // Branch/loop layer: O2 CFG DCE/SCCP now shrinks it too
+        // (PR1 lock asserted the old jump-layer skip).
         let levels = opt_counts_and_hashes(LOOP_PALETTE);
-        assert_eq!(levels[1].0, levels[0].0);
-        assert_eq!(levels[2].0, levels[1].0, "O2 DCE skips jump layers today");
-        assert_eq!(levels[3].0, levels[1].0, "O3 == O2 today");
+        assert!(
+            levels[2].0 < levels[0].0,
+            "O2 must shrink branch/loop layer: {levels:?}"
+        );
         for level in &levels {
             assert_eq!(level.1, levels[0].1, "O-level changed pixels");
         }
 
-        // Material texture programs are not optimized at any level.
+        // Material texture programs are optimized at O2+ (PR1 lock
+        // asserted they were untouched).
         let mut program = compile(TEXTURED).expect("compile textured opt");
         let texture_before = program.scene3d.as_ref().unwrap().materials[0]
             .texture
@@ -5768,14 +7013,173 @@ scene "LoopPalette" {
             .unwrap()
             .instrs
             .len();
-        optimize(&mut program, 3);
+        let report = optimize_with_report(&mut program, 2);
         let texture_after = program.scene3d.as_ref().unwrap().materials[0]
             .texture
             .as_ref()
             .unwrap()
             .instrs
             .len();
-        assert_eq!(texture_before, texture_after);
+        assert!(
+            texture_after < texture_before,
+            "texture program must shrink at O2: {texture_before} -> {texture_after}"
+        );
+        assert!(report.after < report.before);
+        assert!(
+            report.passes.iter().any(|pass| pass.name == "cfg-dce"),
+            "report must list cfg-dce: {:?}",
+            report.passes
+        );
+        // O0 is identity with a validation pass only.
+        let mut program = compile(LOOP_PALETTE).unwrap();
+        let report = optimize_with_report(&mut program, 0);
+        assert_eq!(report.before, report.after);
+        assert_eq!(report.passes.len(), 1);
+        assert_eq!(report.passes[0].name, "validate");
+    }
+
+    #[test]
+    fn optimizer_o_levels_pixel_equivalence_corpus() {
+        // Branch, loop, palette, params, texture and example
+        // programs: O0/O1/O2/O3 must render bit-identical pixels.
+        let corpus: Vec<(&str, String)> = vec![
+            ("first", include_str!("../examples/first.pf").to_string()),
+            ("warp", include_str!("../examples/warp.pf").to_string()),
+            ("aurora", include_str!("../examples/aurora.pf").to_string()),
+            ("marble", include_str!("../examples/marble.pf").to_string()),
+            ("nebula", include_str!("../examples/nebula.pf").to_string()),
+            ("loop-palette", LOOP_PALETTE.to_string()),
+            ("textured", TEXTURED.to_string()),
+            (
+                "branchy",
+                "scene \"b\" { resolution 64 x 36; palette r { #000000, #FF8040, #FFFFFF } \
+                 layer m { var t = 0.0; \
+                 for i in 0..7 { if uv.x > float(i) * 0.13 { t += sin(float(i) + uv.y * 5.0); } \
+                 else { t -= cos(float(i) * 2.0); } } \
+                 let dead = fbm(uv * 3.0, 4) * 2.0; \
+                 color = gradient(r, clamp(t * 0.2 + 0.5, 0.0, 1.0)); \
+                 alpha = clamp(uv.y * 1.2, 0.0, 1.0); } }".to_string(),
+            ),
+        ];
+        for (name, source) in &corpus {
+            let levels = opt_counts_and_hashes(source);
+            for (level, (_, hash)) in levels.iter().enumerate() {
+                assert_eq!(
+                    hash, &levels[0].1,
+                    "{name} -O{level} changed pixels vs -O0"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn optimizer_sccp_cse_copy_and_algebraic() {
+        // SCCP: constant condition through a variable kills the
+        // dead branch at O2; pixels identical at every level.
+        let source = "scene \"s\" { resolution 64 x 36; layer m { \
+            var flag = 0.0; var t = uv.x; \
+            if flag > 0.5 { t = sin(uv.y * 40.0); } else { t = uv.y; } \
+            color = mix(#000000, #FFFFFF, t); } }";
+        let levels = opt_counts_and_hashes(source);
+        assert!(levels[2].0 < levels[0].0, "SCCP must shrink: {levels:?}");
+        for level in &levels {
+            assert_eq!(level.1, levels[0].1);
+        }
+        // CSE + copy propagation + algebraic identities.
+        let source = "scene \"s\" { resolution 64 x 36; layer m { \
+            let a = sin(uv.x * 6.0) * 1.0; let b = sin(uv.x * 6.0); \
+            let c = a; let d = (c + b) / 1.0 - 0.0; \
+            color = mix(#000000, #FFFFFF, clamp(d * 0.5 + 0.5, 0.0, 1.0)); } }";
+        let mut program = compile(source).unwrap();
+        let report = optimize_with_report(&mut program, 2);
+        let cse = report
+            .passes
+            .iter()
+            .find(|pass| pass.name == "cse")
+            .expect("cse pass in report");
+        assert!(cse.changed >= 1, "CSE must share sin(): {report:?}");
+        let levels = opt_counts_and_hashes(source);
+        for level in &levels {
+            assert_eq!(level.1, levels[0].1);
+        }
+        // Unreachable code after a constant branch is eliminated.
+        let source = "scene \"s\" { resolution 64 x 36; layer m { \
+            var t = uv.x; if 1.0 > 2.0 { t = fbm(uv * 9.0, 6); } \
+            color = mix(#000000, #FFFFFF, t); } }";
+        let levels = opt_counts_and_hashes(source);
+        assert!(levels[2].0 < levels[0].0);
+        for level in &levels {
+            assert_eq!(level.1, levels[0].1);
+        }
+    }
+
+    #[test]
+    fn optimizer_o3_unrolls_small_loop_and_compacts_registers() {
+        let source = "scene \"s\" { resolution 64 x 36; layer m { \
+            var total = 0.0; \
+            for i in 0..4 { total += sin(uv.x * 5.0 + float(i)); } \
+            color = mix(#000000, #FFFFFF, clamp(total * 0.25 + 0.5, 0.0, 1.0)); } }";
+        let mut o2 = compile(source).unwrap();
+        optimize(&mut o2, 2);
+        let has_backward_jump = |program: &Program| {
+            program.layers.iter().any(|layer| {
+                layer.instrs.iter().enumerate().any(|(pc, instr)| {
+                    matches!(instr, Instr::Jump(target) if (*target as usize) <= pc)
+                })
+            })
+        };
+        assert!(has_backward_jump(&o2), "O2 keeps the loop");
+        let mut o3 = compile(source).unwrap();
+        let report = optimize_with_report(&mut o3, 3);
+        assert!(
+            !has_backward_jump(&o3),
+            "O3 must unroll the 4-trip loop: {:?}",
+            o3.layers[0].instrs
+        );
+        let unroll = report
+            .passes
+            .iter()
+            .find(|pass| pass.name == "loop-unroll")
+            .expect("loop-unroll in report");
+        assert_eq!(unroll.changed, 1);
+        let levels = opt_counts_and_hashes(source);
+        for level in &levels {
+            assert_eq!(level.1, levels[0].1, "unroll changed pixels");
+        }
+        // A large-trip loop is not unrolled.
+        let big = source.replace("0..4", "0..64");
+        let mut program = compile(&big).unwrap();
+        let report = optimize_with_report(&mut program, 3);
+        assert_eq!(
+            report
+                .passes
+                .iter()
+                .find(|pass| pass.name == "loop-unroll")
+                .map(|pass| pass.changed),
+            Some(0)
+        );
+        assert!(has_backward_jump(&program));
+        // Register compaction: dead-code-heavy program ends with a
+        // dense register file at O3.
+        let source = "scene \"s\" { resolution 64 x 36; layer m { \
+            let a = sin(uv.x); let b = cos(uv.y); let c = a + b; \
+            let dead1 = fbm(uv * 2.0, 3); let dead2 = dead1 * 3.0; \
+            let dead3 = noise(uv * 7.0); \
+            color = mix(#000000, #FFFFFF, clamp(c * 0.5 + 0.5, 0.0, 1.0)); } }";
+        let mut o3 = compile(source).unwrap();
+        let registers_before = max_registers(&o3);
+        optimize(&mut o3, 3);
+        assert!(
+            max_registers(&o3) < registers_before,
+            "O3 compaction must shrink register file: {registers_before} -> {}",
+            max_registers(&o3)
+        );
+        // Optimized program still encodes/decodes/renders identically.
+        let decoded = decode(&encode(&o3)).expect("decode O3 program");
+        assert_eq!(
+            framebuffer_hash(&render_scaled(&decoded, 64, 36)),
+            framebuffer_hash(&render_scaled(&o3, 64, 36))
+        );
     }
 
     // ---- V3 PR2: allocation-free VM hot path -------------------

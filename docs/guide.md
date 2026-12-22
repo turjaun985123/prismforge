@@ -279,6 +279,9 @@ Install: release binaries (Linux x86_64, SHA256SUMS) or
 CLI: list/palettes/info, render/preview/benchmark, batch/resume/random,
 validate/metadata/contact-sheet/compare, check/compile/run, ir/tokens/
 ast/disassemble/inspect/params, explain/fmt/lint/debug, profile/bench/
+optimize-report (per-pass O0-O3 statistics; O1 fold/simplify/copy-prop,
+O2 + SCCP/CSE/CFG-DCE/unreachable, O3 + loop unroll/register compaction;
+texture programs optimized too),
 emit-wgsl, watch/sweep/compile-dir, init/build/clean/package,
 serve/lsp/doctor. Run `prismforge <command> --help` for flags.
 

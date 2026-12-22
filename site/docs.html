@@ -94,9 +94,13 @@ shapes, particles, simulations, 3D objects. <code>prismforge ast</code></li>
 <li><b>Type check + lowering</b> — static types (float, vec2, vec3, color,
 bool), name resolution, function inlining, lowered to a typed register
 IR. Errors carry codes: <code>prismforge explain E0402</code>.</li>
-<li><b>Optimizer</b> — <code>-O0</code> identity; <code>-O1</code> scalar
-constant folding; <code>-O2</code> adds dead-instruction elimination on
-jump-free layers; <code>-O3</code> currently equals O2.</li>
+<li><b>Optimizer</b> — CFG-based, verified after every pass.
+<code>-O0</code> identity/validation; <code>-O1</code> copy propagation,
+constant folding, algebraic simplification, branch simplification;
+<code>-O2</code> adds SCCP, unreachable-block elimination, CSE and
+branch-aware DCE (material textures too); <code>-O3</code> adds small
+loop unrolling and register compaction.
+<code>prismforge optimize-report scene.pf -O2</code> shows per-pass stats.</li>
 <li><b>Bytecode</b> — portable <code>.pfc</code> format v3 with a BLAKE3
 checksum and a verifier (register/jump/opcode/palette bounds) that runs
 before execution. <code>prismforge compile scene.pf -o scene.pfc</code>,
@@ -143,9 +147,8 @@ runaway programs.</li>
 <li>3D is ray-marched SDF — no triangle meshes. Refraction is
 single-bounce (no caustics); bump is a normal tilt, not displacement;
 sphere texture UVs seam at the back.</li>
-<li>Optimizer: O3 = O2 today; material texture programs are not
-optimized yet. The V3 upgrade (CFG optimizer, typed frontend, GPU/JIT
-parity) is in progress — see DEVELOPMENT_STATUS.md.</li>
+<li>The V3 upgrade (typed frontend, GPU/JIT parity, modules) is in
+progress — see DEVELOPMENT_STATUS.md.</li>
 </ul></article>
 </section>
 
@@ -410,7 +413,7 @@ cargo build --release --features studio-desktop --bin prismforge-studio
 <tr><td><code>batch</code> / <code>resume</code> / <code>random</code></td><td>Batch sets with resume manifest; deterministic random picks.</td></tr>
 <tr><td><code>validate</code> / <code>metadata</code> / <code>contact-sheet</code> / <code>compare</code></td><td>Image QA, metadata CSV, contact sheets, similarity.</td></tr>
 <tr><td><code>check</code> / <code>compile [-O0..-O3]</code> / <code>run [--param k=v] [--backend cpu|gpu|jit|auto]</code></td><td>Type-check, compile to .pfc, render a program.</td></tr>
-<tr><td><code>ir [--optimized]</code> / <code>tokens</code> / <code>ast</code> / <code>disassemble</code> / <code>inspect</code> / <code>params</code></td><td>Compiler introspection.</td></tr>
+<tr><td><code>ir [--optimized] [-O0..-O3]</code> / <code>optimize-report [-O0..-O3]</code> / <code>tokens</code> / <code>ast</code> / <code>disassemble</code> / <code>inspect</code> / <code>params</code></td><td>Compiler introspection and per-pass optimizer statistics.</td></tr>
 <tr><td><code>explain &lt;code&gt;</code> / <code>fmt [--write]</code> / <code>lint</code> / <code>debug --pixel x,y</code></td><td>Diagnostics help, formatter, linter, pixel register debugger.</td></tr>
 <tr><td><code>profile</code> / <code>bench [--json]</code> / <code>emit-wgsl</code></td><td>Stage timings, benchmark corpus, WGSL output.</td></tr>
 <tr><td><code>watch</code> / <code>sweep</code> / <code>compile-dir</code></td><td>Live preview, parameter sweeps, folder compile.</td></tr>

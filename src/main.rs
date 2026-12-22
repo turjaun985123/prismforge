@@ -60,6 +60,16 @@ enum Command {
         file: PathBuf,
         #[arg(long)]
         optimized: bool,
+        /// Optimization level 0-3 (with --optimized)
+        #[arg(short = 'O', long, default_value_t = 2)]
+        opt_level: u8,
+    },
+    /// Per-pass optimizer statistics for a .pf program
+    OptimizeReport {
+        file: PathBuf,
+        /// Optimization level 0-3
+        #[arg(short = 'O', long, default_value_t = 2)]
+        opt_level: u8,
     },
     /// Print lexer tokens
     Tokens { file: PathBuf },
@@ -413,7 +423,14 @@ fn main() -> Result<()> {
             params,
             backend,
         } => script_run_backend(&file, output.as_deref(), overwrite, &params, &backend),
-        Command::Ir { file, optimized } => script_ir(&file, optimized),
+        Command::Ir {
+            file,
+            optimized,
+            opt_level,
+        } => script_ir(&file, optimized, opt_level),
+        Command::OptimizeReport { file, opt_level } => {
+            script_optimize_report(&file, opt_level)
+        }
         Command::Tokens { file } => script_tokens(&file),
         Command::Ast { file } => script_ast(&file),
         Command::Disassemble { file } => script_disassemble(&file),
@@ -1426,14 +1443,31 @@ fn script_compile(
     Ok(())
 }
 
-fn script_ir(file: &std::path::Path, optimized: bool) -> Result<()> {
+fn script_ir(file: &std::path::Path, optimized: bool, opt_level: u8) -> Result<()> {
     let source = load_script_source(file)?;
     let mut program = prismforge::script::compile(&source)?;
     if optimized {
-        let (before, after) = prismforge::script::optimize(&mut program, 2);
-        println!("; optimized: {before} -> {after} instructions");
+        let report = prismforge::script::optimize_with_report(&mut program, opt_level.min(3));
+        println!(
+            "; optimized -O{}: {} -> {} instructions",
+            report.level, report.before, report.after
+        );
+        for pass in &report.passes {
+            println!(
+                ";   {:<28} {} -> {} ({} changed)",
+                pass.name, pass.before, pass.after, pass.changed
+            );
+        }
     }
     print!("{}", prismforge::script::print_ir(&program));
+    Ok(())
+}
+
+fn script_optimize_report(file: &std::path::Path, opt_level: u8) -> Result<()> {
+    let source = load_script_source(file)?;
+    let mut program = prismforge::script::compile(&source)?;
+    let report = prismforge::script::optimize_with_report(&mut program, opt_level.min(3));
+    print!("{}", report.to_text());
     Ok(())
 }
 

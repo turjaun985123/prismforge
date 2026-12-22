@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — V3 sprint PR4: CFG optimizer + distinct O-levels
+
+- CFG/basic-block optimizer over register IR with a pass verifier
+  (bytecode verifier after every pass; a failing pass rolls back
+  instead of miscompiling). Distinct levels: O0 identity/
+  validation; O1 copy propagation + constant folding (scalar and
+  vector) + typed algebraic simplification (exact identities
+  only, no reassociation/approximate math) + branch
+  simplification; O2 adds sparse conditional constant
+  propagation with executable-edge tracking, unreachable-block
+  elimination, CSE and branch-aware CFG-liveness DCE; O3 adds
+  small constant-trip-count loop unrolling (<=8 trips) and
+  register compaction. Material texture programs are optimized
+  too. This replaces the PR1-locked V2 semantics (O2 DCE skipped
+  jump layers, O3 == O2, textures untouched); the lock test now
+  asserts the new distinct semantics.
+- New `prismforge optimize-report [-O0..-O3]` per-pass statistics;
+  `ir --optimized [-O level]` prints the same report summary.
+- O0/O1/O2/O3 bit-identical pixel equivalence asserted on a
+  corpus incl. branch/loop/palette/param/texture/example
+  programs; SCCP/CSE/copy-prop/algebraic/unreachable/unroll/
+  compaction each have targeted tests. `.pfc` v3 unchanged.
+
 ## Unreleased — V3 sprint PR3: JIT callback cleanup, cache, differential
 
 - No `Vec` anywhere in the JIT callback path: host-call argument
