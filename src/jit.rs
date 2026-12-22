@@ -474,6 +474,8 @@ struct JitCacheKey {
 }
 
 fn target_features() -> String {
+    // `mut` is used only when a cfg target_feature below is on.
+    #[allow(unused_mut)]
     let mut target = std::env::consts::ARCH.to_string();
     #[cfg(target_feature = "avx2")]
     target.push_str("+avx2");
@@ -1625,7 +1627,7 @@ scene "Nested" {
         }
         // A different seed is a different key (miss), and the
         // bounded cache evicts least-recently-used entries.
-        let other = crate::script::compile(&source.replace("seed", "seed")).unwrap();
+        let other = crate::script::compile(&source.replace("seed 777", "seed 778")).unwrap();
         let _ = cache.get_or_compile(&other).unwrap();
         let third = crate::script::compile(include_str!("../examples/first.pf")).unwrap();
         let _ = cache.get_or_compile(&third).unwrap();
