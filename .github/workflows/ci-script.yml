@@ -1,0 +1,53 @@
+name: CI PrismScript (compiler)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/script.rs"
+      - "src/main.rs"
+      - "examples/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-script.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-script-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  script:
+    name: .pf -> .pfc -> image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: script
+      - run: cargo build --release
+      - name: Compile and render all examples
+        run: |
+          mkdir -p output/script/images
+          for f in examples/*.pf; do
+            name=$(basename "$f" .pf)
+            ./target/release/prismforge check "$f"
+            ./target/release/prismforge compile "$f" -o "output/script/$name.pfc"
+            ./target/release/prismforge render "output/script/$name.pfc" --overwrite
+            ./target/release/prismforge ir "$f" | head -5
+          done
+          file first.png sunset.jpg energy.png marble.png rings.png
+          md5sum first.png sunset.jpg energy.png marble.png rings.png
+          mv first.png sunset.jpg energy.png marble.png rings.png output/script/images/
+          ls -lh output/script output/script/images
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-script
+          path: output/script
+          if-no-files-found: error
+          retention-days: 30

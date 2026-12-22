@@ -1,0 +1,52 @@
+name: CI GPU (wgpu compute)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/gpu.rs"
+      - "src/main.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-gpu.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-gpu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gpu:
+    name: wgpu ports on llvmpipe
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gpu
+      - name: Install llvmpipe Vulkan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools
+      - run: cargo build --release --features gpu
+      - name: Render six GPU ports
+        run: |
+          mkdir -p output/gpu
+          for design in obsidian-gold emerald-aurora julia-sapphire mandelbrot-gold golden-guilloche liquid-chrome; do
+            ./target/release/prismforge render --design $design --gpu \
+              --resolution 1280x720 --format jpg \
+              --output output/gpu --overwrite
+          done
+          ls -lh output/gpu
+          file output/gpu/*.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-gpu
+          path: output/gpu
+          if-no-files-found: error
+          retention-days: 30

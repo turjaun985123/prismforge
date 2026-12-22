@@ -1,0 +1,112 @@
+name: CI Render (previews, batch, formats, GUI)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-render.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-render-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  previews:
+    name: 100 previews + 4K stock
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: render
+      - run: cargo build --release
+      - name: CLI smoke checks
+        run: |
+          ./target/release/prismforge --help
+          ./target/release/prismforge list | tail -3
+          ./target/release/prismforge info obsidian-gold
+          ./target/release/prismforge doctor
+      - name: Render previews (1280x720)
+        run: |
+          ./target/release/prismforge preview \
+            --output output/previews --resolution 1280x720 \
+            --seed 82931 --overwrite
+          ls output/previews/*.jpg | wc -l
+      - name: Render one 4K stock-style image
+        run: |
+          ./target/release/prismforge render --design obsidian-gold \
+            --resolution 3840x2160 --quality standard --seed 82931 \
+            --format jpg --output output/stock --overwrite
+          file output/stock/*.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-previews
+          path: |
+            output/
+            Cargo.lock
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-linux-x86_64
+          path: target/release/prismforge
+          if-no-files-found: error
+          retention-days: 30
+
+  workflow:
+    name: batch, formats, GUI, benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: render
+      - run: cargo build --release
+      - name: Batch, resume, validate, compare, metadata, contact sheet
+        run: |
+          ./target/release/prismforge batch --all \
+            --resolution 640x360 --quality standard --seed 82931 \
+            --output output/batch --overwrite
+          ./target/release/prismforge resume --manifest output/batch/batch.json
+          ./target/release/prismforge validate --input output/batch
+          ./target/release/prismforge compare --input output/batch --threshold 0.90
+          ./target/release/prismforge metadata --input output/batch --format csv
+          ./target/release/prismforge contact-sheet --input output/batch --columns 5 --html
+          ./target/release/prismforge random --count 4 --profile cinematic \
+            --seed 111222 --resolution 640x360 --output output/random --overwrite
+      - name: Formats, GUI server, benchmarks
+        run: |
+          for fmt in webp tiff bmp; do
+            ./target/release/prismforge render --design obsidian-gold \
+              --resolution 640x360 --format $fmt \
+              --output output/formats --overwrite
+          done
+          file output/formats/*.webp output/formats/*.tiff output/formats/*.bmp
+          ./target/release/prismforge serve --port 7878 &
+          SERVER_PID=$!
+          sleep 2
+          curl -sf http://127.0.0.1:7878/ | head -c 120; echo
+          curl -sf http://127.0.0.1:7878/api/designs | head -c 200; echo
+          curl -sf "http://127.0.0.1:7878/preview/obsidian-gold?w=320" -o /tmp/gui-preview.jpg
+          file /tmp/gui-preview.jpg
+          kill $SERVER_PID
+          for design in crystal-cluster terrain-peaks ribbon-wave phyllotaxis-spiral; do
+            ./target/release/prismforge benchmark --design $design --resolution 1280x720
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-workflow
+          path: output/
+          if-no-files-found: error
+          retention-days: 30
