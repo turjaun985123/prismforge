@@ -726,12 +726,16 @@ pub fn compile_design(
     design: &CatalogDesign,
     settings: &RenderSettings,
 ) -> Result<script::Program> {
+    // Only the designs that use copy-space declare these params;
+    // compile_with rejects overrides for undeclared params.
     let mut overrides = HashMap::new();
-    overrides.insert("copy_mode".to_string(), copy_mode(settings).to_string());
-    overrides.insert(
-        "copy_ratio".to_string(),
-        settings.copy_space_ratio.to_string(),
-    );
+    if design.source_text.contains("param copy_mode") {
+        overrides.insert("copy_mode".to_string(), copy_mode(settings).to_string());
+        overrides.insert(
+            "copy_ratio".to_string(),
+            settings.copy_space_ratio.to_string(),
+        );
+    }
     let mut program = script::compile_with(&design.source_text, &overrides)
         .with_context(|| format!("compiling design '{}'", design.info.id))?;
     program.seed = settings.seed;
