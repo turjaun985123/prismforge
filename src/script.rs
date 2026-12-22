@@ -4654,7 +4654,7 @@ pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer 
                 program.background[2],
             );
             for layer in &program.layers {
-                let (layer_color, layer_alpha) = execute_layer(ctx, layer, u, v, aspect, None);
+                let (layer_color, layer_alpha) = execute_layer(&ctx, layer, u, v, aspect, None);
                 color = blend_pixel(
                     color,
                     layer_color,
@@ -4685,7 +4685,7 @@ pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {
     let mut out = format!("Pixel: ({x}, {y})\nuv = vec2({u:.5}, {v:.5})\n");
     for layer in &program.layers {
         let mut trace = Vec::new();
-        let (color, alpha) = execute_layer(ctx, layer, u, v, aspect, Some(&mut trace));
+        let (color, alpha) = execute_layer(&ctx, layer, u, v, aspect, Some(&mut trace));
         out.push_str(&format!(
             "layer {} color = linear_rgb({:.5}, {:.5}, {:.5}) alpha = {alpha:.5}\n",
             layer.name, color.r, color.g, color.b
