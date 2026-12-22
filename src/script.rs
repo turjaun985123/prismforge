@@ -3632,8 +3632,78 @@ impl Value {
 
 struct ExecContext<'a> {
     program: &'a Program,
+    /// Hoisted out of `program` so the pixel loop does not chase
+    /// the program pointer for every builtin call.
+    seed: u64,
     field: Option<&'a [f32]>,
     field_res: u32,
+}
+
+impl<'a> ExecContext<'a> {
+    fn new(program: &'a Program, field: Option<&'a [f32]>, field_res: u32) -> Self {
+        Self {
+            program,
+            seed: program.seed,
+            field,
+            field_res,
+        }
+    }
+}
+
+/// Reusable VM register scratch (V3 PR2). One per rayon worker
+/// task (via `map_init`), reused across pixels, layers and
+/// material-texture evaluations. Common register counts run on a
+/// fixed-size stack buffer; larger programs use the heap buffer,
+/// grown once to the program's maximum and then reused. Stack
+/// usage is bounded by `STACK_REGISTERS`, never by a
+/// program-controlled register count.
+struct VmScratch {
+    heap: Vec<Value>,
+}
+
+const STACK_REGISTERS: usize = 64;
+
+impl VmScratch {
+    fn new() -> Self {
+        Self { heap: Vec::new() }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute(
+        &mut self,
+        ctx: &ExecContext,
+        instrs: &[Instr],
+        registers: u16,
+        surface: SurfaceInputs,
+        aspect: f32,
+        trace: Option<&mut Vec<String>>,
+    ) -> ExecOutputs {
+        if (registers as usize) <= STACK_REGISTERS {
+            let mut stack = [Value::default(); STACK_REGISTERS];
+            execute_instrs(
+                ctx,
+                instrs,
+                registers,
+                &mut stack,
+                surface,
+                aspect,
+                trace,
+            )
+        } else {
+            if self.heap.len() < registers as usize {
+                self.heap.resize(registers as usize, Value::default());
+            }
+            execute_instrs(
+                ctx,
+                instrs,
+                registers,
+                &mut self.heap,
+                surface,
+                aspect,
+                trace,
+            )
+        }
+    }
 }
 
 /// Outputs of one VM run. Layers use color/alpha; material textures
@@ -3658,6 +3728,7 @@ struct SurfaceInputs {
 
 fn execute_layer(
     ctx: &ExecContext,
+    scratch: &mut VmScratch,
     layer: &Layer,
     u: f32,
     v: f32,
@@ -3669,32 +3740,50 @@ fn execute_layer(
         pos: [u, v, 0.0],
         normal: [0.0, 0.0, 1.0],
     };
-    let out = execute_instrs(ctx, &layer.instrs, layer.registers, surface, aspect, trace);
+    let out = scratch.execute(
+        ctx,
+        &layer.instrs,
+        layer.registers,
+        surface,
+        aspect,
+        trace,
+    );
     (out.color, out.alpha)
 }
 
+/// Hard cap on executed instructions per VM run. Accounting is
+/// charged at backward branches (the only way to execute more
+/// instructions than the program contains, itself capped at
+/// 100k by compile/decode), so straight-line code pays no
+/// per-instruction budget check. Total executed instructions stay
+/// within the cap plus one loop body.
+const INSTRUCTION_BUDGET: usize = 1_000_000;
+
+#[allow(clippy::too_many_arguments)]
 fn execute_instrs(
     ctx: &ExecContext,
     instrs: &[Instr],
     registers: u16,
+    regs: &mut [Value],
     surface: SurfaceInputs,
     aspect: f32,
     trace: Option<&mut Vec<String>>,
 ) -> ExecOutputs {
     let (u, v) = (surface.uv[0], surface.uv[1]);
-    let mut regs = vec![Value::default(); registers as usize];
+    debug_assert!(regs.len() >= registers as usize);
+    // Safe reset: unwritten registers read as zero, exactly as
+    // with the old fresh `vec![Value::default(); registers]`.
+    regs[..registers as usize].fill(Value::default());
+    let regs = &mut regs[..registers as usize];
     let mut color = LinearRgb::new(0.0, 0.0, 0.0);
     let mut alpha = 1.0f32;
     let mut height = None;
     let mut roughness = None;
     let mut metallic = None;
     let mut pc = 0usize;
-    let mut budget = 1_000_000usize;
-    while pc < instrs.len() {
-        budget -= 1;
-        if budget == 0 {
-            break;
-        }
+    let mut budget = INSTRUCTION_BUDGET;
+    'run: while pc < instrs.len() {
+        let instr_pc = pc;
         let instr = instrs[pc];
         pc += 1;
         match instr {
@@ -3714,7 +3803,7 @@ fn execute_instrs(
                     v: [(u * 2.0 - 1.0) * aspect, (0.5 - v) * 2.0, 0.0, 0.0],
                 }
             }
-            Instr::LoadSeed(r) => regs[r as usize] = Value::scalar(ctx.program.seed as f32),
+            Instr::LoadSeed(r) => regs[r as usize] = Value::scalar(ctx.seed as f32),
             Instr::Move(a, b) => regs[a as usize] = regs[b as usize],
             Instr::Neg(a, b) => {
                 let x = regs[b as usize].v;
@@ -3729,11 +3818,11 @@ fn execute_instrs(
                     0.0
                 });
             }
-            Instr::Add(a, b, c) => binop(&mut regs, a, b, c, |x, y| x + y),
-            Instr::Sub(a, b, c) => binop(&mut regs, a, b, c, |x, y| x - y),
-            Instr::Mul(a, b, c) => binop(&mut regs, a, b, c, |x, y| x * y),
-            Instr::Div(a, b, c) => binop(&mut regs, a, b, c, |x, y| x / y),
-            Instr::Mod(a, b, c) => binop(&mut regs, a, b, c, |x, y| x.rem_euclid(y)),
+            Instr::Add(a, b, c) => binop(regs, a, b, c, |x, y| x + y),
+            Instr::Sub(a, b, c) => binop(regs, a, b, c, |x, y| x - y),
+            Instr::Mul(a, b, c) => binop(regs, a, b, c, |x, y| x * y),
+            Instr::Div(a, b, c) => binop(regs, a, b, c, |x, y| x / y),
+            Instr::Mod(a, b, c) => binop(regs, a, b, c, |x, y| x.rem_euclid(y)),
             Instr::Cmp(a, code, b, c) => {
                 let (x, y) = (regs[b as usize].v[0], regs[c as usize].v[0]);
                 let result = match code {
@@ -3758,12 +3847,14 @@ fn execute_instrs(
                 regs[a as usize] = Value::scalar(regs[b as usize].v[index.min(3) as usize]);
             }
             Instr::CallBuiltin(out, builtin, args, argc) => {
-                let values: Vec<[f32; 4]> = args[..argc.min(4) as usize]
-                    .iter()
-                    .map(|r| regs[*r as usize].v)
-                    .collect();
-                regs[out as usize] =
-                    call_builtin(ctx.program.seed, BUILTINS[builtin as usize].0, &values);
+                // Fixed-size stack arguments, dispatched by builtin
+                // id: no Vec, no name string match per pixel.
+                let argc = argc.min(4) as usize;
+                let mut values = [[0.0f32; 4]; 4];
+                for (slot, reg) in values.iter_mut().zip(&args[..argc]) {
+                    *slot = regs[*reg as usize].v;
+                }
+                regs[out as usize] = call_builtin_id(ctx.seed, builtin, &values, argc);
             }
             Instr::PaletteSample(out, palette, t_reg) => {
                 let t = regs[t_reg as usize].v[0].clamp(0.0, 1.0);
@@ -3786,10 +3877,28 @@ fn execute_instrs(
                 };
                 regs[out as usize] = Value::scalar(value);
             }
-            Instr::Jump(target) => pc = target as usize,
+            Instr::Jump(target) => {
+                let target = target as usize;
+                if target <= instr_pc {
+                    // Backward branch: charge the loop body length
+                    // against the hard instruction budget.
+                    budget = budget.saturating_sub(instr_pc + 1 - target);
+                    if budget == 0 {
+                        break 'run;
+                    }
+                }
+                pc = target;
+            }
             Instr::JumpIfFalse(r, target) => {
                 if regs[r as usize].v[0] == 0.0 {
-                    pc = target as usize;
+                    let target = target as usize;
+                    if target <= instr_pc {
+                        budget = budget.saturating_sub(instr_pc + 1 - target);
+                        if budget == 0 {
+                            break 'run;
+                        }
+                    }
+                    pc = target;
                 }
             }
             Instr::StoreColor(r) => {
@@ -3859,36 +3968,40 @@ pub(crate) fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
     ]
 }
 
-fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
-    let a = args.first().copied().unwrap_or_default();
-    let b = args.get(1).copied().unwrap_or_default();
-    let c = args.get(2).copied().unwrap_or_default();
-    let d = args.get(3).copied().unwrap_or_default();
-    match name {
-        "sin" => Value::scalar(a[0].sin()),
-        "cos" => Value::scalar(a[0].cos()),
-        "tan" => Value::scalar(a[0].tan()),
-        "abs" => Value::scalar(a[0].abs()),
-        "exp" => Value::scalar(a[0].exp()),
-        "log" => Value::scalar(a[0].max(1e-9).ln()),
-        "sqrt" => Value::scalar(a[0].max(0.0).sqrt()),
-        "floor" => Value::scalar(a[0].floor()),
-        "ceil" => Value::scalar(a[0].ceil()),
-        "round" => Value::scalar(a[0].round()),
-        "fract" => Value::scalar(a[0].fract()),
-        "sign" => Value::scalar(a[0].signum()),
-        "saturate" => Value::scalar(a[0].clamp(0.0, 1.0)),
-        "float" => Value::scalar(a[0]),
-        "length" => Value::scalar(a[0].hypot(a[1])),
-        "distance" => Value::scalar((a[0] - b[0]).hypot(a[1] - b[1])),
-        "dot" => Value::scalar(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]),
-        "normalize" => {
+/// Builtin evaluation dispatched by bytecode builtin id (index
+/// into `BUILTINS`; ids are part of the .pfc format, append-only).
+/// Arguments are a fixed-size stack array plus `argc`: no heap
+/// allocation, no name string match in the pixel loop. Ids 21
+/// (remap), 49 (gradient), 50 (sample_field) and 52 (palette) are
+/// lowered to other instructions at compile time and never reach
+/// here; they return the zero value if a hostile .pfc asks.
+fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Value {
+    let (a, b, c, d) = (args[0], args[1], args[2], args[3]);
+    match id {
+        0 /* sin */ => Value::scalar(a[0].sin()),
+        1 /* cos */ => Value::scalar(a[0].cos()),
+        17 /* tan */ => Value::scalar(a[0].tan()),
+        2 /* abs */ => Value::scalar(a[0].abs()),
+        3 /* exp */ => Value::scalar(a[0].exp()),
+        29 /* log */ => Value::scalar(a[0].max(1e-9).ln()),
+        4 /* sqrt */ => Value::scalar(a[0].max(0.0).sqrt()),
+        14 /* floor */ => Value::scalar(a[0].floor()),
+        26 /* ceil */ => Value::scalar(a[0].ceil()),
+        27 /* round */ => Value::scalar(a[0].round()),
+        13 /* fract */ => Value::scalar(a[0].fract()),
+        28 /* sign */ => Value::scalar(a[0].signum()),
+        30 /* saturate */ => Value::scalar(a[0].clamp(0.0, 1.0)),
+        48 /* float */ => Value::scalar(a[0]),
+        5 /* length */ => Value::scalar(a[0].hypot(a[1])),
+        33 /* distance */ => Value::scalar((a[0] - b[0]).hypot(a[1] - b[1])),
+        31 /* dot */ => Value::scalar(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]),
+        32 /* normalize */ => {
             let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-9);
             Value {
                 v: [a[0] / len, a[1] / len, a[2] / len, 0.0],
             }
         }
-        "mix" | "lerp" => Value {
+        6 | 20 /* mix */ => | lerp Value {
             v: [
                 a[0] + (b[0] - a[0]) * c[0],
                 a[1] + (b[1] - a[1]) * c[0],
@@ -3896,14 +4009,14 @@ fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
                 a[3] + (b[3] - a[3]) * c[0],
             ],
         },
-        "clamp" => Value::scalar(a[0].clamp(b[0], c[0])),
-        "step" => Value::scalar(if b[0] >= a[0] { 1.0 } else { 0.0 }),
-        "smoothstep" => {
+        7 /* clamp */ => Value::scalar(a[0].clamp(b[0], c[0])),
+        19 /* step */ => Value::scalar(if b[0] >= a[0] { 1.0 } else { 0.0 }),
+        8 /* smoothstep */ => {
             let t = ((c[0] - a[0]) / (b[0] - a[0]).max(1e-9)).clamp(0.0, 1.0);
             Value::scalar(t * t * (3.0 - 2.0 * t))
         }
-        "vec2" => {
-            if args.len() == 1 {
+        9 /* vec2 */ => {
+            if argc == 1 {
                 Value {
                     v: [a[0], a[0], 0.0, 0.0],
                 }
@@ -3913,8 +4026,8 @@ fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
                 }
             }
         }
-        "vec3" => {
-            if args.len() == 1 {
+        25 /* vec3 */ => {
+            if argc == 1 {
                 Value {
                     v: [a[0], a[0], a[0], 0.0],
                 }
@@ -3924,10 +4037,10 @@ fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
                 }
             }
         }
-        "rgb" => Value {
+        23 /* rgb */ => Value {
             v: [a[0], b[0], c[0], 1.0],
         },
-        "hsv" => {
+        24 /* hsv */ => {
             let (h, s, v) = (a[0].rem_euclid(1.0) * 6.0, b[0].clamp(0.0, 1.0), c[0]);
             let i = h.floor();
             let f = h - i;
@@ -3944,66 +4057,66 @@ fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
                 v: [rgb[0], rgb[1], rgb[2], 1.0],
             }
         }
-        "pow" => Value::scalar(a[0].powf(b[0])),
-        "min" => Value::scalar(a[0].min(b[0])),
-        "max" => Value::scalar(a[0].max(b[0])),
-        "atan2" => Value::scalar(a[0].atan2(b[0])),
-        "luminance" => Value::scalar(0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]),
-        "rotate" => {
+        10 /* pow */ => Value::scalar(a[0].powf(b[0])),
+        11 /* min */ => Value::scalar(a[0].min(b[0])),
+        12 /* max */ => Value::scalar(a[0].max(b[0])),
+        18 /* atan2 */ => Value::scalar(a[0].atan2(b[0])),
+        22 /* luminance */ => Value::scalar(0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]),
+        34 /* rotate */ => {
             let (sin, cos) = b[0].sin_cos();
             Value {
                 v: [a[0] * cos - a[1] * sin, a[0] * sin + a[1] * cos, 0.0, 0.0],
             }
         }
-        "random" => Value::scalar(crate::noise::hash01(
+        35 /* random */ => Value::scalar(crate::noise::hash01(
             (a[0] * 1024.0) as i64,
             (a[1] * 1024.0) as i64,
             seed ^ (b[0] as u64),
         )),
-        "noise" => Value::scalar(crate::noise::value_noise(a[0], a[1], seed)),
-        "fbm" => Value::scalar(crate::noise::fbm(
+        15 /* noise */ => Value::scalar(crate::noise::value_noise(a[0], a[1], seed)),
+        16 /* fbm */ => Value::scalar(crate::noise::fbm(
             a[0],
             a[1],
             seed,
-            if args.len() > 1 {
+            if argc > 1 {
                 b[0].clamp(1.0, 12.0) as u32
             } else {
                 5
             },
         )),
-        "ridged" => Value::scalar(crate::noise::ridged(
+        37 /* ridged */ => Value::scalar(crate::noise::ridged(
             a[0],
             a[1],
             seed,
-            if args.len() > 1 {
+            if argc > 1 {
                 b[0].clamp(1.0, 12.0) as u32
             } else {
                 5
             },
         )),
-        "worley" => Value::scalar(crate::noise::worley(a[0], a[1], seed).0),
-        "curl" => {
+        36 /* worley */ => Value::scalar(crate::noise::worley(a[0], a[1], seed).0),
+        38 /* curl */ => {
             let (x, y) = crate::noise::curl(a[0], a[1], seed);
             Value {
                 v: [x, y, 0.0, 0.0],
             }
         }
-        "domain_warp" => {
+        51 /* domain_warp */ => {
             let (x, y) = crate::noise::domain_warp(a[0], a[1], seed, b[0]);
             Value {
                 v: [x, y, 0.0, 0.0],
             }
         }
-        "glow" => Value::scalar((-a[0].abs() / b[0].max(1e-6)).exp()),
-        "sd_circle" => Value::scalar(a[0].hypot(a[1]) - b[0]),
-        "sd_box" => {
+        39 /* glow */ => Value::scalar((-a[0].abs() / b[0].max(1e-6)).exp()),
+        40 /* sd_circle */ => Value::scalar(a[0].hypot(a[1]) - b[0]),
+        41 /* sd_box */ => {
             let dx = a[0].abs() - b[0];
             let dy = a[1].abs() - b[1];
             let outside = dx.max(0.0).hypot(dy.max(0.0));
             Value::scalar(outside + dx.max(dy).min(0.0))
         }
-        "sd_ring" => Value::scalar((a[0].hypot(a[1]) - b[0]).abs() - c[0]),
-        "sd_segment" => {
+        42 /* sd_ring */ => Value::scalar((a[0].hypot(a[1]) - b[0]).abs() - c[0]),
+        43 /* sd_segment */ => {
             let pa = [a[0] - b[0], a[1] - b[1]];
             let ba = [c[0] - b[0], c[1] - b[1]];
             let h = ((pa[0] * ba[0] + pa[1] * ba[1]) / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9))
@@ -4012,13 +4125,10 @@ fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
             let dy = pa[1] - ba[1] * h;
             Value::scalar(dx.hypot(dy) - d[0])
         }
-        "sdf_union" | "sdf_intersection" => Value::scalar(if name == "sdf_union" {
-            a[0].min(b[0])
-        } else {
-            a[0].max(b[0])
-        }),
-        "sdf_difference" => Value::scalar(a[0].max(-b[0])),
-        "sdf_smooth_union" => {
+        44 => Value::scalar(a[0].min(b[0])), // sdf_union
+        46 => Value::scalar(a[0].max(b[0])), // sdf_intersection
+        47 /* sdf_difference */ => Value::scalar(a[0].max(-b[0])),
+        45 /* sdf_smooth_union */ => {
             let k = c[0].max(1e-6);
             let h = (0.5 + 0.5 * (b[0] - a[0]) / k).clamp(0.0, 1.0);
             Value::scalar(b[0] * (1.0 - h) + a[0] * h - k * h * (1.0 - h))
@@ -4031,10 +4141,16 @@ fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
 /// semantics to the VM because it is the same code path, addressed
 /// by bytecode builtin id.
 #[cfg(feature = "jit")]
-pub(crate) fn builtin_value(id: usize, seed: u64, args: &[[f32; 4]]) -> [f32; 4] {
-    match BUILTINS.get(id) {
-        Some((name, _, _)) => call_builtin(seed, name, args).v,
-        None => [0.0; 4],
+pub(crate) fn builtin_value(
+    id: usize,
+    seed: u64,
+    args: &[[f32; 4]; 4],
+    argc: usize,
+) -> [f32; 4] {
+    if id < BUILTINS.len() {
+        call_builtin_id(seed, id as u8, args, argc).v
+    } else {
+        [0.0; 4]
     }
 }
 
@@ -4226,12 +4342,13 @@ fn surface_uv(object: &Object3d, point: V3, normal: V3) -> [f32; 2] {
 
 fn eval_texture(
     ctx: &ExecContext,
+    scratch: &mut VmScratch,
     texture: &TextureProgram,
     point: V3,
     normal: V3,
     uv: [f32; 2],
 ) -> ExecOutputs {
-    execute_instrs(
+    scratch.execute(
         ctx,
         &texture.instrs,
         texture.registers,
@@ -4280,16 +4397,25 @@ fn march_scene(scene: &Scene3d, origin: V3, dir: V3) -> Option<(V3, usize, f32)>
     None
 }
 
-fn trace_ray(ctx: &ExecContext, scene: &Scene3d, origin: V3, dir: V3, depth: u32) -> LinearRgb {
+fn trace_ray(
+    ctx: &ExecContext,
+    scratch: &mut VmScratch,
+    scene: &Scene3d,
+    origin: V3,
+    dir: V3,
+    depth: u32,
+) -> LinearRgb {
     let env = LinearRgb::new(scene.env_color[0], scene.env_color[1], scene.env_color[2]);
     match march_scene(scene, origin, dir) {
-        Some((point, index, t)) => shade_hit(ctx, scene, point, index, dir, t, depth),
+        Some((point, index, t)) => shade_hit(ctx, scratch, scene, point, index, dir, t, depth),
         None => env,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shade_hit(
     ctx: &ExecContext,
+    scratch: &mut VmScratch,
     scene: &Scene3d,
     point: V3,
     index: usize,
@@ -4316,7 +4442,7 @@ fn shade_hit(
     let mut metallic = material.metallic;
     if let Some(texture) = &material.texture {
         let uv = surface_uv(object, point, normal);
-        let out = eval_texture(ctx, texture, point, normal, uv);
+        let out = eval_texture(ctx, scratch, texture, point, normal, uv);
         if texture.has_albedo {
             base = [
                 out.color.r.max(0.0),
@@ -4335,10 +4461,10 @@ fn shade_hit(
         if texture.has_height {
             if let Some(height) = out.height {
                 let eps = 0.01;
-                let hx = eval_texture(ctx, texture, point, normal, [uv[0] + eps, uv[1]])
+                let hx = eval_texture(ctx, scratch, texture, point, normal, [uv[0] + eps, uv[1]])
                     .height
                     .unwrap_or(height);
-                let hy = eval_texture(ctx, texture, point, normal, [uv[0], uv[1] + eps])
+                let hy = eval_texture(ctx, scratch, texture, point, normal, [uv[0], uv[1] + eps])
                     .height
                     .unwrap_or(height);
                 let dh_du = ((hx - height) / eps).clamp(-4.0, 4.0);
@@ -4444,6 +4570,7 @@ fn shade_hit(
                     .unwrap_or_else(|| reflect(dir_in, exit_normal));
                 let through = trace_ray(
                     ctx,
+                    scratch,
                     scene,
                     vadd(exit_point, vscale(dir_out, 0.02)),
                     dir_out,
@@ -4471,8 +4598,10 @@ fn shade_hit(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_scene3d_pixel(
     ctx: &ExecContext,
+    scratch: &mut VmScratch,
     scene: &Scene3d,
     u: f32,
     v: f32,
@@ -4511,7 +4640,7 @@ fn render_scene3d_pixel(
         1
     };
     if samples <= 1 {
-        return trace_ray(ctx, scene, origin, dir, 0);
+        return trace_ray(ctx, scratch, scene, origin, dir, 0);
     }
     let focus = if scene.focus_distance > 0.0 {
         scene.focus_distance
@@ -4542,7 +4671,7 @@ fn render_scene3d_pixel(
             vadd(vscale(right, radius * cos), vscale(up, radius * sin)),
         );
         let sample_dir = vnorm(vsub(focal_point, lens_origin));
-        let c = trace_ray(ctx, scene, lens_origin, sample_dir, 0);
+        let c = trace_ray(ctx, scratch, scene, lens_origin, sample_dir, 0);
         sum[0] += c.r;
         sum[1] += c.g;
         sum[2] += c.b;
@@ -4554,17 +4683,52 @@ fn render_scene3d_pixel(
 // ---------------------------------------------------------------------------
 // Rendering: background/3D base, layer compositing, particles, effects
 // ---------------------------------------------------------------------------
+/// Blend mode parsed once per layer per render, instead of a
+/// string match per pixel.
+#[derive(Clone, Copy)]
+enum BlendOp {
+    Normal,
+    Additive,
+    Screen,
+    Multiply,
+    Overlay,
+    SoftLight,
+    Difference,
+    Lighten,
+    Darken,
+}
+
+impl BlendOp {
+    fn parse(blend: &str) -> Self {
+        match blend {
+            "additive" => BlendOp::Additive,
+            "screen" => BlendOp::Screen,
+            "multiply" => BlendOp::Multiply,
+            "overlay" => BlendOp::Overlay,
+            "soft_light" | "soft-light" => BlendOp::SoftLight,
+            "difference" => BlendOp::Difference,
+            "lighten" => BlendOp::Lighten,
+            "darken" => BlendOp::Darken,
+            _ => BlendOp::Normal,
+        }
+    }
+}
+
 pub(crate) fn blend_pixel(base: LinearRgb, top: LinearRgb, blend: &str, alpha: f32) -> LinearRgb {
+    blend_pixel_op(base, top, BlendOp::parse(blend), alpha)
+}
+
+fn blend_pixel_op(base: LinearRgb, top: LinearRgb, blend: BlendOp, alpha: f32) -> LinearRgb {
     let a = alpha.clamp(0.0, 1.0);
     let blended = match blend {
-        "additive" => LinearRgb::new(base.r + top.r, base.g + top.g, base.b + top.b),
-        "screen" => LinearRgb::new(
+        BlendOp::Additive => LinearRgb::new(base.r + top.r, base.g + top.g, base.b + top.b),
+        BlendOp::Screen => LinearRgb::new(
             1.0 - (1.0 - base.r) * (1.0 - top.r),
             1.0 - (1.0 - base.g) * (1.0 - top.g),
             1.0 - (1.0 - base.b) * (1.0 - top.b),
         ),
-        "multiply" => LinearRgb::new(base.r * top.r, base.g * top.g, base.b * top.b),
-        "overlay" => {
+        BlendOp::Multiply => LinearRgb::new(base.r * top.r, base.g * top.g, base.b * top.b),
+        BlendOp::Overlay => {
             let f = |b: f32, t: f32| {
                 if b < 0.5 {
                     2.0 * b * t
@@ -4574,18 +4738,18 @@ pub(crate) fn blend_pixel(base: LinearRgb, top: LinearRgb, blend: &str, alpha: f
             };
             LinearRgb::new(f(base.r, top.r), f(base.g, top.g), f(base.b, top.b))
         }
-        "soft_light" | "soft-light" => {
+        BlendOp::SoftLight => {
             let f = |b: f32, t: f32| (1.0 - 2.0 * t) * b * b + 2.0 * t * b;
             LinearRgb::new(f(base.r, top.r), f(base.g, top.g), f(base.b, top.b))
         }
-        "difference" => LinearRgb::new(
+        BlendOp::Difference => LinearRgb::new(
             (base.r - top.r).abs(),
             (base.g - top.g).abs(),
             (base.b - top.b).abs(),
         ),
-        "lighten" => LinearRgb::new(base.r.max(top.r), base.g.max(top.g), base.b.max(top.b)),
-        "darken" => LinearRgb::new(base.r.min(top.r), base.g.min(top.g), base.b.min(top.b)),
-        _ => top,
+        BlendOp::Lighten => LinearRgb::new(base.r.max(top.r), base.g.max(top.g), base.b.max(top.b)),
+        BlendOp::Darken => LinearRgb::new(base.r.min(top.r), base.g.min(top.g), base.b.min(top.b)),
+        BlendOp::Normal => top,
     };
     LinearRgb::new(
         base.r + (blended.r - base.r) * a,
@@ -4598,36 +4762,60 @@ pub fn render(program: &Program) -> Framebuffer {
     render_scaled(program, program.width, program.height)
 }
 
+/// Per-layer metadata resolved once per render (blend enum,
+/// opacity), hoisted out of the pixel loop.
+struct LayerPlan<'a> {
+    layer: &'a Layer,
+    blend: BlendOp,
+    opacity: f32,
+}
+
+fn layer_plans(program: &Program) -> Vec<LayerPlan<'_>> {
+    program
+        .layers
+        .iter()
+        .map(|layer| LayerPlan {
+            layer,
+            blend: BlendOp::parse(&layer.blend),
+            opacity: layer.opacity,
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_row(
     ctx: &ExecContext,
+    scratch: &mut VmScratch,
     program: &Program,
+    plans: &[LayerPlan],
     width: u32,
     height: u32,
     aspect: f32,
     y: usize,
     row: &mut [LinearRgb],
 ) {
+    let background = LinearRgb::new(
+        program.background[0],
+        program.background[1],
+        program.background[2],
+    );
     for (x, pixel) in row.iter_mut().enumerate() {
         let u = (x as f32 + 0.5) / width as f32;
         let v = (y as f32 + 0.5) / height as f32;
         let mut color = match &program.scene3d {
             Some(scene) if !scene.objects.is_empty() => {
-                render_scene3d_pixel(ctx, scene, u, v, aspect, x as u32, y as u32)
+                render_scene3d_pixel(ctx, scratch, scene, u, v, aspect, x as u32, y as u32)
             }
-            _ => LinearRgb::new(
-                program.background[0],
-                program.background[1],
-                program.background[2],
-            ),
+            _ => background,
         };
-        for layer in &program.layers {
-            let (layer_color, layer_alpha) = execute_layer(ctx, layer, u, v, aspect, None);
-            color = blend_pixel(
+        for plan in plans {
+            let (layer_color, layer_alpha) =
+                execute_layer(ctx, scratch, plan.layer, u, v, aspect, None);
+            color = blend_pixel_op(
                 color,
                 layer_color,
-                &layer.blend,
-                layer.opacity * layer_alpha,
+                plan.blend,
+                plan.opacity * layer_alpha,
             );
         }
         *pixel = color;
@@ -4669,24 +4857,37 @@ fn render_scaled_inner(program: &Program, width: u32, height: u32) -> Framebuffe
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
     let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
-    let ctx = ExecContext {
-        program,
-        field: field.as_deref(),
-        field_res,
-    };
+    let ctx = ExecContext::new(program, field.as_deref(), field_res);
+    let plans = layer_plans(program);
     let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
+        // One VmScratch per rayon worker task, reused across the
+        // rows/pixels/layers that task processes.
         pixels
             .par_chunks_mut(width as usize)
             .enumerate()
-            .for_each(|(y, row)| render_row(&ctx, program, width, height, aspect, y, row));
+            .map_init(VmScratch::new, |scratch, (y, row)| {
+                render_row(&ctx, scratch, program, &plans, width, height, aspect, y, row)
+            })
+            .for_each(|()| {});
     }
     #[cfg(target_arch = "wasm32")]
     {
+        let mut scratch = VmScratch::new();
         for (y, row) in pixels.chunks_mut(width as usize).enumerate() {
-            render_row(&ctx, program, width, height, aspect, y, row);
+            render_row(
+                &ctx,
+                &mut scratch,
+                program,
+                &plans,
+                width,
+                height,
+                aspect,
+                y,
+                row,
+            );
         }
     }
     let mut fb = Framebuffer {
@@ -4790,11 +4991,13 @@ pub(crate) fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
 pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
-    let ctx = ExecContext {
+    let ctx = ExecContext::new(
         program,
-        field: field.as_deref(),
-        field_res: program.simulation.as_ref().map_or(0, |s| s.resolution),
-    };
+        field.as_deref(),
+        program.simulation.as_ref().map_or(0, |s| s.resolution),
+    );
+    let plans = layer_plans(program);
+    let mut scratch = VmScratch::new();
     let mut pixels = Vec::with_capacity((width * height) as usize);
     for y in 0..height {
         for x in 0..width {
@@ -4805,13 +5008,14 @@ pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer 
                 program.background[1],
                 program.background[2],
             );
-            for layer in &program.layers {
-                let (layer_color, layer_alpha) = execute_layer(&ctx, layer, u, v, aspect, None);
-                color = blend_pixel(
+            for plan in &plans {
+                let (layer_color, layer_alpha) =
+                    execute_layer(&ctx, &mut scratch, plan.layer, u, v, aspect, None);
+                color = blend_pixel_op(
                     color,
                     layer_color,
-                    &layer.blend,
-                    layer.opacity * layer_alpha,
+                    plan.blend,
+                    plan.opacity * layer_alpha,
                 );
             }
             pixels.push(color);
@@ -4829,15 +5033,17 @@ pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {
     let u = (x as f32 + 0.5) / program.width as f32;
     let v = (y as f32 + 0.5) / program.height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
-    let ctx = ExecContext {
+    let ctx = ExecContext::new(
         program,
-        field: field.as_deref(),
-        field_res: program.simulation.as_ref().map_or(0, |s| s.resolution),
-    };
+        field.as_deref(),
+        program.simulation.as_ref().map_or(0, |s| s.resolution),
+    );
+    let mut scratch = VmScratch::new();
     let mut out = format!("Pixel: ({x}, {y})\nuv = vec2({u:.5}, {v:.5})\n");
     for layer in &program.layers {
         let mut trace = Vec::new();
-        let (color, alpha) = execute_layer(&ctx, layer, u, v, aspect, Some(&mut trace));
+        let (color, alpha) =
+            execute_layer(&ctx, &mut scratch, layer, u, v, aspect, Some(&mut trace));
         out.push_str(&format!(
             "layer {} color = linear_rgb({:.5}, {:.5}, {:.5}) alpha = {alpha:.5}\n",
             layer.name, color.r, color.g, color.b
@@ -5069,6 +5275,34 @@ pub fn format_source(source: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Test-only counting allocator (V3 PR2 allocation evidence).
+    // Thread-local count, so parallel tests on other threads do
+    // not pollute a measurement taken on this thread.
+    thread_local! {
+        static ALLOC_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    struct CountingAllocator;
+
+    // SAFETY: forwards every operation to the system allocator;
+    // counting uses a thread-local Cell and never allocates.
+    unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let _ = ALLOC_COUNT.try_with(|count| count.set(count.get() + 1));
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            unsafe { std::alloc::System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    fn alloc_count() -> usize {
+        ALLOC_COUNT.with(|count| count.get())
+    }
 
     const FIRST: &str = r#"
 scene "First Image" {
@@ -5543,6 +5777,127 @@ scene "LoopPalette" {
             .instrs
             .len();
         assert_eq!(texture_before, texture_after);
+    }
+
+    // ---- V3 PR2: allocation-free VM hot path -------------------
+
+    #[test]
+    fn vm_steady_state_allocations_do_not_scale_with_pixels() {
+        // Builtin + palette + loop layer: the old VM allocated a
+        // register Vec per pixel/layer and a Vec per builtin call
+        // (tens of thousands of allocations at these sizes).
+        let program = compile(LOOP_PALETTE).expect("compile alloc corpus");
+        let _warm = render_scalar(&program, 32, 18);
+        let before = alloc_count();
+        let small = render_scalar(&program, 64, 64);
+        let small_allocs = alloc_count() - before;
+        let before = alloc_count();
+        let large = render_scalar(&program, 128, 128);
+        let large_allocs = alloc_count() - before;
+        assert_eq!(small.pixels.len(), 64 * 64);
+        assert_eq!(large.pixels.len(), 128 * 128);
+        assert!(
+            large_allocs <= small_allocs + 4,
+            "allocations scale with pixels: 64x64={small_allocs} 128x128={large_allocs}"
+        );
+        assert!(
+            large_allocs < 32,
+            "steady-state allocations not ~zero: {large_allocs} for 16384 pixels"
+        );
+    }
+
+    #[test]
+    fn large_register_program_uses_heap_scratch_identically() {
+        // > STACK_REGISTERS registers: heap scratch fallback path.
+        let mut source = String::from(
+            "scene \"Big\" { resolution 64 x 36; layer main { let a0 = uv.x; ",
+        );
+        for i in 1..120 {
+            source.push_str(&format!(
+                "let a{i} = a{} * 0.99 + sin(uv.y * {}.0) * 0.01; ",
+                i - 1,
+                i % 7 + 1
+            ));
+        }
+        source.push_str("color = mix(#000000, #FFFFFF, clamp(a119, 0.0, 1.0)); } }");
+        let program = compile(&source).expect("compile big-register program");
+        assert!(
+            max_registers(&program) as usize > STACK_REGISTERS,
+            "test must exercise the heap scratch path"
+        );
+        let reference = framebuffer_hash(&render_scalar(&program, 64, 36));
+        assert_eq!(
+            framebuffer_hash(&render_with_threads(&program, 64, 36, 1)),
+            reference
+        );
+        assert_eq!(
+            framebuffer_hash(&render_with_threads(&program, 64, 36, 4)),
+            reference
+        );
+        // Heap scratch is grown once per render, not per pixel.
+        let _warm = render_scalar(&program, 16, 9);
+        let before = alloc_count();
+        let _fb = render_scalar(&program, 96, 54);
+        assert!(
+            alloc_count() - before < 32,
+            "heap scratch path allocates per pixel"
+        );
+    }
+
+    #[test]
+    fn builtin_id_dispatch_matches_table() {
+        // Spot-check ids against BUILTINS order (bytecode format).
+        let args = [[0.5f32, 0.25, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0], [0.75, 0.0, 0.0, 0.0], [0.0; 4]];
+        let id_of = |name: &str| {
+            BUILTINS.iter().position(|(n, _, _)| *n == name).unwrap() as u8
+        };
+        assert_eq!(call_builtin_id(1, id_of("sin"), &args, 1).v[0], 0.5f32.sin());
+        assert_eq!(call_builtin_id(1, id_of("pow"), &args, 2).v[0], 0.25);
+        assert_eq!(call_builtin_id(1, id_of("clamp"), &args, 3).v[0], 0.75);
+        assert_eq!(
+            call_builtin_id(1, id_of("mix"), &args, 3).v[0],
+            0.5 + (2.0 - 0.5) * 0.75
+        );
+        assert_eq!(
+            call_builtin_id(1, id_of("sdf_union"), &args, 2).v[0],
+            0.5
+        );
+        assert_eq!(
+            call_builtin_id(1, id_of("sdf_intersection"), &args, 2).v[0],
+            2.0
+        );
+        // vec2 argc sensitivity and never-emitted ids return zero.
+        assert_eq!(call_builtin_id(1, id_of("vec2"), &args, 1).v, [0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(call_builtin_id(1, id_of("vec2"), &args, 2).v, [0.5, 2.0, 0.0, 0.0]);
+        for name in ["remap", "gradient", "sample_field", "palette"] {
+            assert_eq!(call_builtin_id(1, id_of(name), &args, 2).v, [0.0; 4]);
+        }
+    }
+
+    #[test]
+    fn instruction_budget_caps_runaway_loops() {
+        // Effectively unbounded loop: budget accounting at the
+        // backward branch must terminate the run with a stored
+        // color, not hang.
+        let source = "scene \"s\" { resolution 8 x 8; layer m { \
+            var total = 0.0; \
+            for i in 0..2000000000 { total += 1.0; } \
+            color = mix(#000000, #FFFFFF, clamp(total * 0.001, 0.0, 1.0)); } }";
+        let program = compile(source).expect("compile runaway loop");
+        let fb = render_scaled(&program, 8, 8);
+        assert_eq!(fb.pixels.len(), 64);
+        // A bounded loop well under the budget is exact.
+        let source = "scene \"s\" { resolution 8 x 8; layer m { \
+            var total = 0.0; \
+            for i in 0..1000 { total += 0.001; } \
+            color = mix(#000000, #FFFFFF, total); } }";
+        let program = compile(source).expect("compile bounded loop");
+        let fb = render_scaled(&program, 8, 8);
+        assert!(
+            (fb.pixels[0].r - 1.0).abs() < 0.01,
+            "bounded loop sum wrong: {}",
+            fb.pixels[0].r
+        );
     }
 
     #[test]

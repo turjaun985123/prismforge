@@ -40,6 +40,13 @@ adapter/device/pipeline per call; other entries unavailable with
 named WGSL limits. These are CI-machine numbers, not a speed
 claim for any other machine.
 
+### PR2 VM allocation removal
+Worker-local scratch + stack register buffer (<=64 registers,
+heap fallback), stack builtin arguments with id dispatch,
+backward-branch budget accounting, hoisted layer metadata.
+Before/after medians from the same CI bench workflow are
+recorded after the PR2 CI run below.
+
 ## V1 (complete, CI-verified)
 100 procedural generators, 50 palettes, batch/resume/similarity,
 contact sheets, metadata, SDF ray marching, formats

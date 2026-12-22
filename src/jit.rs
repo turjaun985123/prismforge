@@ -107,11 +107,12 @@ unsafe extern "C" fn pf_builtin(
 ) {
     unsafe {
         let arg_regs = [a0, a1, a2, a3];
-        let args: Vec<[f32; 4]> = arg_regs[..(argc.clamp(0, 4)) as usize]
-            .iter()
-            .map(|reg| read_reg(regs, *reg))
-            .collect();
-        let value = crate::script::builtin_value(id as usize, (*ctx).seed, &args);
+        let argc = argc.clamp(0, 4) as usize;
+        let mut args = [[0.0f32; 4]; 4];
+        for (slot, reg) in args.iter_mut().zip(&arg_regs[..argc]) {
+            *slot = read_reg(regs, *reg);
+        }
+        let value = crate::script::builtin_value(id as usize, (*ctx).seed, &args, argc);
         write_reg(regs, out, value);
     }
 }

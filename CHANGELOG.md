@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — V3 sprint PR2: VM allocation removal
+
+- Worker-local reusable register scratch (`VmScratch`, one per
+  rayon task via `map_init`, reused across pixels/layers/texture
+  evaluations); common register counts (<=64) run on a fixed-size
+  stack buffer, larger programs on a heap buffer grown once per
+  render task. Stack usage is never program-controlled. Registers
+  are zero-filled before each run, preserving exact semantics.
+- Builtin calls use fixed-size stack arguments `[[f32; 4]; 4]`
+  plus `argc` and dispatch by bytecode builtin id; no `Vec` and
+  no name string match per pixel in `CallBuiltin` or palette
+  sampling. The JIT host callback uses the same stack-argument
+  path (full JIT cache/inlining remains PR3).
+- Instruction-budget accounting moved to backward branches: the
+  1,000,000-instruction hard cap is retained (total executed
+  stays within cap + one loop body), straight-line code pays no
+  per-instruction check.
+- Per-layer metadata hoisted out of the pixel loop: blend mode
+  parsed to an enum once per render, opacity/background/seed
+  resolved once.
+- Allocation evidence: test-only counting allocator proves
+  steady-state VM allocations do not scale with pixel count
+  (~zero per pixel, stack and heap scratch paths). Pixels are
+  bit-identical to the PR1 golden hashes where math is unchanged
+  (verified against the PR1 CI bench corpus hashes).
+- `.pfc` format v3 unchanged; no new dependencies.
+
 ## Unreleased — V3 sprint PR1: baselines and correctness locks
 
 - `prismforge bench`: fixed benchmark corpus (embedded tiny +
