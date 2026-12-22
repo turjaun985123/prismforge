@@ -9,6 +9,15 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P3 slice 1: bytecode v4 (landed)
+Sectioned .pfc v4 default compile (header feature/target/
+version/payload, typed constants, string/function/module
+tables, debug source map, resources, explicit limits);
+animation encodes; v3 reader + `convert` + `--format v3`;
+decoder count-before-allocation validation and verifier
+definite-initialization/argc/CFG hardening. Spec:
+docs/bytecode-specification.md.
+
 ### V3 P2 slice 6: deterministic animation (landed)
 animation/export_sequence decls; time/frame/fps inputs exact
 frame/fps on VM/WGSL/JIT; easing/keyframe/pulse/loop_time/

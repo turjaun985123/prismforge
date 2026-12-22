@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — V3 P3 slice 1: bytecode v4
+
+- `.pfc` v4 is the default `compile` format: 32-byte header
+  (magic, format/compiler/language versions, feature flags,
+  target requirements, payload length), sectioned payload
+  (meta, typed constants, string table, palettes/params/
+  effects/metadata, resources, scene3d, layers, function and
+  module tables, debug source map, explicit limits,
+  animation), BLAKE3 trailer. Stable opcode IDs (1-29 keep v3
+  meanings, 13 reserved, 30/31 reserved for texture/target
+  sampling); builtin IDs append-only.
+- Animation/time/frame/fps and helper builtins now export and
+  render from bytecode. `--format v3` writes legacy files;
+  v3 reader retained; `prismforge convert old.pfc --to v4`
+  migrates, unsafe v4->v3 downgrades fail clearly.
+- Decoder/verifier hardening: counts validated against caps
+  and remaining bytes before allocation, overflow/truncation
+  safe, unknown feature/target/section rejection, register
+  bounds, definite-initialization dataflow, jump/CFG validity,
+  builtin ID/argc, member/comparison codes, resource
+  cross-checks, source-map bounds.
+
 ## Unreleased — V3 P2 slice 6: deterministic animation
 
 - `animation { fps 30; frames 90; }` + `export_sequence

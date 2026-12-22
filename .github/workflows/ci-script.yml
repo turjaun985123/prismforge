@@ -46,18 +46,10 @@ jobs:
           for f in examples/*.pf; do
             name=$(basename "$f" .pf)
             ./target/release/prismforge check "$f"
-            if [ "$name" = "animation" ]; then
-              # Animation cannot encode to .pfc v3: compile must
-              # fail clearly, frames render from source instead.
-              if ./target/release/prismforge compile "$f" -o "output/script/$name.pfc" 2>/tmp/animation-compile.log; then
-                echo "animation compile to .pfc v3 must fail"; exit 1
-              fi
-              grep -q ".pfc v3" /tmp/animation-compile.log
-              ./target/release/prismforge run "$f" --frame 0 -o "output/script/images/$name.png" --overwrite
-            else
-              ./target/release/prismforge compile "$f" -o "output/script/$name.pfc"
-              ./target/release/prismforge run "output/script/$name.pfc" -o "output/script/images/$name.png" --overwrite
-            fi
+            # Default compile writes .pfc v4 (animation included);
+            # render back from bytecode, no source needed.
+            ./target/release/prismforge compile "$f" -o "output/script/$name.pfc"
+            ./target/release/prismforge run "output/script/$name.pfc" -o "output/script/images/$name.png" --overwrite
             count=$((count+1))
           done
           # Animation sequence: declared export_sequence, distinct
@@ -86,6 +78,21 @@ jobs:
           ./target/release/prismforge ir examples/aurora.pf | grep -m1 "hir-verify: ok"
           ./target/release/prismforge optimize-report examples/textured-marble.pf -O3
           ./target/release/prismforge disassemble output/script/warp.pfc | head -8
+          # Bytecode v4/v3: inspect shows v4, legacy v3 compile +
+          # convert roundtrip, animation refuses unsafe v4->v3.
+          ./target/release/prismforge inspect output/script/animation.pfc | grep -q "format: .pfc v4"
+          ./target/release/prismforge compile examples/first.pf --format v3 -o /tmp/first-v3.pfc
+          ./target/release/prismforge inspect /tmp/first-v3.pfc | grep -q "format: .pfc v3"
+          ./target/release/prismforge run /tmp/first-v3.pfc -o /tmp/first-v3.png --overwrite
+          ./target/release/prismforge convert /tmp/first-v3.pfc --to v4 -o /tmp/first-v4.pfc
+          ./target/release/prismforge run /tmp/first-v4.pfc -o /tmp/first-v4.png --overwrite
+          test "$(md5sum < /tmp/first-v3.png)" = "$(md5sum < /tmp/first-v4.png)"
+          if ./target/release/prismforge convert output/script/animation.pfc --to v3 -o /tmp/animation-v3.pfc 2>/tmp/convert.log; then
+            echo "animation v4->v3 conversion must fail"; exit 1
+          fi
+          grep -q "cannot convert" /tmp/convert.log
+          ./target/release/prismforge run output/script/animation.pfc --frame 7 -o /tmp/animation-pfc7.png --overwrite
+          test "$(md5sum < /tmp/animation-pfc7.png)" = "$(md5sum < frames/animation-0007.png)"
           ./target/release/prismforge inspect examples/nebula.pf
           ./target/release/prismforge params examples/warp.pf
           ./target/release/prismforge explain E0402

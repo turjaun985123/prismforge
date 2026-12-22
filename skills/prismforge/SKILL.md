@@ -200,8 +200,10 @@ programs; they cover every feature and all render in CI.
   repeat on cpu/gpu/jit. Helpers ease_in/out/in_out/out_back,
   keyframe(t,start,end,from,to), pulse, loop_time, pingpong.
   CLI `run --frame N` / `--frames A..B` (half-open) / plain
-  run = declared sequence. .pfc v3 export errors clearly
-  (compile-dir skips+reports); render from .pf. Playground/
+  run = declared sequence. .pfc v4 (default compile) carries
+  animation; --format v3 / convert --to v3 fail clearly.
+  convert old.pfc --to v4 migrates; v3 reader retained.
+  Playground/
   Studio frame slider. Example `examples/animation.pf`.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:

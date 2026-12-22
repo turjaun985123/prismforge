@@ -33,6 +33,7 @@ enum Command {
     /// Type-check a PrismScript .pf program
     Check { file: PathBuf },
     /// Compile a PrismScript .pf program to .pfc bytecode
+    /// (v4 by default; --format v3 for the legacy format)
     Compile {
         file: PathBuf,
         #[arg(short, long)]
@@ -40,6 +41,18 @@ enum Command {
         /// Optimization level 0-3
         #[arg(short = 'O', long, default_value_t = 2)]
         opt_level: u8,
+        /// Bytecode format: v4 (default) or v3
+        #[arg(long, default_value = "v4")]
+        format: String,
+    },
+    /// Convert .pfc bytecode between formats (v3 <-> v4)
+    Convert {
+        file: PathBuf,
+        /// Target format: v4 or v3
+        #[arg(long)]
+        to: String,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
     },
     /// Compile and render a PrismScript .pf program
     Run {
@@ -441,7 +454,11 @@ fn main() -> Result<()> {
             file,
             output,
             opt_level,
-        } => script_compile(&file, output.as_deref(), opt_level),
+            format,
+        } => script_compile(&file, output.as_deref(), opt_level, &format),
+        Command::Convert { file, to, output } => {
+            script_convert(&file, &to, output.as_deref())
+        }
         Command::Run {
             file,
             output,
@@ -1581,20 +1598,56 @@ fn script_check(file: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+fn parse_bytecode_format(format: &str) -> Result<u16> {
+    match format {
+        "v3" | "3" => Ok(prismforge::script::BYTECODE_V3),
+        "v4" | "4" => Ok(prismforge::script::BYTECODE_V4),
+        other => anyhow::bail!("unknown bytecode format '{other}' (v3|v4)"),
+    }
+}
+
 fn script_compile(
     file: &std::path::Path,
     output: Option<&std::path::Path>,
     opt_level: u8,
+    format: &str,
 ) -> Result<()> {
+    let format = parse_bytecode_format(format)?;
     let mut program = compile_script(file, &std::collections::HashMap::new())?;
     let (before, after) = prismforge::script::optimize(&mut program, opt_level.min(3));
     println!("optimizer -O{opt_level}: {before} -> {after} instructions");
-    let bytes = prismforge::script::encode_checked(&program)?;
+    let bytes = prismforge::script::encode_format(&program, format)?;
     let out = output
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| file.with_extension("pfc"));
     std::fs::write(&out, &bytes)?;
-    println!("compiled {} ({} bytes)", out.display(), bytes.len());
+    println!(
+        "compiled {} ({} bytes, .pfc v{format})",
+        out.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+fn script_convert(
+    file: &std::path::Path,
+    to: &str,
+    output: Option<&std::path::Path>,
+) -> Result<()> {
+    let to = parse_bytecode_format(to)?;
+    let data = std::fs::read(file)?;
+    let from = prismforge::script::bytecode_version(&data)?;
+    let bytes = prismforge::script::convert_bytes(&data, to)?;
+    let out = output
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| file.with_extension(format!("v{to}.pfc")));
+    std::fs::write(&out, &bytes)?;
+    println!(
+        "converted {} (.pfc v{from}) -> {} (.pfc v{to}, {} bytes)",
+        file.display(),
+        out.display(),
+        bytes.len()
+    );
     Ok(())
 }
 
@@ -1654,6 +1707,10 @@ fn script_disassemble(file: &std::path::Path) -> Result<()> {
 }
 
 fn script_inspect(file: &std::path::Path) -> Result<()> {
+    if file.extension().is_some_and(|e| e == "pfc") {
+        let version = prismforge::script::bytecode_version(&std::fs::read(file)?)?;
+        println!("format: .pfc v{version}");
+    }
     print!("{}", prismforge::script::inspect(&load_program(file)?));
     Ok(())
 }
@@ -2249,8 +2306,7 @@ fn script_compile_dir(dir: &std::path::Path, output: &std::path::Path) -> Result
                 println!("compiled {} -> {}", file.display(), out.display());
             }
             Err(error) => {
-                // e.g. animation programs: .pfc v3 cannot carry
-                // them yet; report and continue with the rest.
+                // Report and continue with the rest.
                 skipped += 1;
                 println!("skipped {}: {error}", file.display());
             }

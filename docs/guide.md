@@ -9,8 +9,8 @@ prefilled in the playground there).
 One Rust binary, two image paths: 100 built-in generators, and
 PrismScript programs compiled lexer -> parser -> typecheck/lowering
 -> optimizer (-O0 identity, -O1 constant folding, -O2 + DCE on
-jump-free layers, -O3 = O2 today) -> .pfc bytecode v3 (BLAKE3 +
-verifier) -> CPU VM / Cranelift JIT / WGSL GPU / WASM playground.
+jump-free layers, -O3 = O2 today) -> .pfc bytecode v4 (sectioned, BLAKE3 +
+verifier; v3 reader retained) -> CPU VM / Cranelift JIT / WGSL GPU / WASM playground.
 Deterministic: same source + seed + params = bit-identical pixels
 across runs, thread counts and .pfc round-trips. Backends: CPU is
 the full-language reference (incl. 3D); JIT is optional, trusted
@@ -215,10 +215,12 @@ or color/vector), `pulse(t)` (0..1, period 1s),
 `run file.pf --frame N`, `run file.pf --frames START..END`
 (half-open; pattern from `-o 'frames/frame-{frame:04}.png'` or
 the declared export_sequence), and plain `run file.pf` renders
-the declared sequence. Animation cannot be exported to `.pfc`
-v3 yet: `compile`/`build` error clearly and `compile-dir`
-reports it skipped (bytecode v4 will carry it); render from
-the `.pf` source. Playground and Studio have a frame slider.
+the declared sequence. Animation exports to `.pfc` v4 (the default `compile`
+format, feature-flagged in the header); `--format v3` and
+`convert --to v3` error clearly instead of dropping it.
+`prismforge convert old.pfc --to v4` migrates legacy files;
+v3 files still decode and render unchanged. Playground and
+Studio have a frame slider.
 See `examples/animation.pf`.
 
 Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (`sin(uv)` and `clamp(x: 0.5, min: 0.0)` are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — `clamp(max: 1.0, x: v, min: 0.0)`, `gradient(t: 0.5, palette: ramp)` — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI `--param`, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take `#RRGGBB`, vec2/vec3 take `x,y` / `x,y,z`, bool takes `true`/`false`. `--param` with a `.pfc` file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.
@@ -388,7 +390,8 @@ Install: release binaries (Linux x86_64, SHA256SUMS) or
 `prismforge doctor` checks capabilities.
 
 CLI: list/palettes/info, render/preview/benchmark, batch/resume/random,
-validate/metadata/contact-sheet/compare, check/compile/run, ir/tokens/
+validate/metadata/contact-sheet/compare, check/compile (--format v3|v4,
+default v4)/convert/run, ir/tokens/
 ast/disassemble/inspect/params, explain/fmt/lint/debug, profile/bench/
 optimize-report (per-pass O0-O3 statistics; O1 fold/simplify/copy-prop,
 O2 + SCCP/CSE/CFG-DCE/unreachable, O3 + loop unroll/register compaction;

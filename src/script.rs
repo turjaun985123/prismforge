@@ -2975,6 +2975,29 @@ pub fn builtin_param_labels(name: &str) -> Vec<String> {
     }
 }
 
+/// One source-map entry (bytecode v4 debug section): the first
+/// instruction emitted for a statement, with its 1-based source
+/// line/column. `layer` indexes `Program::layers`; `u16::MAX`
+/// marks material-texture programs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceMapEntry {
+    pub layer: u16,
+    pub instr: u32,
+    pub line: u32,
+    pub col: u32,
+}
+
+/// Debug/module metadata carried by `.pfc` v4 (absent in v3,
+/// where it decodes as empty). Function entries are
+/// (name, module) pairs; functions are inlined into layer IR,
+/// so the table is descriptive, not a call target list.
+#[derive(Clone, Debug, Default)]
+pub struct DebugInfo {
+    pub modules: Vec<String>,
+    pub functions: Vec<(String, String)>,
+    pub source_map: Vec<SourceMapEntry>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub name: String,
@@ -3005,6 +3028,8 @@ pub struct Program {
     /// `export_sequence "frames/frame-{frame:04}.png"` pattern.
     pub export_sequence: Option<String>,
     pub scene3d: Option<Scene3d>,
+    /// v4 debug/module metadata (empty for v3-decoded programs).
+    pub debug: DebugInfo,
 }
 
 /// Loop compilation context for break/continue patching.
@@ -3073,6 +3098,24 @@ fn definitely_returns(stmts: &[Stmt]) -> bool {
     })
 }
 
+fn stmt_span(stmt: &Stmt) -> Option<Span> {
+    match stmt {
+        Stmt::Let(.., span)
+        | Stmt::Assign(.., span)
+        | Stmt::AssignPath(.., span)
+        | Stmt::For(.., span)
+        | Stmt::While(.., span)
+        | Stmt::Match(.., span)
+        | Stmt::Break(span)
+        | Stmt::Continue(span) => Some(*span),
+        Stmt::AssignColor(expr)
+        | Stmt::AssignAlpha(expr)
+        | Stmt::AssignOutput(_, expr)
+        | Stmt::Return(expr) => Some(expr.span),
+        Stmt::If(cond, ..) => Some(cond.span),
+    }
+}
+
 struct Compiler<'a> {
     source: &'a str,
     map: SourceMap,
@@ -3092,6 +3135,8 @@ struct Compiler<'a> {
     return_slot: Option<(u16, Type)>,
     return_jumps: Vec<usize>,
     texture_mode: bool,
+    /// (instr index, line, col) per statement, for v4 debug.
+    source_map: Vec<(u32, u32, u32)>,
     used_vars: HashSet<String>,
     declared: Vec<(String, Span)>,
 }
@@ -3276,6 +3321,11 @@ impl<'a> Compiler<'a> {
 
     fn compile_stmts(&mut self, stmts: &[Stmt]) -> Result<Option<(u16, Type)>> {
         for stmt in stmts {
+            if let Some(span) = stmt_span(stmt) {
+                let (line, col) = self.map.line_col(self.source, span.start);
+                self.source_map
+                    .push((self.instrs.len() as u32, line as u32, col as u32));
+            }
             if let Some(ret) = self.compile_stmt(stmt)? {
                 return Ok(Some(ret));
             }
@@ -5784,7 +5834,7 @@ pub fn framebuffer_hash(fb: &Framebuffer) -> String {
 /// export path) is included by the encoding, which can only cause
 /// an extra cache miss, never a wrong hit.
 pub fn program_ir_hash(program: &Program) -> String {
-    blake3::hash(&encode(program)).to_hex().to_string()
+    blake3::hash(&encode_v3_canonical(program)).to_hex().to_string()
 }
 
 /// A parameter override after validation against the declared
@@ -6362,7 +6412,8 @@ pub(crate) fn compile_ast(
         }
     }
     let mut layers = Vec::new();
-    for layer_ast in &scene.layers {
+    let mut debug_source_map: Vec<SourceMapEntry> = Vec::new();
+    for (layer_index, layer_ast) in scene.layers.iter().enumerate() {
         let mut compiler = Compiler {
             source,
             map: map.clone(),
@@ -6378,6 +6429,7 @@ pub(crate) fn compile_ast(
             return_slot: None,
             return_jumps: Vec::new(),
             texture_mode: false,
+            source_map: Vec::new(),
             used_vars: HashSet::new(),
             declared: Vec::new(),
         };
@@ -6400,6 +6452,14 @@ pub(crate) fn compile_ast(
                 layer_ast.name
             );
         }
+        debug_source_map.extend(compiler.source_map.iter().map(|&(instr, line, col)| {
+            SourceMapEntry {
+                layer: layer_index as u16,
+                instr,
+                line,
+                col,
+            }
+        }));
         layers.push(Layer {
             name: layer_ast.name.clone(),
             blend: layer_ast.blend.clone(),
@@ -6431,6 +6491,7 @@ pub(crate) fn compile_ast(
                 return_slot: None,
                 return_jumps: Vec::new(),
                 texture_mode: true,
+                source_map: Vec::new(),
                 used_vars: HashSet::new(),
                 declared: Vec::new(),
             };
@@ -6487,6 +6548,15 @@ pub(crate) fn compile_ast(
         animation: scene.animation,
         export_sequence: scene.export_sequence.clone(),
         scene3d,
+        debug: DebugInfo {
+            modules: ast.imports.iter().map(|i| i.display_path()).collect(),
+            functions: ast
+                .functions
+                .iter()
+                .map(|f| (f.name.clone(), String::new()))
+                .collect(),
+            source_map: debug_source_map,
+        },
     })
 }
 
@@ -6561,6 +6631,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             return_slot: None,
             return_jumps: Vec::new(),
             texture_mode: false,
+            source_map: Vec::new(),
             used_vars: HashSet::new(),
             declared: Vec::new(),
         };
@@ -7909,6 +7980,10 @@ fn optimize_instrs(
 /// Optimize with a per-pass report (layers + material textures).
 pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport {
     let level = level.min(3);
+    if level > 0 {
+        // Instruction indices change; a stale source map would lie.
+        program.debug.source_map.clear();
+    }
     let before = instruction_count(program);
     let mut passes: Vec<PassStats> = Vec::new();
     let mut merge = |stats: Vec<PassStats>| {
@@ -7995,7 +8070,11 @@ fn put_f32s(out: &mut Vec<u8>, values: &[f32]) {
     }
 }
 
-pub fn encode(program: &Program) -> Vec<u8> {
+/// Canonical v3-layout encoding (internal IR identity for
+/// `program_ir_hash`; includes the ANIM trailer when declared).
+/// Export goes through `encode_checked` (v4) or
+/// `encode_v3_checked`.
+pub(crate) fn encode_v3_canonical(program: &Program) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -8148,16 +8227,29 @@ pub fn encode(program: &Program) -> Vec<u8> {
     out
 }
 
+/// Export `.pfc` v4 bytes (the default format), verifying the
+/// program first. Animation, time/frame/fps inputs and helper
+/// builtins are carried by v4 feature flags.
+pub fn encode_checked(program: &Program) -> Result<Vec<u8>> {
+    verify(program)?;
+    Ok(encode_v4(program))
+}
+
+/// Encode `.pfc` v4 without verifying (see `encode_v4`).
+pub fn encode(program: &Program) -> Vec<u8> {
+    encode_v4(program)
+}
+
 /// Export `.pfc` v3 bytes, or a clear error when the program
 /// uses features v3 cannot represent (animation declaration,
 /// export_sequence, time/frame/fps inputs, animation helper
-/// builtin ids). Those arrive with bytecode v4; nothing is
+/// builtin ids >= 67, geometry builtins >= 75). Nothing is
 /// silently dropped.
-pub fn encode_checked(program: &Program) -> Result<Vec<u8>> {
+pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
     if program.animation.is_some() || program.export_sequence.is_some() {
         bail!(
             "error[E0801]: animation/export_sequence cannot be exported to \
-             .pfc v3 (bytecode v4 will carry it); render from the .pf source \
+             .pfc v3; use the default v4 format or render from the .pf source \
              with `run --frame N` / `run --frames A..B`"
         );
     }
@@ -8166,11 +8258,11 @@ pub fn encode_checked(program: &Program) -> Result<Vec<u8>> {
             match instr {
                 Instr::LoadTime(..) => bail!(
                     "error[E0801]: time/frame/fps inputs cannot be exported to \
-                     .pfc v3 (bytecode v4 will carry them); render from the .pf source"
+                     .pfc v3; use the default v4 format"
                 ),
                 Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 67 => bail!(
                     "error[E0801]: animation helper builtin {builtin} cannot be \
-                     exported to .pfc v3 (bytecode v4 will carry it)"
+                     exported to .pfc v3; use the default v4 format"
                 ),
                 _ => {}
             }
@@ -8187,7 +8279,7 @@ pub fn encode_checked(program: &Program) -> Result<Vec<u8>> {
             }
         }
     }
-    Ok(encode(program))
+    Ok(encode_v3_canonical(program))
 }
 
 fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
@@ -8322,7 +8414,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos + n > self.data.len() {
+        if self.pos.checked_add(n).is_none_or(|end| end > self.data.len()) {
             bail!("truncated .pfc file");
         }
         let slice = &self.data[self.pos..self.pos + n];
@@ -8357,7 +8449,18 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Decode `.pfc` v3 or v4 bytes (dispatch on the header
+/// version; both paths verify checksum, limits and IR before
+/// returning). v3 files keep working unchanged.
 pub fn decode(data: &[u8]) -> Result<Program> {
+    match bytecode_version(data)? {
+        BYTECODE_V3 => decode_v3(data),
+        BYTECODE_V4 => decode_v4(data),
+        other => bail!("unsupported .pfc format version {other} (expected 3 or 4)"),
+    }
+}
+
+fn decode_v3(data: &[u8]) -> Result<Program> {
     if data.len() < 32 {
         bail!("not a .pfc file (too small)");
     }
@@ -8507,6 +8610,9 @@ pub fn decode(data: &[u8]) -> Result<Program> {
                              {registers} registers, {count} instructions"
                         );
                     }
+                    if count > r.remaining() {
+                        bail!("error[E0801]: truncated .pfc: instruction count exceeds file size");
+                    }
                     let mut instrs = Vec::with_capacity(count);
                     for _ in 0..count {
                         instrs.push(decode_instr(&mut r)?);
@@ -8599,6 +8705,9 @@ pub fn decode(data: &[u8]) -> Result<Program> {
         if count > 100_000 {
             bail!("error[E0801]: instruction count too large in .pfc: {count}");
         }
+        if count > r.remaining() {
+            bail!("error[E0801]: truncated .pfc: instruction count exceeds file size");
+        }
         let mut instrs = Vec::with_capacity(count);
         for _ in 0..count {
             instrs.push(decode_instr(&mut r)?);
@@ -8631,6 +8740,7 @@ pub fn decode(data: &[u8]) -> Result<Program> {
         animation: None,
         export_sequence: None,
         scene3d,
+        debug: DebugInfo::default(),
     };
     verify(&program)?;
     Ok(program)
@@ -8767,10 +8877,16 @@ fn verify_instrs(
             Instr::Move(a, b)
             | Instr::Neg(a, b)
             | Instr::Not(a, b)
-            | Instr::Member(a, b, _)
             | Instr::SampleField(a, b) => {
                 check(a)?;
                 check(b)?;
+            }
+            Instr::Member(a, b, index) => {
+                check(a)?;
+                check(b)?;
+                if index > 3 {
+                    bail!("member index {index} out of range (0..=3)");
+                }
             }
             Instr::PaletteSample(a, palette, b) => {
                 check(a)?;
@@ -8785,14 +8901,32 @@ fn verify_instrs(
             | Instr::Div(a, b, c)
             | Instr::Mod(a, b, c)
             | Instr::And(a, b, c)
-            | Instr::Or(a, b, c)
-            | Instr::Cmp(a, _, b, c) => {
+            | Instr::Or(a, b, c) => {
                 check(a)?;
                 check(b)?;
                 check(c)?;
             }
-            Instr::CallBuiltin(out, _, args, argc) => {
+            Instr::Cmp(a, code, b, c) => {
+                check(a)?;
+                check(b)?;
+                check(c)?;
+                if code > 5 {
+                    bail!("comparison code {code} out of range (0..=5)");
+                }
+            }
+            Instr::CallBuiltin(out, builtin, args, argc) => {
                 check(out)?;
+                let Some(sig) = BUILTIN_SIGS.get(builtin as usize) else {
+                    bail!("invalid builtin index in .pfc: {builtin}");
+                };
+                if (argc as usize) < sig.min_args() || (argc as usize) > sig.max_args() {
+                    bail!(
+                        "builtin '{}' called with {argc} arguments (expected {}..={})",
+                        sig.name,
+                        sig.min_args(),
+                        sig.max_args()
+                    );
+                }
                 for arg in &args[..argc.min(4) as usize] {
                     check(*arg)?;
                 }
@@ -8820,7 +8954,1312 @@ fn verify_instrs(
             }
         }
     }
+    verify_definite_init(instrs, registers)
+}
+
+/// Definite-initialization dataflow (bytecode v4 verifier
+/// hardening, applied to v3 too): every register read on a
+/// reachable path must be written on *all* paths reaching the
+/// read. Intersection meet over CFG predecessors; unreachable
+/// instructions are exempt (the optimizer may leave dead code).
+/// Work is bounded: streams whose bitset state would exceed
+/// the budget are rejected instead of exhausting memory.
+fn verify_definite_init(instrs: &[Instr], registers: u16) -> Result<()> {
+    if instrs.is_empty() {
+        return Ok(());
+    }
+    let words = (registers as usize).div_ceil(64).max(1);
+    if instrs.len().checked_mul(words).is_none_or(|n| n > 2_000_000) {
+        bail!(
+            "error[E0801]: instruction stream too complex to verify              ({} instructions x {registers} registers)",
+            instrs.len()
+        );
+    }
+    let successors = |index: usize| -> Vec<usize> {
+        match instrs[index] {
+            Instr::Jump(target) => vec![target as usize],
+            Instr::JumpIfFalse(_, target) => vec![index + 1, target as usize],
+            _ => vec![index + 1],
+        }
+    };
+    // Reachability from entry (index == len is the exit node).
+    let mut reachable = vec![false; instrs.len() + 1];
+    let mut stack = vec![0usize];
+    while let Some(index) = stack.pop() {
+        if index > instrs.len() || reachable[index] {
+            continue;
+        }
+        reachable[index] = true;
+        if index < instrs.len() {
+            stack.extend(successors(index));
+        }
+    }
+    // in_sets[i] = registers initialized on every path to i.
+    // None = not yet reached by the dataflow (treated as top).
+    let mut in_sets: Vec<Option<Vec<u64>>> = vec![None; instrs.len() + 1];
+    in_sets[0] = Some(vec![0; words]);
+    let mut worklist = vec![0usize];
+    let mut queued = vec![false; instrs.len() + 1];
+    queued[0] = true;
+    while let Some(index) = worklist.pop() {
+        queued[index] = false;
+        if index >= instrs.len() {
+            continue;
+        }
+        let Some(mut out) = in_sets[index].clone() else {
+            continue;
+        };
+        if let Some(dest) = instr_dest(instrs[index]) {
+            out[dest as usize / 64] |= 1u64 << (dest % 64);
+        }
+        for succ in successors(index) {
+            if succ > instrs.len() {
+                continue;
+            }
+            let changed = match &mut in_sets[succ] {
+                None => {
+                    in_sets[succ] = Some(out.clone());
+                    true
+                }
+                Some(existing) => {
+                    let mut changed = false;
+                    for (slot, incoming) in existing.iter_mut().zip(&out) {
+                        let met = *slot & incoming;
+                        if met != *slot {
+                            *slot = met;
+                            changed = true;
+                        }
+                    }
+                    changed
+                }
+            };
+            if changed && !queued[succ] {
+                queued[succ] = true;
+                worklist.push(succ);
+            }
+        }
+    }
+    for (index, instr) in instrs.iter().enumerate() {
+        if !reachable[index] {
+            continue;
+        }
+        let Some(in_set) = &in_sets[index] else {
+            continue;
+        };
+        for source in instr_sources(*instr) {
+            if in_set[source as usize / 64] >> (source % 64) & 1 == 0 {
+                bail!(
+                    "error[E0801]: register {source} may be read before                      initialization at instruction {index}"
+                );
+            }
+        }
+    }
     Ok(())
+}
+
+
+// ---------------------------------------------------------------------------
+// Bytecode (.pfc) format v4 (V3 P3): sectioned, stable opcode IDs.
+//
+// Header (32 bytes): magic `PFBC`, u16 format version (=4),
+// u16 header length (=32), u32 feature flags, u32 target
+// requirements, u32 compiler version (major<<16|minor<<8|patch),
+// u32 language version, u64 payload length. Then the payload:
+// sections of (u32 id, u32 length, bytes); an id with the top bit
+// set is optional (skipped when unknown), any other unknown id,
+// unknown feature flag or unknown target bit is rejected. A
+// 32-byte BLAKE3 checksum of header+payload trails the file.
+//
+// Opcode IDs are stable and never reused: 1..=29 keep their v3
+// meanings (13 was never assigned and stays reserved), 29
+// LoadTime and builtin ids >= 67 (animation helpers) are valid
+// in v4 under FEATURE_ANIMATION. New opcodes append: 30
+// SampleTexture, 31 SampleTarget (texture/render-graph slices).
+// Builtin ids are the append-only BUILTIN_SIGS order.
+//
+// Sections: 1 meta, 2 typed constants, 3 string table,
+// 4 palettes, 5 params, 6 effects, 7 metadata, 8 resources,
+// 9 scene3d, 10 layers, 11 functions, 12 modules, 13 debug
+// source map, 14 explicit limits, 15 animation. All counts are
+// validated against hard caps and remaining bytes before any
+// allocation sized by them.
+// ---------------------------------------------------------------------------
+
+pub const BYTECODE_V3: u16 = 3;
+pub const BYTECODE_V4: u16 = 4;
+pub const FEATURE_ANIMATION: u32 = 1 << 0;
+pub const FEATURE_TEXTURES: u32 = 1 << 1;
+pub const FEATURE_RENDER_GRAPH: u32 = 1 << 2;
+pub const FEATURE_GEOMETRY: u32 = 1 << 3;
+const FEATURE_KNOWN: u32 =
+    FEATURE_ANIMATION | FEATURE_TEXTURES | FEATURE_RENDER_GRAPH | FEATURE_GEOMETRY;
+/// Target requirement bit 0: the CPU register VM semantics.
+const TARGET_CPU_VM: u32 = 1 << 0;
+const TARGET_KNOWN: u32 = TARGET_CPU_VM;
+
+/// Explicit hard caps for `.pfc` decoding/verification. The v4
+/// limits section repeats these; a file declaring a larger
+/// limit than the hard cap is rejected.
+pub mod bytecode_limits {
+    pub const MAX_STRING_BYTES: usize = 1 << 20;
+    pub const MAX_STRINGS: usize = 65_536;
+    pub const MAX_MODULES: usize = 256;
+    pub const MAX_FUNCTIONS: usize = 4_096;
+    pub const MAX_LAYERS: usize = 64;
+    pub const MAX_INSTRUCTIONS: usize = 100_000;
+    pub const MAX_REGISTERS: u16 = 8_192;
+    pub const MAX_PALETTES: usize = 64;
+    pub const MAX_PALETTE_STOPS: usize = 64;
+    pub const MAX_PARAMS: usize = 256;
+    pub const MAX_EFFECTS: usize = 64;
+    pub const MAX_METADATA: usize = 256;
+    pub const MAX_TEXTURES: usize = 64;
+    pub const MAX_RENDER_TARGETS: usize = 32;
+    pub const MAX_ARRAY_LEN: usize = 64;
+    pub const MAX_SIM_RESOLUTION: u32 = 1_024;
+    pub const MAX_SIM_ITERATIONS: u32 = 20_000;
+    pub const MAX_PARTICLES: u32 = 2_000_000;
+    pub const MAX_CONSTANTS: usize = 262_144;
+    pub const MAX_SOURCE_MAP: usize = 262_144;
+}
+use bytecode_limits as bl;
+
+fn compiler_version_packed() -> u32 {
+    let mut parts = env!("CARGO_PKG_VERSION").split('.');
+    let mut next = || {
+        parts
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
+    (next() << 16) | (next() << 8) | next()
+}
+
+/// Feature flags a program requires, derived from its contents.
+pub fn program_features(program: &Program) -> u32 {
+    let mut features = 0;
+    if program.animation.is_some() || program.export_sequence.is_some() {
+        features |= FEATURE_ANIMATION;
+    }
+    let mut scan = |instrs: &[Instr]| {
+        for instr in instrs {
+            match instr {
+                Instr::LoadTime(..) => features |= FEATURE_ANIMATION,
+                Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 75 => {
+                    features |= FEATURE_GEOMETRY;
+                }
+                Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 67 => {
+                    features |= FEATURE_ANIMATION;
+                }
+                _ => {}
+            }
+        }
+    };
+    for layer in &program.layers {
+        scan(&layer.instrs);
+    }
+    if let Some(scene) = &program.scene3d {
+        for material in &scene.materials {
+            if let Some(texture) = &material.texture {
+                scan(&texture.instrs);
+            }
+        }
+    }
+    features
+}
+
+/// Format version of a `.pfc` byte string, without decoding it.
+pub fn bytecode_version(data: &[u8]) -> Result<u16> {
+    if data.len() < 6 || &data[..4] != MAGIC {
+        bail!("not a .pfc file (bad magic)");
+    }
+    Ok(u16::from_le_bytes([data[4], data[5]]))
+}
+
+/// Encode in the requested format (3 or 4). v3 fails clearly
+/// when the program uses features v3 cannot represent.
+pub fn encode_format(program: &Program, format: u16) -> Result<Vec<u8>> {
+    match format {
+        BYTECODE_V3 => encode_v3_checked(program),
+        BYTECODE_V4 => encode_checked(program),
+        other => bail!("unsupported .pfc format version {other} (expected 3 or 4)"),
+    }
+}
+
+/// Convert `.pfc` bytes between formats. Decoding verifies the
+/// input first; converting to v3 fails clearly when semantics
+/// cannot be preserved (animation, textures, render graph,
+/// geometry builtins) instead of silently dropping features.
+pub fn convert_bytes(data: &[u8], to: u16) -> Result<Vec<u8>> {
+    let program = decode(data)?;
+    encode_format(&program, to).map_err(|error| {
+        anyhow::anyhow!("cannot convert to .pfc v{to}: {error}")
+    })
+}
+
+#[derive(Default)]
+struct BWriter(Vec<u8>);
+impl BWriter {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(&mut self, v: f32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32s(&mut self, values: &[f32]) {
+        for v in values {
+            self.f32(*v);
+        }
+    }
+}
+
+/// Typed constant table entry (v4 section 2). Tags: 1 float,
+/// 2 color, 3 int, 4 bool, 5 string-table index. Instruction
+/// constants reference entries by index; the decoder checks the
+/// tag matches the opcode.
+#[derive(Clone, Copy, PartialEq)]
+enum TypedConst {
+    Float(f32),
+    Color([f32; 3]),
+}
+
+fn collect_constants(program: &Program) -> Vec<TypedConst> {
+    let mut constants: Vec<TypedConst> = Vec::new();
+    let mut push = |c: TypedConst, constants: &mut Vec<TypedConst>| {
+        let key = match c {
+            TypedConst::Float(v) => (1u8, [v.to_bits(), 0, 0]),
+            TypedConst::Color(rgb) => (
+                2u8,
+                [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()],
+            ),
+        };
+        if !constants.iter().any(|existing| {
+            let existing_key = match existing {
+                TypedConst::Float(v) => (1u8, [v.to_bits(), 0, 0]),
+                TypedConst::Color(rgb) => (
+                    2u8,
+                    [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()],
+                ),
+            };
+            existing_key == key
+        }) {
+            constants.push(c);
+        }
+    };
+    let mut scan = |instrs: &[Instr], constants: &mut Vec<TypedConst>| {
+        for instr in instrs {
+            match *instr {
+                Instr::ConstFloat(_, v) => push(TypedConst::Float(v), constants),
+                Instr::ConstColor(_, rgb) => push(TypedConst::Color(rgb), constants),
+                _ => {}
+            }
+        }
+    };
+    for layer in &program.layers {
+        scan(&layer.instrs, &mut constants);
+    }
+    if let Some(scene) = &program.scene3d {
+        for material in &scene.materials {
+            if let Some(texture) = &material.texture {
+                scan(&texture.instrs, &mut constants);
+            }
+        }
+    }
+    constants
+}
+
+fn const_index(constants: &[TypedConst], needle: TypedConst) -> u32 {
+    constants
+        .iter()
+        .position(|c| match (*c, needle) {
+            (TypedConst::Float(a), TypedConst::Float(b)) => a.to_bits() == b.to_bits(),
+            (TypedConst::Color(a), TypedConst::Color(b)) => {
+                a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+            }
+            _ => false,
+        })
+        .expect("constant collected") as u32
+}
+
+fn encode_instr_v4(out: &mut BWriter, instr: &Instr, constants: &[TypedConst]) {
+    match *instr {
+        Instr::ConstFloat(r, v) => {
+            out.u8(1);
+            out.u16(r);
+            out.u32(const_index(constants, TypedConst::Float(v)));
+        }
+        Instr::ConstColor(r, rgb) => {
+            out.u8(2);
+            out.u16(r);
+            out.u32(const_index(constants, TypedConst::Color(rgb)));
+        }
+        other => {
+            let mut bytes = Vec::new();
+            encode_instr(&mut bytes, &other);
+            out.0.extend_from_slice(&bytes);
+        }
+    }
+}
+
+/// Encode `.pfc` v4 (the default `encode`). Assumes a verified
+/// program, like the v3 encoder; use `encode_checked` to verify.
+pub fn encode_v4(program: &Program) -> Vec<u8> {
+    // String table: intern every string the sections reference.
+    let mut strings: Vec<String> = vec![String::new()];
+    let mut intern = |text: &str, strings: &mut Vec<String>| -> u32 {
+        match strings.iter().position(|s| s == text) {
+            Some(index) => index as u32,
+            None => {
+                strings.push(text.to_string());
+                (strings.len() - 1) as u32
+            }
+        }
+    };
+    let name = intern(&program.name, &mut strings);
+    let export = intern(program.export.as_deref().unwrap_or(""), &mut strings);
+    let sequence = intern(
+        program.export_sequence.as_deref().unwrap_or(""),
+        &mut strings,
+    );
+    let palette_names: Vec<u32> = program
+        .palettes
+        .iter()
+        .map(|(n, _)| intern(n, &mut strings))
+        .collect();
+    let param_strings: Vec<(u32, u32, u32)> = program
+        .params
+        .iter()
+        .map(|p| {
+            (
+                intern(&p.name, &mut strings),
+                intern(&p.ty, &mut strings),
+                intern(&p.default, &mut strings),
+            )
+        })
+        .collect();
+    let effect_names: Vec<u32> = program
+        .effects
+        .iter()
+        .map(|(n, _)| intern(n, &mut strings))
+        .collect();
+    let metadata_strings: Vec<(u32, u32)> = program
+        .metadata
+        .iter()
+        .map(|(k, v)| (intern(k, &mut strings), intern(v, &mut strings)))
+        .collect();
+    let layer_strings: Vec<(u32, u32)> = program
+        .layers
+        .iter()
+        .map(|l| (intern(&l.name, &mut strings), intern(&l.blend, &mut strings)))
+        .collect();
+    let module_strings: Vec<u32> = program
+        .debug
+        .modules
+        .iter()
+        .map(|m| intern(m, &mut strings))
+        .collect();
+    let function_strings: Vec<(u32, u32)> = program
+        .debug
+        .functions
+        .iter()
+        .map(|(n, m)| (intern(n, &mut strings), intern(m, &mut strings)))
+        .collect();
+    let mut material_strings: Vec<u32> = Vec::new();
+    let mut object_strings: Vec<(u32, u32)> = Vec::new();
+    if let Some(scene) = &program.scene3d {
+        for material in &scene.materials {
+            material_strings.push(intern(&material.name, &mut strings));
+        }
+        for object in &scene.objects {
+            object_strings.push((
+                intern(&object.kind, &mut strings),
+                intern(&object.material, &mut strings),
+            ));
+        }
+    }
+    let constants = collect_constants(program);
+
+    let mut sections: Vec<(u32, Vec<u8>)> = Vec::new();
+    // 1 meta
+    let mut w = BWriter::default();
+    w.u32(program.width);
+    w.u32(program.height);
+    w.u64(program.seed);
+    w.f32s(&program.background);
+    w.u32(name);
+    w.u32(export);
+    sections.push((1, w.0));
+    // 15 animation
+    let mut w = BWriter::default();
+    match program.animation {
+        Some(spec) => {
+            w.u8(1);
+            w.f32(spec.fps);
+            w.u32(spec.frames);
+        }
+        None => w.u8(0),
+    }
+    w.u32(sequence);
+    sections.push((15, w.0));
+    // 2 typed constants
+    let mut w = BWriter::default();
+    w.u32(constants.len() as u32);
+    for constant in &constants {
+        match constant {
+            TypedConst::Float(v) => {
+                w.u8(1);
+                w.f32(*v);
+            }
+            TypedConst::Color(rgb) => {
+                w.u8(2);
+                w.f32s(rgb);
+            }
+        }
+    }
+    sections.push((2, w.0));
+    // 3 string table
+    let mut w = BWriter::default();
+    w.u32(strings.len() as u32);
+    for text in &strings {
+        w.u32(text.len() as u32);
+        w.0.extend_from_slice(text.as_bytes());
+    }
+    sections.push((3, w.0));
+    // 4 palettes
+    let mut w = BWriter::default();
+    w.u32(program.palettes.len() as u32);
+    for (index, (_, stops)) in program.palettes.iter().enumerate() {
+        w.u32(palette_names[index]);
+        w.u32(stops.len() as u32);
+        for stop in stops {
+            w.f32s(stop);
+        }
+    }
+    sections.push((4, w.0));
+    // 5 params
+    let mut w = BWriter::default();
+    w.u32(program.params.len() as u32);
+    for (index, param) in program.params.iter().enumerate() {
+        let (n, ty, default) = param_strings[index];
+        w.u32(n);
+        w.u32(ty);
+        w.u32(default);
+        w.f32(param.min.unwrap_or(f32::NAN));
+        w.f32(param.max.unwrap_or(f32::NAN));
+        w.u8(u8::from(param.public));
+    }
+    sections.push((5, w.0));
+    // 6 effects, 7 metadata
+    let mut w = BWriter::default();
+    w.u32(program.effects.len() as u32);
+    for (index, (_, value)) in program.effects.iter().enumerate() {
+        w.u32(effect_names[index]);
+        w.f32(*value);
+    }
+    sections.push((6, w.0));
+    let mut w = BWriter::default();
+    w.u32(program.metadata.len() as u32);
+    for (key, value) in &metadata_strings {
+        w.u32(*key);
+        w.u32(*value);
+    }
+    sections.push((7, w.0));
+    // 8 resources: declared counts cross-checked on decode.
+    let mut w = BWriter::default();
+    w.u32(program.palettes.len() as u32);
+    w.u32(0); // textures (texture slice)
+    w.u32(0); // render targets (render-graph slice)
+    match &program.particles {
+        None => w.u8(0),
+        Some(p) => {
+            w.u8(1);
+            w.u32(p.count);
+            w.u64(p.seed);
+            w.u32(p.steps);
+            w.f32s(&[p.size, p.opacity, p.flow]);
+            w.f32s(&p.color);
+        }
+    }
+    match &program.simulation {
+        None => w.u8(0),
+        Some(s) => {
+            w.u8(1);
+            w.u32(s.resolution);
+            w.u32(s.iterations);
+            w.u64(s.seed);
+            w.f32s(&[s.feed, s.kill]);
+        }
+    }
+    sections.push((8, w.0));
+    // 9 scene3d
+    let mut w = BWriter::default();
+    match &program.scene3d {
+        None => w.u8(0),
+        Some(scene) => {
+            w.u8(1);
+            w.f32s(&scene.camera_pos);
+            w.f32s(&scene.camera_target);
+            w.f32s(&[
+                scene.focal,
+                scene.env_intensity,
+                scene.aperture,
+                scene.focus_distance,
+            ]);
+            w.u32(scene.samples);
+            w.f32s(&scene.env_color);
+            w.u32(scene.materials.len() as u32);
+            for (index, material) in scene.materials.iter().enumerate() {
+                w.u32(material_strings[index]);
+                w.f32s(&material.base_color);
+                w.f32s(&material.emissive);
+                w.f32s(&[
+                    material.metallic,
+                    material.roughness,
+                    material.ior,
+                    material.transmission,
+                ]);
+                w.u8(u8::from(material.public));
+                match &material.texture {
+                    None => w.u8(0),
+                    Some(texture) => {
+                        w.u8(1);
+                        w.u16(texture.registers);
+                        w.u8(
+                            u8::from(texture.has_height) | (u8::from(texture.has_albedo) << 1),
+                        );
+                        w.u32(texture.instrs.len() as u32);
+                        for instr in &texture.instrs {
+                            encode_instr_v4(&mut w, instr, &constants);
+                        }
+                    }
+                }
+            }
+            w.u32(scene.objects.len() as u32);
+            for (index, object) in scene.objects.iter().enumerate() {
+                w.u32(object_strings[index].0);
+                w.u32(object_strings[index].1);
+                w.f32s(&object.position);
+                w.f32s(&object.size);
+                w.f32s(&[object.radius, object.height]);
+            }
+            w.u32(scene.lights.len() as u32);
+            for light in &scene.lights {
+                w.f32s(&light.position);
+                w.f32s(&light.color);
+                w.f32(light.intensity);
+            }
+        }
+    }
+    sections.push((9, w.0));
+    // 10 layers
+    let mut w = BWriter::default();
+    w.u32(program.layers.len() as u32);
+    for (index, layer) in program.layers.iter().enumerate() {
+        w.u32(layer_strings[index].0);
+        w.u32(layer_strings[index].1);
+        w.f32(layer.opacity);
+        w.u16(layer.registers);
+        w.u32(layer.instrs.len() as u32);
+        for instr in &layer.instrs {
+            encode_instr_v4(&mut w, instr, &constants);
+        }
+    }
+    sections.push((10, w.0));
+    // 11 functions, 12 modules, 13 debug source map
+    let mut w = BWriter::default();
+    w.u32(function_strings.len() as u32);
+    for (n, m) in &function_strings {
+        w.u32(*n);
+        w.u32(*m);
+    }
+    sections.push((11, w.0));
+    let mut w = BWriter::default();
+    w.u32(module_strings.len() as u32);
+    for m in &module_strings {
+        w.u32(*m);
+    }
+    sections.push((12, w.0));
+    let mut w = BWriter::default();
+    w.u32(program.debug.source_map.len() as u32);
+    for entry in &program.debug.source_map {
+        w.u16(entry.layer);
+        w.u32(entry.instr);
+        w.u32(entry.line);
+        w.u32(entry.col);
+    }
+    sections.push((13, w.0));
+    // 14 explicit limits (key, value); keys in bytecode-spec.
+    let mut w = BWriter::default();
+    let limits: [(u32, u32); 10] = [
+        (1, bl::MAX_STRING_BYTES as u32),
+        (2, bl::MAX_MODULES as u32),
+        (3, bl::MAX_FUNCTIONS as u32),
+        (4, bl::MAX_INSTRUCTIONS as u32),
+        (5, u32::from(bl::MAX_REGISTERS)),
+        (6, bl::MAX_ARRAY_LEN as u32),
+        (7, bl::MAX_TEXTURES as u32),
+        (8, bl::MAX_SIM_RESOLUTION),
+        (9, bl::MAX_RENDER_TARGETS as u32),
+        (10, bl::MAX_LAYERS as u32),
+    ];
+    w.u32(limits.len() as u32);
+    for (key, value) in limits {
+        w.u32(key);
+        w.u32(value);
+    }
+    sections.push((14, w.0));
+
+    sections.sort_by_key(|(id, _)| *id);
+    let payload_len: usize = sections.iter().map(|(_, body)| 8 + body.len()).sum();
+    let mut out = Vec::with_capacity(32 + payload_len + 32);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&BYTECODE_V4.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&program_features(program).to_le_bytes());
+    out.extend_from_slice(&TARGET_CPU_VM.to_le_bytes());
+    out.extend_from_slice(&compiler_version_packed().to_le_bytes());
+    out.extend_from_slice(&(3u32 << 16).to_le_bytes()); // language v3
+    out.extend_from_slice(&(payload_len as u64).to_le_bytes());
+    for (id, body) in &sections {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(body);
+    }
+    let checksum = blake3::hash(&out);
+    out.extend_from_slice(checksum.as_bytes());
+    out
+}
+
+impl<'a> Reader<'a> {
+    fn remaining(&self) -> usize {
+        self.data.len() - self.pos
+    }
+    /// Read a u32 count and validate it against a hard cap and
+    /// the bytes left (each entry needs at least `min_entry`
+    /// bytes) *before* allocating anything sized by it.
+    fn count(&mut self, cap: usize, min_entry: usize, what: &str) -> Result<usize> {
+        let count = self.u32()? as usize;
+        if count > cap {
+            bail!("error[E0801]: {what} count {count} exceeds limit {cap} in .pfc");
+        }
+        if count.checked_mul(min_entry).is_none_or(|need| need > self.remaining()) {
+            bail!("error[E0801]: truncated .pfc: {what} count {count} exceeds section size");
+        }
+        Ok(count)
+    }
+    fn done(&self, what: &str) -> Result<()> {
+        if self.remaining() != 0 {
+            bail!("error[E0801]: trailing bytes in .pfc {what} section");
+        }
+        Ok(())
+    }
+}
+
+fn decode_instr_v4(r: &mut Reader, constants: &[TypedConst]) -> Result<Instr> {
+    let opcode = r.u8()?;
+    Ok(match opcode {
+        1 => {
+            let reg = r.u16()?;
+            let index = r.u32()? as usize;
+            match constants.get(index) {
+                Some(TypedConst::Float(v)) => Instr::ConstFloat(reg, *v),
+                _ => bail!("error[E0801]: constant {index} is not a float in .pfc v4"),
+            }
+        }
+        2 => {
+            let reg = r.u16()?;
+            let index = r.u32()? as usize;
+            match constants.get(index) {
+                Some(TypedConst::Color(rgb)) => Instr::ConstColor(reg, *rgb),
+                _ => bail!("error[E0801]: constant {index} is not a color in .pfc v4"),
+            }
+        }
+        29 => {
+            let reg = r.u16()?;
+            let kind = r.u8()?;
+            if kind > 2 {
+                bail!("error[E0801]: invalid animation input kind {kind} in .pfc v4");
+            }
+            Instr::LoadTime(reg, kind)
+        }
+        // All other opcodes keep their v3 operand layout.
+        _other => {
+            r.pos -= 1;
+            decode_instr(r)?
+        }
+    })
+}
+
+fn decode_v4(data: &[u8]) -> Result<Program> {
+    if data.len() < 32 + 32 {
+        bail!("not a .pfc v4 file (too small)");
+    }
+    let (body, checksum) = data.split_at(data.len() - 32);
+    if blake3::hash(body).as_bytes() != checksum {
+        bail!(".pfc checksum mismatch (file corrupted or modified)");
+    }
+    let mut header = Reader { data: body, pos: 0 };
+    if header.take(4)? != MAGIC {
+        bail!("not a .pfc file (bad magic)");
+    }
+    let version = header.u16()?;
+    if version != BYTECODE_V4 {
+        bail!("unsupported .pfc format version {version} (expected 4)");
+    }
+    let header_len = header.u16()? as usize;
+    if header_len != 32 {
+        bail!("error[E0801]: unsupported .pfc v4 header length {header_len}");
+    }
+    let features = header.u32()?;
+    if features & !FEATURE_KNOWN != 0 {
+        bail!(
+            "error[E0801]: .pfc v4 requires unknown feature flags {:#x}; \
+             upgrade PrismForge",
+            features & !FEATURE_KNOWN
+        );
+    }
+    let target = header.u32()?;
+    if target & !TARGET_KNOWN != 0 {
+        bail!(
+            "error[E0801]: .pfc v4 requires unknown target requirements {:#x}",
+            target & !TARGET_KNOWN
+        );
+    }
+    let _compiler_version = header.u32()?;
+    let language_version = header.u32()?;
+    if language_version >> 16 > 3 {
+        bail!(
+            "error[E0801]: .pfc v4 language version {}.{} is newer than supported 3.x",
+            language_version >> 16,
+            (language_version >> 8) & 0xff
+        );
+    }
+    let payload_len = header.u64()?;
+    let payload = &body[32..];
+    if payload_len != payload.len() as u64 {
+        bail!(
+            "error[E0801]: .pfc v4 payload length {payload_len} does not match \
+             file size {}",
+            payload.len()
+        );
+    }
+    // Split sections; validate lengths before slicing.
+    let mut sections: HashMap<u32, &[u8]> = HashMap::new();
+    let mut pos = 0usize;
+    while pos < payload.len() {
+        if payload.len() - pos < 8 {
+            bail!("error[E0801]: truncated .pfc v4 section header");
+        }
+        let id = u32::from_le_bytes(payload[pos..pos + 4].try_into().unwrap());
+        let len = u32::from_le_bytes(payload[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        pos += 8;
+        if len > payload.len() - pos {
+            bail!("error[E0801]: .pfc v4 section {id} length {len} exceeds payload");
+        }
+        let section = &payload[pos..pos + len];
+        pos += len;
+        if id & 0x8000_0000 != 0 {
+            continue; // optional section: skip when unknown
+        }
+        if !(1..=15).contains(&id) {
+            bail!("error[E0801]: unknown required .pfc v4 section {id}");
+        }
+        if sections.insert(id, section).is_some() {
+            bail!("error[E0801]: duplicate .pfc v4 section {id}");
+        }
+    }
+    let section = |id: u32| -> Result<Reader<'_>> {
+        match sections.get(&id) {
+            Some(bytes) => Ok(Reader { data: bytes, pos: 0 }),
+            None => bail!("error[E0801]: .pfc v4 missing required section {id}"),
+        }
+    };
+    // 14 limits: declared limits must not exceed hard caps.
+    {
+        let mut r = section(14)?;
+        let count = r.count(64, 8, "limits")?;
+        let hard: [(u32, u32); 10] = [
+            (1, bl::MAX_STRING_BYTES as u32),
+            (2, bl::MAX_MODULES as u32),
+            (3, bl::MAX_FUNCTIONS as u32),
+            (4, bl::MAX_INSTRUCTIONS as u32),
+            (5, u32::from(bl::MAX_REGISTERS)),
+            (6, bl::MAX_ARRAY_LEN as u32),
+            (7, bl::MAX_TEXTURES as u32),
+            (8, bl::MAX_SIM_RESOLUTION),
+            (9, bl::MAX_RENDER_TARGETS as u32),
+            (10, bl::MAX_LAYERS as u32),
+        ];
+        for _ in 0..count {
+            let key = r.u32()?;
+            let value = r.u32()?;
+            match hard.iter().find(|(k, _)| *k == key) {
+                Some((_, cap)) if value > *cap => {
+                    bail!("error[E0801]: .pfc v4 limit {key}={value} exceeds hard cap {cap}")
+                }
+                Some(_) => {}
+                None => bail!("error[E0801]: unknown .pfc v4 limit key {key}"),
+            }
+        }
+        r.done("limits")?;
+    }
+    // 3 string table (needed by every other section).
+    let strings: Vec<String> = {
+        let mut r = section(3)?;
+        let count = r.count(bl::MAX_STRINGS, 4, "strings")?;
+        let mut strings = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = r.u32()? as usize;
+            if len > bl::MAX_STRING_BYTES {
+                bail!("error[E0801]: string of {len} bytes exceeds limit in .pfc v4");
+            }
+            let bytes = r.take(len)?;
+            strings.push(
+                String::from_utf8(bytes.to_vec())
+                    .map_err(|_| anyhow::anyhow!("error[E0801]: invalid UTF-8 string in .pfc v4"))?,
+            );
+        }
+        r.done("strings")?;
+        strings
+    };
+    let text = |index: u32| -> Result<String> {
+        strings
+            .get(index as usize)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("error[E0801]: string index {index} out of range in .pfc v4"))
+    };
+    // 2 typed constants.
+    let constants: Vec<TypedConst> = {
+        let mut r = section(2)?;
+        let count = r.count(bl::MAX_CONSTANTS, 5, "constants")?;
+        let mut constants = Vec::with_capacity(count);
+        for _ in 0..count {
+            constants.push(match r.u8()? {
+                1 => TypedConst::Float(r.f32()?),
+                2 => TypedConst::Color(r.f32s::<3>()?),
+                tag => bail!("error[E0801]: unknown constant tag {tag} in .pfc v4"),
+            });
+        }
+        r.done("constants")?;
+        constants
+    };
+    // 1 meta + 15 animation.
+    let (width, height, seed, background, name, export) = {
+        let mut r = section(1)?;
+        let width = r.u32()?;
+        let height = r.u32()?;
+        if width == 0
+            || height == 0
+            || width > 16384
+            || height > 16384
+            || u64::from(width) * u64::from(height) > (1 << 28)
+        {
+            bail!("error[E0801]: invalid resolution in .pfc: {width}x{height}");
+        }
+        let seed = r.u64()?;
+        let background = r.f32s::<3>()?;
+        let name = text(r.u32()?)?;
+        let export_text = text(r.u32()?)?;
+        r.done("meta")?;
+        (
+            width,
+            height,
+            seed,
+            background,
+            name,
+            if export_text.is_empty() {
+                None
+            } else {
+                Some(export_text)
+            },
+        )
+    };
+    let (animation, export_sequence) = {
+        let mut r = section(15)?;
+        let animation = match r.u8()? {
+            0 => None,
+            1 => {
+                let fps = r.f32()?;
+                let frames = r.u32()?;
+                if !fps.is_finite() || fps <= 0.0 || frames == 0 || frames > 100_000 {
+                    bail!("error[E0801]: invalid animation fps/frames in .pfc v4");
+                }
+                Some(AnimationSpec { fps, frames })
+            }
+            other => bail!("error[E0801]: invalid animation flag {other} in .pfc v4"),
+        };
+        let sequence_text = text(r.u32()?)?;
+        r.done("animation")?;
+        let export_sequence = if sequence_text.is_empty() {
+            None
+        } else {
+            validate_sequence_pattern(&sequence_text)?;
+            Some(sequence_text)
+        };
+        (animation, export_sequence)
+    };
+    // 4 palettes, 5 params, 6 effects, 7 metadata.
+    let palettes = {
+        let mut r = section(4)?;
+        let count = r.count(bl::MAX_PALETTES, 8, "palettes")?;
+        let mut palettes = Vec::with_capacity(count);
+        for _ in 0..count {
+            let palette_name = text(r.u32()?)?;
+            let stops = r.count(bl::MAX_PALETTE_STOPS, 12, "palette stops")?;
+            let mut values = Vec::with_capacity(stops);
+            for _ in 0..stops {
+                values.push(r.f32s::<3>()?);
+            }
+            palettes.push((palette_name, values));
+        }
+        r.done("palettes")?;
+        palettes
+    };
+    let params = {
+        let mut r = section(5)?;
+        let count = r.count(bl::MAX_PARAMS, 21, "params")?;
+        let mut params = Vec::with_capacity(count);
+        for _ in 0..count {
+            let param_name = text(r.u32()?)?;
+            let ty = text(r.u32()?)?;
+            let default = text(r.u32()?)?;
+            let [min, max] = r.f32s::<2>()?;
+            let public = r.u8()? != 0;
+            params.push(ParamInfo {
+                name: param_name,
+                public,
+                ty,
+                default,
+                min: if min.is_nan() { None } else { Some(min) },
+                max: if max.is_nan() { None } else { Some(max) },
+            });
+        }
+        r.done("params")?;
+        params
+    };
+    let effects = {
+        let mut r = section(6)?;
+        let count = r.count(bl::MAX_EFFECTS, 8, "effects")?;
+        let mut effects = Vec::with_capacity(count);
+        for _ in 0..count {
+            effects.push((text(r.u32()?)?, r.f32()?));
+        }
+        r.done("effects")?;
+        effects
+    };
+    let metadata = {
+        let mut r = section(7)?;
+        let count = r.count(bl::MAX_METADATA, 8, "metadata")?;
+        let mut metadata = Vec::with_capacity(count);
+        for _ in 0..count {
+            metadata.push((text(r.u32()?)?, text(r.u32()?)?));
+        }
+        r.done("metadata")?;
+        metadata
+    };
+    // 8 resources.
+    let (particles, simulation) = {
+        let mut r = section(8)?;
+        let palette_count = r.u32()? as usize;
+        let texture_count = r.u32()? as usize;
+        let target_count = r.u32()? as usize;
+        if palette_count != palettes.len() {
+            bail!("error[E0801]: .pfc v4 resource palette count disagrees with palettes");
+        }
+        if texture_count > bl::MAX_TEXTURES || target_count > bl::MAX_RENDER_TARGETS {
+            bail!("error[E0801]: .pfc v4 texture/render-target count exceeds limit");
+        }
+        if texture_count > 0 && features & FEATURE_TEXTURES == 0 {
+            bail!("error[E0801]: .pfc v4 declares textures without the texture feature flag");
+        }
+        if target_count > 0 && features & FEATURE_RENDER_GRAPH == 0 {
+            bail!("error[E0801]: .pfc v4 declares render targets without the render-graph feature flag");
+        }
+        let particles = match r.u8()? {
+            0 => None,
+            1 => {
+                let count = r.u32()?;
+                let particle_seed = r.u64()?;
+                let steps = r.u32()?;
+                let [size, opacity, flow] = r.f32s::<3>()?;
+                let color = r.f32s::<3>()?;
+                if count > bl::MAX_PARTICLES || steps > 10_000 {
+                    bail!("error[E0801]: particle limits exceeded in .pfc");
+                }
+                Some(ParticleSpec {
+                    count,
+                    seed: particle_seed,
+                    size,
+                    color,
+                    opacity,
+                    steps,
+                    flow,
+                })
+            }
+            other => bail!("error[E0801]: invalid particles flag {other} in .pfc v4"),
+        };
+        let simulation = match r.u8()? {
+            0 => None,
+            1 => {
+                let resolution = r.u32()?;
+                let iterations = r.u32()?;
+                let sim_seed = r.u64()?;
+                let [feed, kill] = r.f32s::<2>()?;
+                if resolution > bl::MAX_SIM_RESOLUTION || iterations > bl::MAX_SIM_ITERATIONS {
+                    bail!("error[E0801]: simulation limits exceeded in .pfc");
+                }
+                Some(SimSpec {
+                    resolution,
+                    iterations,
+                    feed,
+                    kill,
+                    seed: sim_seed,
+                })
+            }
+            other => bail!("error[E0801]: invalid simulation flag {other} in .pfc v4"),
+        };
+        r.done("resources")?;
+        (particles, simulation)
+    };
+    // 9 scene3d.
+    let scene3d = {
+        let mut r = section(9)?;
+        let scene = match r.u8()? {
+            0 => None,
+            1 => {
+                let camera_pos = r.f32s::<3>()?;
+                let camera_target = r.f32s::<3>()?;
+                let [focal, env_intensity, aperture, focus_distance] = r.f32s::<4>()?;
+                let samples = r.u32()?;
+                if !aperture.is_finite()
+                    || !(0.0..=2.0).contains(&aperture)
+                    || !focus_distance.is_finite()
+                    || focus_distance < 0.0
+                    || samples > 64
+                {
+                    bail!("error[E0801]: invalid camera aperture/focus/samples in .pfc");
+                }
+                let env_color = r.f32s::<3>()?;
+                let material_count = r.count(64, 33, "materials")?;
+                let mut materials = Vec::with_capacity(material_count);
+                for _ in 0..material_count {
+                    let material_name = text(r.u32()?)?;
+                    let base_color = r.f32s::<3>()?;
+                    let emissive = r.f32s::<3>()?;
+                    let [metallic, roughness, ior, transmission] = r.f32s::<4>()?;
+                    if !ior.is_finite()
+                        || !(1.0..=3.0).contains(&ior)
+                        || !(0.0..=1.0).contains(&transmission)
+                    {
+                        bail!("error[E0801]: invalid material ior/transmission in .pfc");
+                    }
+                    let public = r.u8()? != 0;
+                    let texture = match r.u8()? {
+                        0 => None,
+                        1 => {
+                            let registers = r.u16()?;
+                            let flags = r.u8()?;
+                            if flags > 3 {
+                                bail!("invalid texture flags in .pfc: {flags}");
+                            }
+                            let count = r.count(bl::MAX_INSTRUCTIONS, 1, "instructions")?;
+                            if registers == 0 || registers > bl::MAX_REGISTERS || count == 0 {
+                                bail!(
+                                    "error[E0801]: invalid texture program size in .pfc: \
+                                     {registers} registers, {count} instructions"
+                                );
+                            }
+                            let mut instrs = Vec::with_capacity(count);
+                            for _ in 0..count {
+                                instrs.push(decode_instr_v4(&mut r, &constants)?);
+                            }
+                            let has_height = flags & 1 != 0;
+                            let has_albedo = flags & 2 != 0;
+                            let actual_height =
+                                instrs.iter().any(|i| matches!(i, Instr::StoreOutput(0, _)));
+                            let actual_albedo =
+                                instrs.iter().any(|i| matches!(i, Instr::StoreColor(_)));
+                            if actual_height != has_height || actual_albedo != has_albedo {
+                                bail!("texture flags disagree with program in .pfc");
+                            }
+                            Some(TextureProgram {
+                                instrs,
+                                registers,
+                                has_height,
+                                has_albedo,
+                            })
+                        }
+                        other => bail!("invalid texture flag in .pfc: {other}"),
+                    };
+                    materials.push(MaterialSpec {
+                        name: material_name,
+                        public,
+                        base_color,
+                        metallic,
+                        roughness,
+                        emissive,
+                        ior,
+                        transmission,
+                        texture_stmts: Vec::new(),
+                        texture,
+                    });
+                }
+                let object_count = r.count(256, 32, "objects")?;
+                let mut objects = Vec::with_capacity(object_count);
+                for _ in 0..object_count {
+                    objects.push(Object3d {
+                        kind: text(r.u32()?)?,
+                        material: text(r.u32()?)?,
+                        position: r.f32s::<3>()?,
+                        size: r.f32s::<3>()?,
+                        radius: r.f32()?,
+                        height: r.f32()?,
+                    });
+                }
+                let light_count = r.count(64, 28, "lights")?;
+                let mut lights = Vec::with_capacity(light_count);
+                for _ in 0..light_count {
+                    lights.push(Light3d {
+                        position: r.f32s::<3>()?,
+                        color: r.f32s::<3>()?,
+                        intensity: r.f32()?,
+                    });
+                }
+                Some(Scene3d {
+                    camera_pos,
+                    camera_target,
+                    focal,
+                    aperture,
+                    focus_distance,
+                    samples,
+                    env_color,
+                    env_intensity,
+                    objects,
+                    lights,
+                    materials,
+                })
+            }
+            other => bail!("error[E0801]: invalid scene3d flag {other} in .pfc v4"),
+        };
+        r.done("scene3d")?;
+        scene
+    };
+    // 10 layers.
+    let layers = {
+        let mut r = section(10)?;
+        let count = r.count(bl::MAX_LAYERS, 15, "layers")?;
+        let mut layers = Vec::with_capacity(count);
+        for _ in 0..count {
+            let layer_name = text(r.u32()?)?;
+            let blend = text(r.u32()?)?;
+            let opacity = r.f32()?;
+            let registers = r.u16()?;
+            if registers == 0 || registers > bl::MAX_REGISTERS {
+                bail!("error[E0801]: invalid register count in .pfc: {registers}");
+            }
+            let instr_count = r.count(bl::MAX_INSTRUCTIONS, 1, "instructions")?;
+            let mut instrs = Vec::with_capacity(instr_count);
+            for _ in 0..instr_count {
+                instrs.push(decode_instr_v4(&mut r, &constants)?);
+            }
+            layers.push(Layer {
+                name: layer_name,
+                blend,
+                opacity,
+                instrs,
+                registers,
+            });
+        }
+        r.done("layers")?;
+        layers
+    };
+    // 11 functions, 12 modules, 13 source map.
+    let functions = {
+        let mut r = section(11)?;
+        let count = r.count(bl::MAX_FUNCTIONS, 8, "functions")?;
+        let mut functions = Vec::with_capacity(count);
+        for _ in 0..count {
+            functions.push((text(r.u32()?)?, text(r.u32()?)?));
+        }
+        r.done("functions")?;
+        functions
+    };
+    let modules = {
+        let mut r = section(12)?;
+        let count = r.count(bl::MAX_MODULES, 4, "modules")?;
+        let mut modules = Vec::with_capacity(count);
+        for _ in 0..count {
+            modules.push(text(r.u32()?)?);
+        }
+        r.done("modules")?;
+        modules
+    };
+    let source_map = {
+        let mut r = section(13)?;
+        let count = r.count(bl::MAX_SOURCE_MAP, 14, "source map entries")?;
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let entry = SourceMapEntry {
+                layer: r.u16()?,
+                instr: r.u32()?,
+                line: r.u32()?,
+                col: r.u32()?,
+            };
+            if entry.layer != u16::MAX {
+                match layers.get(entry.layer as usize) {
+                    Some(layer) if (entry.instr as usize) <= layer.instrs.len() => {}
+                    _ => bail!("error[E0801]: source map entry out of range in .pfc v4"),
+                }
+            }
+            entries.push(entry);
+        }
+        r.done("debug")?;
+        entries
+    };
+    let program = Program {
+        name,
+        width,
+        height,
+        seed,
+        export,
+        background,
+        layers,
+        palettes,
+        params,
+        effects,
+        metadata,
+        particles,
+        simulation,
+        animation,
+        export_sequence,
+        scene3d,
+        debug: DebugInfo {
+            modules,
+            functions,
+            source_map,
+        },
+    };
+    // Feature compatibility: contents must not need a feature
+    // the header did not declare.
+    let required = program_features(&program);
+    if required & !features != 0 {
+        bail!(
+            "error[E0801]: .pfc v4 contents require feature flags {:#x} \
+             not declared in the header",
+            required & !features
+        );
+    }
+    verify(&program)?;
+    Ok(program)
 }
 
 pub fn params_json(program: &Program) -> String {
@@ -8880,6 +10319,18 @@ pub fn inspect(program: &Program) -> String {
     out.push_str(&format!(
         "effects: {:?}\nmetadata: {:?}\n",
         program.effects, program.metadata
+    ));
+    if let Some(spec) = program.animation {
+        out.push_str(&format!(
+            "animation: {} fps, {} frames, export_sequence: {:?}\n",
+            spec.fps, spec.frames, program.export_sequence
+        ));
+    }
+    out.push_str(&format!(
+        "debug: {} modules, {} functions, {} source-map entries\n",
+        program.debug.modules.len(),
+        program.debug.functions.len(),
+        program.debug.source_map.len()
     ));
     out
 }
@@ -10453,7 +11904,7 @@ pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static
             "no: explicit error",
             "no: explicit error",
         ),
-        (".pfc v3 export", "yes", "n/a", "n/a"),
+        (".pfc v4 export (v3 reader + convert)", "yes", "n/a", "n/a"),
     ]
 }
 
@@ -12594,9 +14045,22 @@ scene "LoopPalette" {
                 "O{level} changed animation frame"
             );
         }
-        // .pfc v3 export errors clearly; nothing silently dropped.
-        let error = encode_checked(&program).expect_err("v3 must reject animation");
+        // .pfc v4 (default) carries animation; v3 export errors
+        // clearly; nothing silently dropped.
+        let v4 = encode_checked(&program).expect("v4 encodes animation");
+        assert_eq!(bytecode_version(&v4).unwrap(), BYTECODE_V4);
+        let decoded = decode(&v4).expect("v4 decodes animation");
+        assert_eq!(decoded.animation.map(|a| (a.fps, a.frames)), Some((30.0, 12)));
+        assert_eq!(decoded.export_sequence, program.export_sequence);
+        assert_eq!(
+            framebuffer_hash(&render_frame(&decoded, 7)),
+            framebuffer_hash(&render_frame(&program, 7)),
+            "v4 roundtrip frame 7 must be bit-identical"
+        );
+        let error = encode_v3_checked(&program).expect_err("v3 must reject animation");
         assert!(error.to_string().contains(".pfc v3"), "{error}");
+        let error = convert_bytes(&v4, BYTECODE_V3).expect_err("v4->v3 animation unsafe");
+        assert!(error.to_string().contains("cannot convert"), "{error}");
         // time/frame/fps without a declaration: frame 0, fps 30.
         let plain = compile(
             "scene \"t\" { resolution 4 x 4; layer m { \
@@ -12605,8 +14069,13 @@ scene "LoopPalette" {
         .unwrap();
         assert_eq!(program_fps(&plain), 30.0);
         assert_eq!(frame_time(&plain, 30), 1.0);
-        let error = encode_checked(&plain).expect_err("v3 must reject time inputs");
+        let error = encode_v3_checked(&plain).expect_err("v3 must reject time inputs");
         assert!(error.to_string().contains("time/frame/fps"), "{error}");
+        let decoded = decode(&encode_checked(&plain).unwrap()).expect("v4 time inputs");
+        assert_eq!(
+            framebuffer_hash(&render_frame(&decoded, 30)),
+            framebuffer_hash(&render_frame(&plain, 30))
+        );
         // Helpers: exact curve values at known points.
         assert_pixel_source(
             "scene \"t\" { resolution 1 x 1; layer m { \
@@ -12652,5 +14121,87 @@ scene "LoopPalette" {
         let wgsl = emit_wgsl(&program).expect("WGSL animation");
         assert!(wgsl.contains("uniforms.time"), "WGSL time uniform");
         assert!(wgsl.contains("uniforms.frame"), "WGSL frame uniform");
+    }
+
+    #[test]
+    fn bytecode_v4_roundtrip_convert_and_hardening() {
+        let source = "fn wave(p: vec2) -> float { return sin(p.x * 3.0); }\n\
+            scene \"V4\" { resolution 32 x 18; seed 7; \
+            palette warm { #000000, #FF8800, #FFFFFF } \
+            layer main { let t = wave(uv); \
+            color = gradient(warm, t * 0.5 + 0.5); } export \"v4.png\"; }";
+        let program = compile(source).expect("compile");
+        assert!(!program.debug.functions.is_empty(), "function table");
+        assert!(!program.debug.source_map.is_empty(), "source map");
+        // v4 default roundtrip: pixels + debug survive.
+        let v4 = encode_checked(&program).expect("encode v4");
+        assert_eq!(bytecode_version(&v4).unwrap(), 4);
+        let decoded = decode(&v4).expect("decode v4");
+        assert_eq!(decoded.debug.functions, program.debug.functions);
+        assert_eq!(decoded.debug.source_map, program.debug.source_map);
+        assert_eq!(
+            framebuffer_hash(&render(&decoded)),
+            framebuffer_hash(&render(&program))
+        );
+        // v3 fixture from the v3 encoder path: still decodes,
+        // converts to v4, and renders identically.
+        let v3 = encode_v3_checked(&program).expect("encode v3");
+        assert_eq!(bytecode_version(&v3).unwrap(), 3);
+        let from_v3 = decode(&v3).expect("decode v3 fixture");
+        assert!(from_v3.debug.functions.is_empty(), "v3 has no debug");
+        assert_eq!(
+            framebuffer_hash(&render(&from_v3)),
+            framebuffer_hash(&render(&program))
+        );
+        let converted = convert_bytes(&v3, BYTECODE_V4).expect("v3 -> v4");
+        assert_eq!(bytecode_version(&converted).unwrap(), 4);
+        assert_eq!(
+            framebuffer_hash(&render(&decode(&converted).unwrap())),
+            framebuffer_hash(&render(&program))
+        );
+        let back = convert_bytes(&converted, BYTECODE_V3).expect("v4 -> v3 plain");
+        assert_eq!(bytecode_version(&back).unwrap(), 3);
+        // Hardening: truncation, payload-length lies, unknown
+        // feature flags and section-count overflow all reject.
+        assert!(decode(&v4[..v4.len() - 10]).is_err(), "truncated");
+        let mut corrupt = v4.clone();
+        corrupt[40] ^= 0xff;
+        assert!(decode(&corrupt).is_err(), "checksum");
+        let resign = |bytes: &mut Vec<u8>| {
+            let len = bytes.len();
+            let hash = blake3::hash(&bytes[..len - 32]);
+            bytes[len - 32..].copy_from_slice(hash.as_bytes());
+        };
+        let mut bad_payload = v4.clone();
+        bad_payload[24..32].copy_from_slice(&u64::MAX.to_le_bytes());
+        resign(&mut bad_payload);
+        let error = decode(&bad_payload).expect_err("payload length lie");
+        assert!(error.to_string().contains("payload length"), "{error}");
+        let mut bad_feature = v4.clone();
+        bad_feature[8..12].copy_from_slice(&(1u32 << 30).to_le_bytes());
+        resign(&mut bad_feature);
+        let error = decode(&bad_feature).expect_err("unknown feature");
+        assert!(error.to_string().contains("feature"), "{error}");
+        // Definite initialization: hand-built layer reading an
+        // unwritten register must fail verification.
+        let mut broken = compile(source).unwrap();
+        broken.layers[0].instrs = vec![
+            Instr::Move(1, 0),
+            Instr::StoreColor(1),
+        ];
+        broken.layers[0].registers = 2;
+        let error = encode_checked(&broken).expect_err("uninitialized read");
+        assert!(
+            error.to_string().contains("before"),
+            "{error}"
+        );
+        // Builtin argc: sin with zero arguments rejects.
+        let mut broken = compile(source).unwrap();
+        broken.layers[0].instrs = vec![
+            Instr::CallBuiltin(0, 0, [0; 4], 0),
+            Instr::StoreColor(0),
+        ];
+        broken.layers[0].registers = 1;
+        assert!(encode_checked(&broken).is_err(), "builtin argc");
     }
 }

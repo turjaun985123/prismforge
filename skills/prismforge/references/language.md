@@ -98,8 +98,9 @@ Cranelift builtins except noise family/random/palette/field/mod
 Animation: `animation { fps 30; frames 90; }`,
 `export_sequence "frames/frame-{frame:04}.png";`, inputs
 time/frame/fps (time=frame/fps exact), helpers ease_*/keyframe/
-pulse/loop_time/pingpong. CLI --frame/--frames A..B. .pfc v3
-export errors clearly.
+pulse/loop_time/pingpong. CLI --frame/--frames A..B. .pfc v4
+default compile carries animation; --format v3 fails clearly;
+convert --to v4 migrates legacy files.
 
 ## Standard library
 
