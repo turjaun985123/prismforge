@@ -467,8 +467,10 @@ mod tests {
 
     #[test]
     fn compile_error_captured_as_diagnostics() {
-        let mut state = StudioState::default();
-        state.source = "scene \"Broken\" { layer main { color = ; } }".to_string();
+        let mut state = StudioState {
+            source: "scene \"Broken\" { layer main { color = ; } }".to_string(),
+            ..Default::default()
+        };
         state.run();
         let diagnostics = state.diagnostics.expect("diagnostics captured");
         assert!(!diagnostics.is_empty());
