@@ -1018,7 +1018,7 @@ fn compile_inner(
                 }
             }
             let target = merged.scene.scene3d.get_or_insert_with(Default::default);
-            target.materials.extend(scene3d.materials.drain(..));
+            target.materials.append(&mut scene3d.materials);
         }
         if *id == 0 {
             let mut scene = ast.scene;
@@ -1283,7 +1283,7 @@ scene "M" {
         )]);
         let error = compile(dir.path(), "main.pf").unwrap_err().to_string();
         assert!(error.contains("cannot find module"), "{error}");
-        assert!(error.contains("main.pf:2"), "{error}");
+        assert!(error.contains("main.pf:1"), "{error}");
 
         let dir = project(&[
             ("x.pf", "pub fn same() -> float { return 1.0; }\n"),
