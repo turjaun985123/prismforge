@@ -39,13 +39,11 @@ impl SourceFile {
         let mut offset = 0usize;
         for (index, text) in self.text.split_inclusive('\n').enumerate() {
             if index as u32 == line {
-                let mut col = 0u32;
-                for ch in text.chars() {
-                    if col >= character || ch == '\n' {
+                for (col, ch) in text.chars().enumerate() {
+                    if col as u32 >= character || ch == '\n' {
                         break;
                     }
                     offset += ch.len_utf8();
-                    col += 1;
                 }
                 return offset.min(self.text.len());
             }

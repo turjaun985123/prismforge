@@ -76,7 +76,7 @@ pub fn from_compiler_message(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut current: Option<(Option<String>, String)> = None;
-    let mut flush = |current: &mut Option<(Option<String>, String)>,
+    let flush = |current: &mut Option<(Option<String>, String)>,
                      location: Option<(u32, u32)>,
                      diagnostics: &mut Vec<Diagnostic>| {
         if let Some((code, message)) = current.take() {

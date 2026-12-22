@@ -97,6 +97,7 @@ fn location_json(analysis: &Analysis, uri: &str, span: crate::script::Span) -> V
 // Language features over the shared frontend analysis
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 fn completion_items(source: &str) -> Value {
     completion_items_at(&analyze("untitled.pf", source), "", 0, 0)
 }

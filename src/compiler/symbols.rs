@@ -110,7 +110,7 @@ fn sym_at(tokens: &[Token], index: usize, symbol: char) -> bool {
 /// Build symbols + resolved occurrences. `ast` (when the document
 /// parses) enriches function/param details from the real parser;
 /// the token scan keeps declarations available mid-edit.
-pub fn build(
+pub(crate) fn build(
     source_len: usize,
     tokens: &[Token],
     ast: Option<&ProgramAst>,
