@@ -177,18 +177,16 @@ pub fn render_gpu(id: &str, settings: &RenderSettings) -> Result<Framebuffer> {
 }
 
 async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::all(),
-        ..Default::default()
-    });
+    let instance = wgpu::Instance::default();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
+            ..Default::default()
         })
         .await
-        .ok_or_else(|| anyhow::anyhow!("no GPU adapter available on this machine"))?;
+        .map_err(|e| anyhow::anyhow!("no GPU adapter available on this machine: {e}"))?;
     let info = adapter.get_info();
     eprintln!(
         "GPU adapter: {} ({:?}, {:?})",
@@ -201,6 +199,7 @@ async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::default(),
+                ..Default::default()
             },
             None,
         )
@@ -272,7 +271,7 @@ async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    device.poll(wgpu::Maintain::Wait);
+    let _ = device.poll(wgpu::PollType::Wait);
     receiver
         .recv()
         .map_err(|_| anyhow::anyhow!("GPU readback channel closed"))??;
