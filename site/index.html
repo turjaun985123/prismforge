@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismForge — procedural image engine &amp; PrismScript compiler</title>
+<meta name="description" content="Deterministic procedural image creation in Rust: 100 generators, the PrismScript language and compiler, CPU/JIT/GPU backends, Studio and LSP.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 60 54H4Z' fill='none' stroke='%23ffce62' stroke-width='4'/%3E%3Cpath d='M32 4 44 54M32 4 20 54' stroke='%2300daff' stroke-width='3'/%3E%3C/svg%3E">
+</head>
+<body>
+<header><nav>
+  <a class="logo" href="index.html">
+    <svg width="34" height="34" viewBox="0 0 64 64"><path d="M32 4 60 54H4Z" fill="none" stroke="#ffce62" stroke-width="4"/><path d="M32 4 44 54M32 4 20 54" stroke="#00daff" stroke-width="3"/></svg>
+    <b>PrismForge</b>
+  </a>
+  <a href="#features">Features</a>
+  <a href="#gallery">Generators</a>
+  <a href="#language">PrismScript</a>
+  <a href="playground.html">Playground</a>
+  <span class="spacer"></span>
+  <a href="https://github.com/turjaun985123/prismforge">GitHub</a>
+  <a class="btn primary" href="https://github.com/turjaun985123/prismforge/releases/latest">Download v1.1.0</a>
+</nav></header>
+<main>
+  <div class="hero">
+    <h1>Every pixel,<br><span class="grad">mathematically forged.</span></h1>
+    <p>PrismForge is a deterministic procedural image engine in Rust — 100 generators,
+       and <b>PrismScript</b>, a real programming language with its own compiler, bytecode,
+       VM, JIT and GPU backends. No image models. No stock photos. Pure mathematics.</p>
+    <div class="row">
+      <a class="btn primary" href="playground.html">Open the live playground</a>
+      <a class="btn" href="https://github.com/turjaun985123/prismforge/releases/latest">Get the release</a>
+    </div>
+    <canvas id="hero-art" class="hero-art" width="960" height="540"></canvas>
+    <p style="font-size:.9rem">The image above was just rendered in your browser by the actual
+       PrismScript compiler, compiled to WebAssembly.</p>
+  </div>
+
+  <section id="features">
+    <h2>One engine, <span class="grad">four backends</span></h2>
+    <p class="lede">Write a <code>.pf</code> program once; run it on the register VM, the
+       Cranelift JIT, the GPU via generated WGSL — or right here in the browser.</p>
+    <div class="grid">
+      <div class="card">
+        <svg viewBox="0 0 24 24"><path d="M12 2 22 20H2Z"/><path d="M12 2v18"/></svg>
+        <h3>100 generators</h3>
+        <p>Luxury materials, cosmic scenes, SDF ray-marched 3D, particles, reaction-diffusion —
+           each with its own artistic identity, deterministic by seed.</p>
+      </div>
+      <div class="card">
+        <svg viewBox="0 0 24 24"><path d="M8 6 3 12l5 6M16 6l5 6-5 6"/></svg>
+        <h3>PrismScript compiler</h3>
+        <p>Lexer, parser, static types, optimizer, portable <code>.pfc</code> bytecode with a
+           verifier, layers and blend modes, materials, 3D scenes, simulations.</p>
+      </div>
+      <div class="card">
+        <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>
+        <h3>CPU · JIT · GPU</h3>
+        <p>Row-parallel VM, Cranelift native JIT (byte-identical output, measured), and wgpu
+           compute with WGSL generated from the same IR.</p>
+      </div>
+      <div class="card">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+        <h3>Studio &amp; LSP</h3>
+        <p>Web studio, native egui desktop studio, and a full language server: completion,
+           definition, rename, formatting, signature help.</p>
+      </div>
+      <div class="card">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+        <h3>Deterministic</h3>
+        <p>Same seed, same image — on every backend, every machine. Batch rendering with
+           resume, similarity detection, manifests and stock metadata.</p>
+      </div>
+      <div class="card">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 19h16"/></svg>
+        <h3>Offline &amp; free</h3>
+        <p>MIT licensed, fully offline after install. JPEG, PNG, WebP, TIFF, BMP export up to
+           print resolution.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="gallery">
+    <h2>The <span class="grad">100 generators</span></h2>
+    <p class="lede">Rendered fresh by CI for this page. Filter by category:</p>
+    <div class="filters" id="filters"></div>
+    <div class="gallery" id="gallery-grid"></div>
+  </section>
+
+  <section id="language">
+    <h2>PrismScript, <span class="grad">a language for light</span></h2>
+    <p class="lede">Change a formula, change the image — no Rust recompilation.
+       Try this exact program in the <a href="playground.html" style="color:var(--gold)">playground</a>.</p>
+    <pre>param density: float = 0.75 range(0.0, 1.0);
+
+scene "Nebula" {
+    resolution 1280 x 720;
+    seed 4242;
+    background #03040F;
+    palette cosmic { #03040F, #2A1A5E, #7A3FA0, #FF9E7A, #FFF3E0 }
+
+    layer clouds {
+        let q = domain_warp(centered_uv * 1.8, 2.2);
+        let n = fbm(q * 2.4, octaves: 7);
+        color = gradient(cosmic, clamp(n * density + 0.18, 0.0, 1.0));
+    }
+    layer stars {
+        blend screen;
+        let cell = vec2(floor(uv.x * 420.0), floor(uv.y * 240.0));
+        let star = step(0.998, random(cell, seed));
+        color = rgb(star, star, star * 0.9);
+    }
+    effects { bloom(0.35); vignette(0.2); }
+    export "nebula.png";
+}</pre>
+  </section>
+
+  <section id="install">
+    <h2>Install &amp; run</h2>
+    <p class="lede">Linux x86_64 binaries on the
+       <a href="https://github.com/turjaun985123/prismforge/releases/latest" style="color:var(--gold)">releases page</a>,
+       or build from source:</p>
+    <pre>git clone https://github.com/turjaun985123/prismforge
+cd prismforge
+cargo build --release
+
+./target/release/prismforge list
+./target/release/prismforge render --design obsidian-gold --resolution 3840x2160
+./target/release/prismforge run examples/nebula.pf
+./target/release/prismforge compile examples/nebula.pf -o nebula.pfc
+./target/release/prismforge serve --port 7878   # web studio</pre>
+  </section>
+</main>
+<footer>
+  PrismForge v1.1.0 · MIT · Every image on this page was procedurally generated by PrismForge itself.
+</footer>
+<script src="playground.js"></script>
+<script>
+fetch("gallery.json").then(r => r.json()).then(items => {
+  const grid = document.getElementById("gallery-grid");
+  const filters = document.getElementById("filters");
+  const categories = ["all", ...new Set(items.map(i => i.category))];
+  function show(category) {
+    grid.innerHTML = "";
+    for (const item of items) {
+      if (category !== "all" && item.category !== category) continue;
+      const figure = document.createElement("figure");
+      figure.innerHTML = `<img loading="lazy" src="${item.image}" alt="${item.id}">
+        <figcaption><b>${item.id}</b>${item.category}</figcaption>`;
+      grid.appendChild(figure);
+    }
+    for (const button of filters.children)
+      button.classList.toggle("active", button.textContent === category);
+  }
+  for (const category of categories) {
+    const button = document.createElement("button");
+    button.textContent = category;
+    button.onclick = () => show(category);
+    filters.appendChild(button);
+  }
+  show("all");
+}).catch(() => {
+  document.getElementById("gallery-grid").innerHTML =
+    "<p style='color:var(--muted)'>Gallery renders during deployment.</p>";
+});
+</script>
+</body>
+</html>

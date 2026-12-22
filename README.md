@@ -1,5 +1,13 @@
 # PrismForge
 
+[![CI Core](https://github.com/turjaun985123/prismforge/actions/workflows/ci-core.yml/badge.svg)](https://github.com/turjaun985123/prismforge/actions/workflows/ci-core.yml)
+[![GitHub Pages](https://github.com/turjaun985123/prismforge/actions/workflows/pages.yml/badge.svg)](https://turjaun985123.github.io/prismforge/)
+[![Release](https://img.shields.io/github/v/release/turjaun985123/prismforge)](https://github.com/turjaun985123/prismforge/releases/latest)
+
+**Website:** https://turjaun985123.github.io/prismforge/ ·
+**Live playground:** https://turjaun985123.github.io/prismforge/playground.html ·
+**Download:** https://github.com/turjaun985123/prismforge/releases/latest
+
 A deterministic procedural image creation engine written in Rust. PrismForge
 creates original, high-resolution artwork from mathematical formulas,
 procedural noise, domain warping, layered composition and linear-RGB
@@ -11,7 +19,7 @@ the same image, on any thread count and any tile size.
 
 ## Status
 
-**V2 PrismScript is complete (Milestones 1-9, v1.0.0):** write `.pf`
+**v1.1.0 — V2 PrismScript complete (Milestones 1-9) plus JIT, material texture shading, refraction/DOF, full LSP and desktop Studio:** write `.pf`
 programs, compile to `.pfc` bytecode, render on CPU VM or GPU (WGSL).
 See `docs/language-reference.md`, `examples/` (50 programs), and
 `DEVELOPMENT_STATUS.md` for the honest feature matrix.

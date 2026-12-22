@@ -1,0 +1,84 @@
+name: GitHub Pages (website + playground)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "src/**"
+      - "examples/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build site + WASM playground
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pages
+      - name: Build playground WASM (real compiler)
+        run: |
+          cargo build --release --lib --target wasm32-unknown-unknown
+          ls -lh target/wasm32-unknown-unknown/release/prismforge.wasm
+      - name: WASM smoke test in Node
+        run: node site/smoke.mjs target/wasm32-unknown-unknown/release/prismforge.wasm
+      - name: Build CLI and render gallery (CI-generated, never committed)
+        run: |
+          cargo build --release
+          ./target/release/prismforge preview \
+            --output site/gallery --resolution 640x360 \
+            --seed 82931 --overwrite
+          ./target/release/prismforge list > /tmp/list.txt
+          python3 - <<'PY'
+          import json, os, re
+          items = []
+          for line in open('/tmp/list.txt'):
+              m = re.match(r'^(\S+)\s+\[([^\]]+)\]\s+(.*)$', line)
+              if not m:
+                  continue
+              gid, category, name = m.group(1), m.group(2).strip(), m.group(3).strip()
+              image = next((f for f in sorted(os.listdir('site/gallery'))
+                            if f.startswith(gid + '_') and f.endswith('.jpg')), None)
+              if image:
+                  items.append({"id": gid, "category": category, "name": name,
+                                "image": f"gallery/{image}"})
+          assert len(items) >= 100, f"only {len(items)} gallery items"
+          json.dump(items, open('site/gallery.json', 'w'))
+          print(f"gallery: {len(items)} generators")
+          PY
+          rm -f site/gallery/*.json site/gallery/*.csv
+          cp target/wasm32-unknown-unknown/release/prismforge.wasm site/prismforge.wasm
+          ls -lh site site/gallery | head -30
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

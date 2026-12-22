@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismForge Playground — PrismScript in your browser</title>
+<meta name="description" content="Write PrismScript and render it live with the real PrismForge compiler, compiled to WebAssembly.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 60 54H4Z' fill='none' stroke='%23ffce62' stroke-width='4'/%3E%3Cpath d='M32 4 44 54M32 4 20 54' stroke='%2300daff' stroke-width='3'/%3E%3C/svg%3E">
+</head>
+<body>
+<header><nav>
+  <a class="logo" href="index.html">
+    <svg width="34" height="34" viewBox="0 0 64 64"><path d="M32 4 60 54H4Z" fill="none" stroke="#ffce62" stroke-width="4"/><path d="M32 4 44 54M32 4 20 54" stroke="#00daff" stroke-width="3"/></svg>
+    <b>PrismForge</b>
+  </a>
+  <a href="index.html#features">Features</a>
+  <a href="index.html#gallery">Generators</a>
+  <a href="playground.html">Playground</a>
+  <span class="spacer"></span>
+  <a href="https://github.com/turjaun985123/prismforge">GitHub</a>
+  <a class="btn primary" href="https://github.com/turjaun985123/prismforge/releases/latest">Download v1.1.0</a>
+</nav></header>
+<main>
+  <section>
+    <h2>Live <span class="grad">playground</span></h2>
+    <p class="lede">The real PrismScript compiler and VM, compiled to WebAssembly.
+       Edit the code — it recompiles and re-renders as you type. Parameters declared
+       with <code>param</code> become sliders.</p>
+    <div class="play">
+      <div>
+        <div class="toolbar">
+          <label for="preset">Example</label>
+          <select id="preset">
+            <option value="nebula">Nebula (param + palette)</option>
+            <option value="marble">Warped marble (fn + param)</option>
+            <option value="energy">Energy waves</option>
+            <option value="rings">Glow rings</option>
+            <option value="sunset">Sunset</option>
+            <option value="first">First image</option>
+          </select>
+          <label for="resolution">Resolution</label>
+          <select id="resolution">
+            <option value="640x360">640 × 360</option>
+            <option value="960x540" selected>960 × 540</option>
+            <option value="1280x720">1280 × 720</option>
+          </select>
+          <button class="btn primary" id="run">Run</button>
+        </div>
+        <textarea id="editor" spellcheck="false"></textarea>
+        <div id="params"></div>
+        <div id="diagnostics"></div>
+      </div>
+      <div>
+        <canvas id="preview" width="960" height="540"></canvas>
+        <div class="toolbar">
+          <span id="status">Loading…</span>
+          <span style="flex:1"></span>
+          <button class="btn" id="download">Download PNG</button>
+        </div>
+        <p style="color:var(--muted);font-size:.94rem">
+          Same compiler as the CLI: <code>prismforge run scene.pf</code> produces the
+          identical image on CPU, JIT and GPU backends.
+        </p>
+      </div>
+    </div>
+  </section>
+</main>
+<footer>PrismForge v1.1.0 · MIT · Rendered locally in your browser — nothing leaves your machine.</footer>
+<script src="playground.js"></script>
+</body>
+</html>

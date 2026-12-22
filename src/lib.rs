@@ -25,6 +25,8 @@ pub mod script;
 pub mod sdf;
 pub mod serve;
 pub mod similarity;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 #[cfg(feature = "studio-desktop")]
 pub mod studio_desktop;
 

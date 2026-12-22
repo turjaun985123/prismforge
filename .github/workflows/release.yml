@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.1.0)"
+        required: true
+        default: "v1.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: build and publish release assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+      - name: Build binaries
+        run: |
+          mkdir -p dist
+          cargo build --release
+          cp target/release/prismforge dist/prismforge-linux-x86_64
+          cargo build --release --features gpu,jit
+          cp target/release/prismforge dist/prismforge-linux-x86_64-gpu-jit
+          cargo build --release --features studio-desktop --bin prismforge-studio
+          cp target/release/prismforge-studio dist/prismforge-studio-linux-x86_64
+          ./dist/prismforge-linux-x86_64 --version || ./dist/prismforge-linux-x86_64 doctor | head -3
+          ls -lh dist
+      - name: Package examples and checksums
+        run: |
+          zip -qr dist/prismforge-examples.zip examples docs README.md CHANGELOG.md LICENSE
+          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: PrismForge ${{ inputs.tag || github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          files: dist/*
+          fail_on_unmatched_files: true

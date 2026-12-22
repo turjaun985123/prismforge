@@ -4477,6 +4477,42 @@ pub fn render(program: &Program) -> Framebuffer {
     render_scaled(program, program.width, program.height)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_row(
+    ctx: &ExecContext,
+    program: &Program,
+    width: u32,
+    height: u32,
+    aspect: f32,
+    y: usize,
+    row: &mut [LinearRgb],
+) {
+    for (x, pixel) in row.iter_mut().enumerate() {
+        let u = (x as f32 + 0.5) / width as f32;
+        let v = (y as f32 + 0.5) / height as f32;
+        let mut color = match &program.scene3d {
+            Some(scene) if !scene.objects.is_empty() => {
+                render_scene3d_pixel(ctx, scene, u, v, aspect, x as u32, y as u32)
+            }
+            _ => LinearRgb::new(
+                program.background[0],
+                program.background[1],
+                program.background[2],
+            ),
+        };
+        for layer in &program.layers {
+            let (layer_color, layer_alpha) = execute_layer(ctx, layer, u, v, aspect, None);
+            color = blend_pixel(
+                color,
+                layer_color,
+                &layer.blend,
+                layer.opacity * layer_alpha,
+            );
+        }
+        *pixel = color;
+    }
+}
+
 pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
@@ -4487,36 +4523,20 @@ pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer 
         field_res,
     };
     let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
-    use rayon::prelude::*;
-    pixels
-        .par_chunks_mut(width as usize)
-        .enumerate()
-        .for_each(|(y, row)| {
-            for (x, pixel) in row.iter_mut().enumerate() {
-                let u = (x as f32 + 0.5) / width as f32;
-                let v = (y as f32 + 0.5) / height as f32;
-                let mut color = match &program.scene3d {
-                    Some(scene) if !scene.objects.is_empty() => {
-                        render_scene3d_pixel(&ctx, scene, u, v, aspect, x as u32, y as u32)
-                    }
-                    _ => LinearRgb::new(
-                        program.background[0],
-                        program.background[1],
-                        program.background[2],
-                    ),
-                };
-                for layer in &program.layers {
-                    let (layer_color, layer_alpha) = execute_layer(&ctx, layer, u, v, aspect, None);
-                    color = blend_pixel(
-                        color,
-                        layer_color,
-                        &layer.blend,
-                        layer.opacity * layer_alpha,
-                    );
-                }
-                *pixel = color;
-            }
-        });
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        pixels
+            .par_chunks_mut(width as usize)
+            .enumerate()
+            .for_each(|(y, row)| render_row(&ctx, program, width, height, aspect, y, row));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        for (y, row) in pixels.chunks_mut(width as usize).enumerate() {
+            render_row(&ctx, program, width, height, aspect, y, row);
+        }
+    }
     let mut fb = Framebuffer {
         width,
         height,
@@ -4634,7 +4654,7 @@ pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer 
                 program.background[2],
             );
             for layer in &program.layers {
-                let (layer_color, layer_alpha) = execute_layer(&ctx, layer, u, v, aspect, None);
+                let (layer_color, layer_alpha) = execute_layer(ctx, layer, u, v, aspect, None);
                 color = blend_pixel(
                     color,
                     layer_color,
@@ -4665,7 +4685,7 @@ pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {
     let mut out = format!("Pixel: ({x}, {y})\nuv = vec2({u:.5}, {v:.5})\n");
     for layer in &program.layers {
         let mut trace = Vec::new();
-        let (color, alpha) = execute_layer(&ctx, layer, u, v, aspect, Some(&mut trace));
+        let (color, alpha) = execute_layer(ctx, layer, u, v, aspect, Some(&mut trace));
         out.push_str(&format!(
             "layer {} color = linear_rgb({:.5}, {:.5}, {:.5}) alpha = {alpha:.5}\n",
             layer.name, color.r, color.g, color.b
