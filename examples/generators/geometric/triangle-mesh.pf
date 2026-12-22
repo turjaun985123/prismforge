@@ -23,9 +23,9 @@ fn shade(u: float, v: float) -> color {
             let tone = hash2(vec2(cx * 3 + upper, cy * 5));
             let grad = fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0, 25261.0);
             let edge = max(max(smoothstep(0.03, 0.0, abs((fx + fy - 1.0))), smoothstep(0.03, 0.0, min(fx, 1.0 - fx))), smoothstep(0.03, 0.0, min(fy, 1.0 - fy)));
-            var color = gradient(main, clamp(grad * 0.75 + tone * 0.35, 0.0, 1.0));
-            color = mix(color, gradient(main, 0.95), edge * 0.5);
-    return color;
+            var col = gradient(main, clamp(grad * 0.75 + tone * 0.35, 0.0, 1.0));
+            col = mix(col, gradient(main, 0.95), edge * 0.5);
+    return col;
 }
 
 scene "Triangle Mesh" {

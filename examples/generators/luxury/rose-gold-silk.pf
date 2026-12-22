@@ -51,13 +51,13 @@ fn shade(u: float, v: float) -> color {
     let streaks = noise(vec2(px * 6.0, py * 220.0), 20903.0);
     let sheen = crest * (0.55 + 0.45 * streaks) * complexity;
     let t = clamp(0.30 + height * 0.34 + diffuse * 0.16, 0.0, 1.0);
-    var color = gradient(main, t);
-    color = color * (0.62 + 0.55 * diffuse);
-    color = color + gradient(main, 0.98) * sheen * 0.42;
+    var col = gradient(main, t);
+    col = col * (0.62 + 0.55 * diffuse);
+    col = col + gradient(main, 0.98) * sheen * 0.42;
     // Soft shadow in fold valleys.
     let valley = smoothstep(-0.35, -0.95, height);
-    color = color * (1.0 - valley * 0.35);
-    return color;
+    col = col * (1.0 - valley * 0.35);
+    return col;
 }
 
 scene "Rose Gold Silk" {

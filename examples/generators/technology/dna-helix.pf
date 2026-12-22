@@ -11,9 +11,9 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    let color = gradient(main, clamp(0.04 + v * 0.08, 0.0, 1.0));
+    let col = gradient(main, clamp(0.04 + v * 0.08, 0.0, 1.0));
     let d = field_sample(density, vec2(u, v));
-    return color + gradient(main, 0.80) * d * 1.7 + gradient(main, 0.97) * pow(d, 2.0) * 0.8;
+    return col + gradient(main, 0.80) * d * 1.7 + gradient(main, 0.97) * pow(d, 2.0) * 0.8;
 }
 
 scene "DNA Helix" {

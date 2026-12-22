@@ -281,14 +281,14 @@ fn shade(u: float, v: float) -> color {
     let reflection = gradient(main, env_t) * fresnel * (0.15 + material.metalness * 0.85);
 
     let light = sky * ao + diffuse_key * 1.15 + diffuse_fill;
-    var color = albedo * light * (1.0 - material.metalness * 0.45)
+    var col = albedo * light * (1.0 - material.metalness * 0.45)
         + gradient(main, 0.97) * specular
         + reflection
         + albedo * material.emissive;
 
     let fog_amount = 1.0 - exp(-t * fog_density());
-    color = mix(color, background, clamp(fog_amount, 0.0, 1.0));
-    return color;
+    col = mix(col, background, clamp(fog_amount, 0.0, 1.0));
+    return col;
 }
 
 scene "Spiral Staircase" {

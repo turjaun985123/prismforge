@@ -37,8 +37,8 @@ fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> 
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.06 + v * 0.35, 0.0, 1.0));
-    color = color
+    var col = gradient(main, clamp(0.06 + v * 0.35, 0.0, 1.0));
+    col = col
         + gradient(main, 0.95)
             * star_field(u, v, 80.0, 0.99, 37166.0)
             * (1.0 - v);
@@ -57,9 +57,9 @@ fn shade(u: float, v: float) -> color {
         let lines = max(max(line_x, line_z), contour);
         let fade = clamp(depth * 2.2, 0.0, 1.0) * (1.0 - depth * 0.25);
         let ground = gradient(main, 0.10 + elevation * 0.30);
-        color = ground + gradient(main, 0.85) * lines * fade * 0.9;
+        col = ground + gradient(main, 0.85) * lines * fade * 0.9;
     }
-    return color;
+    return col;
 }
 
 scene "Wireframe Terrain" {

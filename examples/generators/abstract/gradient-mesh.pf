@@ -11,7 +11,7 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, 0.5);
+    var col = gradient(main, 0.5);
     var total = 0.0;
     var acc = rgb(0.0, 0.0, 0.0);
     for i in 0..7 {
@@ -23,9 +23,9 @@ fn shade(u: float, v: float) -> color {
         total += w;
     }
     if total > 0.001 {
-        color = acc * (1.0 / total);
+        col = acc * (1.0 / total);
     }
-    return color;
+    return col;
 }
 
 scene "Gradient Mesh" {

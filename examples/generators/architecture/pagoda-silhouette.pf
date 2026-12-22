@@ -11,10 +11,10 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.55 - v * 0.45, 0.0, 1.0));
+    var col = gradient(main, clamp(0.55 - v * 0.45, 0.0, 1.0));
     let moon_d = length(vec2(((u - 0.68) * aspect), v - 0.26));
-    color = mix(color, gradient(main, 0.95), smoothstep(0.13, 0.125, moon_d));
-    color = color + gradient(main, 0.90) * exp((-moon_d * moon_d * 22.0)) * 0.35;
+    col = mix(col, gradient(main, 0.95), smoothstep(0.13, 0.125, moon_d));
+    col = col + gradient(main, 0.90) * exp((-moon_d * moon_d * 22.0)) * 0.35;
     // Tiered roofs.
     var silhouette = 0.0;
     for i in 0..5 {
@@ -33,11 +33,11 @@ fn shade(u: float, v: float) -> color {
         * smoothstep(0.26, 0.25, v)
         * smoothstep(0.10, 0.11, v);
     silhouette = max(silhouette, spire);
-    color = mix(color, gradient(main, 0.04), silhouette);
+    col = mix(col, gradient(main, 0.04), silhouette);
     let ground = smoothstep(0.84, 0.85, v);
-    color = mix(color, gradient(main, 0.03), ground);
+    col = mix(col, gradient(main, 0.03), ground);
 
-    return color;
+    return col;
 }
 
 scene "Pagoda Silhouette" {

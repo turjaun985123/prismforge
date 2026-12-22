@@ -70,24 +70,24 @@ fn shade(u: float, v: float) -> color {
     let density = fbm(vec2(wx * 1.8, wy * 1.8), 6.0, 56853.0);
     let detail = fbm(vec2(wx * 5.0 + 7.0, wy * 5.0), 5.0, 56854.0);
     let gas = clamp((density * 0.78 + detail * 0.42 - 0.40) * 1.9, 0.0, 1.0);
-    var color = gradient(main, 0.01 + gas * 0.50) * (0.55 + gas * 0.65);
+    var col = gradient(main, 0.01 + gas * 0.50) * (0.55 + gas * 0.65);
     // Bright emission cores where ridged field crests inside dense gas.
     let core_field = ridged(vec2(wx * 2.6, wy * 2.6), 5.0, 49198.0);
     let core = smoothstep(0.78, 0.98, core_field) * gas;
-    color = color + gradient(main, 0.85) * core * 1.1 * complexity;
+    col = col + gradient(main, 0.85) * core * 1.1 * complexity;
     // Dark dust lanes carved through the gas.
     let dust = smoothstep(
         0.62,
         0.85,
         fbm(vec2(wx * 3.2 + 13.0, wy * 3.2), 5.0, 53335.0)
     );
-    color = color * (1.0 - dust * gas * 0.55);
+    col = col * (1.0 - dust * gas * 0.55);
     // Two star populations, dimmed inside dense gas.
     let stars = star_field(u, v, 55.0, 0.16, 22434.0)
         + 0.7 * star_field(u, v, 120.0, 0.10, 22451.0);
-    color = color
+    col = col
         + rgb(0.9, 0.93, 1.0) * (stars * 0.5 * (1.0 - gas * 0.55) * complexity);
-    return color;
+    return col;
 }
 
 scene "Violet Nebula" {

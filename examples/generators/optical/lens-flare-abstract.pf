@@ -11,14 +11,14 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.05 + v * 0.12, 0.0, 1.0));
+    var col = gradient(main, clamp(0.05 + v * 0.12, 0.0, 1.0));
     let sx = 0.68;
     let sy = 0.34;
     let d = length(vec2(((u - sx) * aspect), v - sy));
-    color = color + gradient(main, 0.97) * exp((-d * d * 60.0)) * 1.6;
-    color = color + gradient(main, 0.85) * exp((-d * 4.5)) * 0.5;
+    col = col + gradient(main, 0.97) * exp((-d * d * 60.0)) * 1.6;
+    col = col + gradient(main, 0.85) * exp((-d * 4.5)) * 0.5;
     let streak = exp((-pow(((v - sy) * 90.0), 2.0))) * exp((-pow(((u - sx) * 2.2), 2.0)));
-    color = color + gradient(main, 0.90) * streak * 0.9;
+    col = col + gradient(main, 0.90) * streak * 0.9;
     for i in 0..6 {
         let t = 0.25 + float(i) * 0.22;
         let cx = sx + (0.5 - sx) * t;
@@ -26,9 +26,9 @@ fn shade(u: float, v: float) -> color {
         let r = 0.03 + hash2(vec2(float(i), 137.0)) * 0.07;
         let dd = length(vec2(((u - cx) * aspect), v - cy));
         let ring = smoothstep(0.008, 0.0, abs((dd - r)));
-        color = color + gradient(main, 0.35 + float(i) * 0.1) * ring * 0.45;
+        col = col + gradient(main, 0.35 + float(i) * 0.1) * ring * 0.45;
     }
-    return color;
+    return col;
 }
 
 scene "Lens Flare Abstract" {

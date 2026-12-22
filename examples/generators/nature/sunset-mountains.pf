@@ -64,16 +64,16 @@ fn shade(u: float, v: float) -> color {
     let complexity = complexity_at(vec2(u, v));
 
     // Sky gradient: violet zenith through coral to a pale horizon.
-    var color = gradient(main, clamp(0.10 + v * 0.95, 0.0, 1.0));
+    var col = gradient(main, clamp(0.10 + v * 0.95, 0.0, 1.0));
 
     // Sun disc and glow, placed on a rule-of-thirds point.
     let sun_x = 0.66;
     let sun_y = 0.40;
     let d = length(vec2(((u - sun_x) * aspect), v - sun_y));
     let glow = exp((-d * d * 7.0)) * 0.32 + exp((-d * d * 42.0)) * 0.45;
-    color = color + gradient(main, 0.97) * glow;
+    col = col + gradient(main, 0.97) * glow;
     let disc = smoothstep(0.052, 0.046, d);
-    color = mix(color, gradient(main, 1.0) * 1.12, disc);
+    col = mix(col, gradient(main, 1.0) * 1.12, disc);
 
     // Banded clouds lit from below.
     let _t2 = domain_warp(vec2(u * aspect * 2.2, v * 6.5), 0.55, 49421.0);
@@ -84,7 +84,7 @@ fn shade(u: float, v: float) -> color {
     let cloud_alpha =
         smoothstep(0.52, 0.78, cloud_field) * band * 0.75 * (0.4 + 0.6 * complexity);
     let cloud_color = mix(gradient(main, 0.30), gradient(main, 0.88), smoothstep(0.55, 0.9, cloud_field));
-    color = mix(color, cloud_color, cloud_alpha);
+    col = mix(col, cloud_color, cloud_alpha);
 
     // Five ridge layers, far to near, with atmospheric perspective.
     for i in 0..5 {
@@ -102,13 +102,13 @@ fn shade(u: float, v: float) -> color {
             continue;
         }
         let depth_t = fi / 4.0;
-        // Far layers borrow the sky color; near layers go deep teal-violet.
+        // Far layers borrow the sky col; near layers go deep teal-violet.
         let layer = mix(gradient(main, 0.42 - depth_t * 0.18), #140E2A, 0.30 + depth_t * 0.58);
         // Warm rim light along the ridge crest.
         let crest = smoothstep(0.007, 0.0, abs((v - ridge))) * (1.0 - depth_t * 0.6) * 0.26;
         let texture = fbm(vec2(u * 9.0 + fi * 4.0, v * 26.0), 4.0, 32343.0);
         let shaded = layer * (0.88 + texture * 0.24) + gradient(main, 0.9) * crest * cover;
-        color = mix(color, shaded, cover);
+        col = mix(col, shaded, cover);
     }
 
     // Pine silhouettes along the foreground.
@@ -125,20 +125,20 @@ fn shade(u: float, v: float) -> color {
             let half_width = 0.52 * (1.0 - t * 0.82) * (0.75 + 0.25 * abs(sin((t * 22.0))));
             if abs(local) < half_width {
                 let pine = #0A0718;
-                color = mix(color, pine, 0.96);
+                col = mix(col, pine, 0.96);
             }
         }
         if v > ground {
             let floor_hit = #0D0920;
-            color = mix(color, floor_hit, smoothstep(ground, ground + 0.02, v));
+            col = mix(col, floor_hit, smoothstep(ground, ground + 0.02, v));
         }
     }
 
     // Faint early stars in the upper sky.
     let stars = star_field(u, v, 60.0, 0.16, 22468.0)
         * (1.0 - smoothstep(0.05, 0.34, v));
-    color = color + rgb(1.0, 1.0, 1.0) * (stars * 0.35);
-    return color;
+    col = col + rgb(1.0, 1.0, 1.0) * (stars * 0.35);
+    return col;
 }
 
 scene "Sunset Mountain Layers" {

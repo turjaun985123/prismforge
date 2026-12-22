@@ -37,11 +37,11 @@ fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> 
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, 0.02);
-    color = color
+    var col = gradient(main, 0.02);
+    col = col
         + gradient(main, 0.95) * star_field(u, v, 90.0, 0.99, 22434.0) * 0.8;
     let d = field_sample(density, vec2(u, v));
-    return color + gradient(main, 0.75) * d * 1.6 + gradient(main, 0.97) * pow(d, 2.0);
+    return col + gradient(main, 0.75) * d * 1.6 + gradient(main, 0.97) * pow(d, 2.0);
 }
 
 scene "Supernova Remnant" {

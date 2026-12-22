@@ -54,7 +54,7 @@ fn shade(u: float, v: float) -> color {
     // Metaball field from seeded blob centers.
 
     // Dark studio backdrop with a soft horizon glow.
-    var color = mix(#0A0E14, #1C2A38, smoothstep(0.15, 0.85, v));
+    var col = mix(#0A0E14, #1C2A38, smoothstep(0.15, 0.85, v));
     let f = field(px, py);
     let mask = smoothstep(0.92, 1.02, f);
     if mask > 0.0 {
@@ -79,12 +79,12 @@ fn shade(u: float, v: float) -> color {
         env = env + rgb(0.55, 0.32, 0.12) * warm;
         let fresnel = pow((1.0 - nz2), 3.0);
         env = env * (0.75 + fresnel * 0.9);
-        color = mix(color, env * (0.45 + 0.55 * complexity + 0.45), mask);
+        col = mix(col, env * (0.45 + 0.55 * complexity + 0.45), mask);
     }
     // Contact shadow under the blobs.
     let shadow = smoothstep(1.4, 0.5, f) * smoothstep(0.55, 0.95, v);
-    color = color * (1.0 - shadow * 0.25 * (1.0 - mask));
-    return color;
+    col = col * (1.0 - shadow * 0.25 * (1.0 - mask));
+    return col;
 }
 
 scene "Liquid Chrome" {

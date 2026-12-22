@@ -37,11 +37,11 @@ fn complexity_at(p: vec2) -> float {
 fn shade(u: float, v: float) -> color {
     let complexity = complexity_at(vec2(u, v));
     // Warm sky with a low sun.
-    var color = gradient(main, clamp(0.30 + v * 1.35, 0.0, 1.0));
+    var col = gradient(main, clamp(0.30 + v * 1.35, 0.0, 1.0));
     let d = length(vec2(((u - 0.72) * aspect), v - 0.16));
-    color = color + gradient(main, 0.98) * (exp((-d * d * 16.0)) * 0.45);
+    col = col + gradient(main, 0.98) * (exp((-d * d * 16.0)) * 0.45);
     let disc = smoothstep(0.045, 0.04, d);
-    color = mix(color, gradient(main, 1.0) * 1.12, disc);
+    col = mix(col, gradient(main, 1.0) * 1.12, disc);
 
     // Layered dune crests, far to near. Each layer is lit near its
     // crest and falls into shadow below, like a slip face.
@@ -68,9 +68,9 @@ fn shade(u: float, v: float) -> color {
         // Bright crest line.
         let crest_light = smoothstep(0.012, 0.0, abs((v - crest)));
         sand = sand + gradient(main, 0.97) * crest_light * 0.22;
-        color = mix(color, sand, cover);
+        col = mix(col, sand, cover);
     }
-    return color;
+    return col;
 }
 
 scene "Desert Golden Dunes" {

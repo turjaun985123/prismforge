@@ -19,9 +19,9 @@ fn shade(u: float, v: float) -> color {
     let seam = smoothstep(0.02, 0.10, f2 - f1);
     let crease = ridged(vec2(u * aspect * 9.0, v * 9.0), 4.0, 49898.0);
     let light = clamp(facet * (0.55 + crease * 0.7), 0.0, 1.0);
-    var color = gradient(main, 0.18 + light * 0.72) * (0.35 + seam * 0.85);
-    color = color + gradient(main, 0.99) * smoothstep(0.86, 0.98, crease) * 0.35 * seam;
-    return color;
+    var col = gradient(main, 0.18 + light * 0.72) * (0.35 + seam * 0.85);
+    col = col + gradient(main, 0.99) * smoothstep(0.86, 0.98, crease) * 0.35 * seam;
+    return col;
 }
 
 scene "Champagne Foil" {

@@ -19,10 +19,10 @@ fn shade(u: float, v: float) -> color {
     let ry = fbm(vec2(px + 3.4 * qx + 8.3, py + 3.4 * qy + 2.8), 5.0, 10907.0);
     let f = fbm(vec2(px + 3.2 * rx, py + 3.2 * ry), 5.0, 61818.0);
     let t = clamp(f * 0.85 + rx * 0.35, 0.0, 1.0);
-    var color = gradient(main, t);
+    var col = gradient(main, t);
     let filament = ridged(vec2(px + rx * 4.0, py + ry * 4.0), 4.0, 61722.0);
-    color = color + gradient(main, 0.97) * smoothstep(0.90, 0.99, filament) * 0.30;
-    return color;
+    col = col + gradient(main, 0.97) * smoothstep(0.90, 0.99, filament) * 0.30;
+    return col;
 }
 
 scene "Fluid Ink Marble" {

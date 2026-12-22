@@ -16,12 +16,12 @@ fn shade(u: float, v: float) -> color {
     let f2 = _t11.y;
     let cell = _t11.z;
     let edge = smoothstep(0.01, 0.06, f2 - f1);
-    var color = gradient(main, 0.25 + cell * 0.65) * (0.35 + edge * 0.85);
+    var col = gradient(main, 0.25 + cell * 0.65) * (0.35 + edge * 0.85);
     let sparkle = hash2(vec2((u * 700.0), (v * 700.0)), 22946.0);
     let burst = smoothstep(0.995, 1.0, sparkle);
-    color = color + gradient(main, 1.0) * burst * 1.6;
+    col = col + gradient(main, 1.0) * burst * 1.6;
 
-    return color;
+    return col;
 }
 
 scene "Diamond Sparkle" {

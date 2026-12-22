@@ -19,11 +19,11 @@ fn shade(u: float, v: float) -> color {
     let depth = fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0, 56983.0);
     let edge = smoothstep(0.015, 0.07, f2 - f1);
     let t = clamp(0.08 + plane * 0.62 + depth * 0.30, 0.0, 1.0);
-    var color = gradient(main, t) * (0.30 + edge * 0.90);
-    color = color + gradient(main, 0.97) * smoothstep(0.75, 0.95, plane) * edge * 0.30;
+    var col = gradient(main, t) * (0.30 + edge * 0.90);
+    col = col + gradient(main, 0.97) * smoothstep(0.75, 0.95, plane) * edge * 0.30;
     let sparkle = hash2(vec2((u * 900.0), (v * 900.0)), 22946.0);
-    color = color + gradient(main, 1.0) * smoothstep(0.997, 1.0, sparkle) * 0.8;
-    return color;
+    col = col + gradient(main, 1.0) * smoothstep(0.997, 1.0, sparkle) * 0.8;
+    return col;
 }
 
 scene "Emerald Facets" {

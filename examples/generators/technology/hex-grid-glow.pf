@@ -36,10 +36,10 @@ fn shade(u: float, v: float) -> color {
             let pulse = hash2(vec2(cell_id.x, cell_id.y));
             let wave = fbm(vec2(u * 3.0, v * 3.0), 3.0, 39550.0);
             let lit = smoothstep(0.55, 0.85, pulse * 0.6 + wave * 0.55);
-            var color = gradient(main, 0.04 + wave * 0.10);
-            color = mix(color, gradient(main, 0.35), lit * 0.55);
-            color = color + gradient(main, 0.85) * edge * (0.35 + lit * 0.9);
-    return color;
+            var col = gradient(main, 0.04 + wave * 0.10);
+            col = mix(col, gradient(main, 0.35), lit * 0.55);
+            col = col + gradient(main, 0.85) * edge * (0.35 + lit * 0.9);
+    return col;
 }
 
 scene "Hex Grid Glow" {

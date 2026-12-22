@@ -25,9 +25,9 @@ fn shade(u: float, v: float) -> color {
     let n = fbm(vec2(fx * 6.0 + 3.0, fy * 6.0), 5.0);
     let ridges = ridged(vec2(fx * 9.0, fy * 9.0 + 7.0), 4.0, 8662.0);
     let t = clamp(n * 0.75 + ridges * 0.45 - r * 0.25, 0.0, 1.0);
-    var color = gradient(main, t);
-    color = color + gradient(main, 0.97) * smoothstep(0.88, 0.98, ridges) * 0.35;
-    return color * (1.05 - r * 0.35);
+    var col = gradient(main, t);
+    col = col + gradient(main, 0.97) * smoothstep(0.88, 0.98, ridges) * 0.35;
+    return col * (1.05 - r * 0.35);
 }
 
 scene "Kaleidoscope" {

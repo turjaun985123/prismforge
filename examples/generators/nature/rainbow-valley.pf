@@ -11,20 +11,20 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.80 - v * 0.55, 0.0, 1.0));
+    var col = gradient(main, clamp(0.80 - v * 0.55, 0.0, 1.0));
     let r = length(vec2(((u - 0.5) * aspect), v - 0.95));
     let band = smoothstep(0.78, 0.74, r) * smoothstep(0.52, 0.56, r);
     let t = clamp((0.78 - r) / 0.26, 0.0, 1.0);
-    color = mix(color, gradient(main, t), band * 0.75);
+    col = mix(col, gradient(main, t), band * 0.75);
     for i in 0..3 {
         let fi = float(i);
         let ridge = 0.62
             + fi * 0.13
             + (fbm(vec2(u * (1.8 + fi), fi * 8.0), 4.0, 39441.0 + float(i)) - 0.5) * 0.12;
         let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
-        color = mix(color, gradient(main, 0.30 + fi * 0.10), cover * 0.9);
+        col = mix(col, gradient(main, 0.30 + fi * 0.10), cover * 0.9);
     }
-    return color;
+    return col;
 }
 
 scene "Rainbow Valley" {

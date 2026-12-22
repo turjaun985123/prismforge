@@ -45,7 +45,7 @@ fn shade(u: float, v: float) -> color {
     // Stone body: layered cloudy mineral structure.
     let body = fbm(vec2(wx * 1.5, wy * 1.5), 6.0, 45265.0);
     let clouds = fbm(vec2(wx * 3.4 + 9.0, wy * 3.4), 5.0, 49421.0);
-    var color = gradient(main, 0.03 + body * 0.24 + clouds * 0.10);
+    var col = gradient(main, 0.03 + body * 0.24 + clouds * 0.10);
 
     // Branching gold veins: two ridged scales, thin and luminous.
     let vein_field = ridged(vec2(wx * 1.9, wy * 1.9), 6.0, 40471.0);
@@ -56,7 +56,7 @@ fn shade(u: float, v: float) -> color {
     let gold_amount = clamp((vein + fine + halo) * (0.30 + 0.70 * complexity), 0.0, 1.0);
     let gold_tone = 0.55 + 0.45 * fbm(vec2(wx * 6.0, wy * 6.0), 4.0, 24605.0);
     let gold = gradient(main, 0.58 + gold_tone * 0.42) * 1.9;
-    color = mix(color, gold, gold_amount);
+    col = mix(col, gold, gold_amount);
 
     // Polished specular from the height field gradient.
     let e = 0.012;
@@ -77,17 +77,17 @@ fn shade(u: float, v: float) -> color {
     let hlen = sqrt((hxv * hxv + hyv * hyv + hzv * hzv));
     let ndoth = max(((nx * hxv + ny * hyv + nz * hzv) * inv_len / hlen), 0.0);
     let spec = pow(ndoth, 90.0) * (0.10 + 0.85 * gold_amount) + pow(ndoth, 14.0) * 0.05;
-    color = color + gradient(main, 0.92) * spec;
+    col = col + gradient(main, 0.92) * spec;
 
     // Mineral sparkle inside the veins.
     let sparkle = hash2(vec2((u * aspect * 900.0), (v * 900.0)), 22946.0);
     if sparkle > 0.997 {
-        color = color + rgb(1.0, 1.0, 1.0) * (gold_amount * 0.8);
+        col = col + rgb(1.0, 1.0, 1.0) * (gold_amount * 0.8);
     }
 
     // Gentle large-scale light falloff for composition depth.
     let falloff = 0.95 + 0.35 * (1.0 - length(vec2(((u - 0.38) * aspect), v - 0.36)));
-    return color * max(falloff, 0.55);
+    return col * max(falloff, 0.55);
 }
 
 scene "Obsidian Gold Marble" {

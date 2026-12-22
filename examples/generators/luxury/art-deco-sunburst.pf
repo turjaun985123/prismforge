@@ -18,12 +18,12 @@ fn shade(u: float, v: float) -> color {
     let rays = smoothstep(0.25, 0.75, sin((theta * 24.0)) * 0.5 + 0.5);
     let arcs = smoothstep(0.92, 1.0, fract((r * 7.0)));
     let fan = smoothstep(0.85, 0.80, r);
-    var color = gradient(main, 0.05);
-    color = mix(color, gradient(main, 0.35), rays * fan * 0.8);
-    color = color + gradient(main, 0.90) * arcs * fan * 0.8;
-    color = color + gradient(main, 0.85) * smoothstep(0.16, 0.13, r) * 0.9;
+    var col = gradient(main, 0.05);
+    col = mix(col, gradient(main, 0.35), rays * fan * 0.8);
+    col = col + gradient(main, 0.90) * arcs * fan * 0.8;
+    col = col + gradient(main, 0.85) * smoothstep(0.16, 0.13, r) * 0.9;
 
-    return color;
+    return col;
 }
 
 scene "Art Deco Sunburst" {

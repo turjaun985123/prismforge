@@ -37,8 +37,8 @@ fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> 
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, 0.01) * 0.7;
-    color = color
+    var col = gradient(main, 0.01) * 0.7;
+    col = col
         + gradient(main, 0.95)
             * star_field(u, v, 90.0, 0.985, 22434.0)
             * 0.8;
@@ -46,10 +46,10 @@ fn shade(u: float, v: float) -> color {
     let c = field_sample(core, vec2(u, v));
     let dust = fbm(vec2(u * aspect * 6.0, v * 6.0), 4.0, 53335.0);
     let lane = 0.45 + dust * 0.75;
-    color = color + gradient(main, 0.45) * d * lane * 1.6;
-    color = color + gradient(main, 0.72) * pow(d, 1.6) * lane;
-    color = color + gradient(main, 0.97) * c * 1.4;
-    return color;
+    col = col + gradient(main, 0.45) * d * lane * 1.6;
+    col = col + gradient(main, 0.72) * pow(d, 1.6) * lane;
+    col = col + gradient(main, 0.97) * c * 1.4;
+    return col;
 }
 
 scene "Galaxy Spiral" {

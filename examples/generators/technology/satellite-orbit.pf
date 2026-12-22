@@ -37,15 +37,15 @@ fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> 
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.03 + v * 0.10, 0.0, 1.0));
-    color =
-        color + gradient(main, 0.95) * star_field(u, v, 100.0, 0.988, 22434.0);
+    var col = gradient(main, clamp(0.03 + v * 0.10, 0.0, 1.0));
+    col =
+        col + gradient(main, 0.95) * star_field(u, v, 100.0, 0.988, 22434.0);
     // Planet limb.
     let planet_d = length(vec2(((u - 0.5) * aspect), v - 1.85));
     let limb = smoothstep(1.12, 1.10, planet_d);
     let clouds = fbm(vec2(u * aspect * 6.0, v * 6.0), 4.0, 49421.0);
-    color = mix(color, gradient(main, 0.35 + clouds * 0.4), limb);
-    color = color + gradient(main, 0.90) * smoothstep(0.02, 0.0, abs((planet_d - 1.11))) * 0.8;
+    col = mix(col, gradient(main, 0.35 + clouds * 0.4), limb);
+    col = col + gradient(main, 0.90) * smoothstep(0.02, 0.0, abs((planet_d - 1.11))) * 0.8;
     // Satellite silhouette with panels.
     let sx = (u - 0.62) * aspect;
     let sy = v - 0.30;
@@ -53,9 +53,9 @@ fn shade(u: float, v: float) -> color {
     let panel_l = smoothstep(0.16, 0.15, abs((sx + 0.22))) * smoothstep(0.05, 0.04, abs(sy));
     let panel_r = smoothstep(0.16, 0.15, abs((sx - 0.22))) * smoothstep(0.05, 0.04, abs(sy));
     let sat = max(max(body, panel_l), panel_r);
-    color = mix(color, gradient(main, 0.75), sat);
-    color = mix(color, gradient(main, 0.45), max(panel_l, panel_r) * 0.8);
-    return color;
+    col = mix(col, gradient(main, 0.75), sat);
+    col = mix(col, gradient(main, 0.45), max(panel_l, panel_r) * 0.8);
+    return col;
 }
 
 scene "Satellite Orbit" {

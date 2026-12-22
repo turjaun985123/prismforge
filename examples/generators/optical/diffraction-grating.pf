@@ -14,9 +14,9 @@ fn shade(u: float, v: float) -> color {
     let warp = fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0);
     let phase = fract((u * aspect * 3.0 + v * 1.4 + warp * 1.5));
     let band = sin((phase * 6.2831855)) * 0.5 + 0.5;
-    var color = gradient(main, clamp(phase, 0.0, 1.0));
-    color = color * (0.25 + band * 1.05);
-    return color;
+    var col = gradient(main, clamp(phase, 0.0, 1.0));
+    col = col * (0.25 + band * 1.05);
+    return col;
 }
 
 scene "Diffraction Grating" {

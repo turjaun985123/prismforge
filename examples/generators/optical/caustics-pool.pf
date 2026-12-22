@@ -21,9 +21,9 @@ fn shade(u: float, v: float) -> color {
         let cell = voronoi(vec2(p.x * 1.6, p.y * 1.6), 51717.0 + float(i));
         caustic += smoothstep(0.10, 0.0, cell.y - cell.x) * (1.0 - fi * 0.18);
     }
-    var color = gradient(main, clamp(0.45 - v * 0.2, 0.0, 1.0));
-    color = color + gradient(main, 0.97) * clamp(caustic, 0.0, 1.0) * 0.75;
-    return color;
+    var col = gradient(main, clamp(0.45 - v * 0.2, 0.0, 1.0));
+    col = col + gradient(main, 0.97) * clamp(caustic, 0.0, 1.0) * 0.75;
+    return col;
 }
 
 scene "Caustics Pool" {

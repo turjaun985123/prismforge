@@ -11,7 +11,7 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.78 - v * 0.5, 0.0, 1.0));
+    var col = gradient(main, clamp(0.78 - v * 0.5, 0.0, 1.0));
     for i in 0..5 {
         let fi = float(i);
         let ridge = 0.30
@@ -20,9 +20,9 @@ fn shade(u: float, v: float) -> color {
         let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
         let canopy = noise(vec2(u * aspect * (13.0 + fi * 5.0), v * 13.0), 51856.0);
         let t = clamp(0.30 + fi * 0.10 + canopy * 0.35, 0.0, 1.0);
-        color = mix(color, gradient(main, t), cover);
+        col = mix(col, gradient(main, t), cover);
     }
-    return color;
+    return col;
 }
 
 scene "Autumn Forest" {

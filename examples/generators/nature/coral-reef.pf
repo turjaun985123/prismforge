@@ -13,7 +13,7 @@
 fn shade(u: float, v: float) -> color {
     let rays =
         pow((0.5 + 0.5 * sin(((u * aspect * 3.0 + v * 1.5) * 6.2831855))), 3.0);
-    var color = gradient(main, clamp(0.72 - v * 0.55, 0.0, 1.0)) * (0.85 + rays * 0.3);
+    var col = gradient(main, clamp(0.72 - v * 0.55, 0.0, 1.0)) * (0.85 + rays * 0.3);
     for i in 0..4 {
         let fi = float(i);
         let ridge = 0.55
@@ -21,9 +21,9 @@ fn shade(u: float, v: float) -> color {
             + (ridged(vec2(u * (2.5 + fi * 1.5), fi * 7.0), 4.0, 49194.0 + float(i)) - 0.5)
                 * 0.22;
         let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
-        color = mix(color, gradient(main, 0.18 + fi * 0.13), cover);
+        col = mix(col, gradient(main, 0.18 + fi * 0.13), cover);
     }
-    return color;
+    return col;
 }
 
 scene "Coral Reef" {

@@ -40,12 +40,12 @@ fn shade(u: float, v: float) -> color {
     let columns = ridged(vec2(u * aspect * 3.2, v * 0.9), 5.0);
     let gas = fbm(vec2(u * aspect * 4.0, v * 4.0), 5.0, 1701.0);
     let pillar = smoothstep(0.45, 0.85, columns) * smoothstep(1.05, 0.35, v);
-    var color = gradient(main, clamp(0.05 + gas * 0.4, 0.0, 1.0));
-    color = mix(color, gradient(main, 0.22), pillar * 0.85);
-    color = color + gradient(main, 0.85) * pillar * smoothstep(0.7, 0.95, columns) * 0.5;
-    color =
-        color + gradient(main, 0.97) * star_field(u, v, 100.0, 0.988, 22434.0);
-    return color;
+    var col = gradient(main, clamp(0.05 + gas * 0.4, 0.0, 1.0));
+    col = mix(col, gradient(main, 0.22), pillar * 0.85);
+    col = col + gradient(main, 0.85) * pillar * smoothstep(0.7, 0.95, columns) * 0.5;
+    col =
+        col + gradient(main, 0.97) * star_field(u, v, 100.0, 0.988, 22434.0);
+    return col;
 }
 
 scene "Nebula Pillars" {

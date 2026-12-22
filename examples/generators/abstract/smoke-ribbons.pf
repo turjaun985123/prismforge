@@ -11,12 +11,12 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.05 + v * 0.10, 0.0, 1.0));
+    var col = gradient(main, clamp(0.05 + v * 0.10, 0.0, 1.0));
     let d = field_sample(density, vec2(u, v));
     let tone = fbm(vec2(u * aspect * 4.0, v * 4.0), 3.0, 28846.0);
-    color = color + gradient(main, 0.35 + tone * 0.35) * d * 1.5;
-    color = color + gradient(main, 0.92) * pow(d, 2.0) * 0.8;
-    return color;
+    col = col + gradient(main, 0.35 + tone * 0.35) * d * 1.5;
+    col = col + gradient(main, 0.92) * pow(d, 2.0) * 0.8;
+    return col;
 }
 
 scene "Smoke Ribbons" {

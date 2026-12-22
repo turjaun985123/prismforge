@@ -14,9 +14,9 @@ fn shade(u: float, v: float) -> color {
     let b = sample_field(vec2(u, v));
     let edge = smoothstep(0.08, 0.30, b) * smoothstep(0.62, 0.34, b);
     let paper = fbm(vec2(u * aspect * 5.0, v * 5.0), 3.0, 39582.0);
-    var color = gradient(main, clamp(0.88 - b * 1.15 + paper * 0.06, 0.0, 1.0));
-    color = color + gradient(main, 0.55) * edge * 0.35;
-    return color;
+    var col = gradient(main, clamp(0.88 - b * 1.15 + paper * 0.06, 0.0, 1.0));
+    col = col + gradient(main, 0.55) * edge * 0.35;
+    return col;
 }
 
 scene "Ink Reaction" {

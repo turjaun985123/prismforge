@@ -11,7 +11,7 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, 0.05 + v * 0.05);
+    var col = gradient(main, 0.05 + v * 0.05);
     // Two routing layers on offset grids, Manhattan traces.
     for layer in 0..2 {
         let fl = float(layer);
@@ -32,10 +32,10 @@ fn shade(u: float, v: float) -> color {
         let pad_d = sqrt((pow((fx - 0.5), 2.0) + pow((fy - 0.5), 2.0)));
         let pad = smoothstep(0.13, 0.10, pad_d) * smoothstep(0.80, 0.90, route);
         let glow = (trace * 0.75 + pad) * (1.0 - fl * 0.35);
-        color = mix(color, gradient(main, 0.55 + fl * 0.18), clamp(trace * 0.8, 0.0, 1.0));
-        color = color + gradient(main, 0.92) * glow * 0.55;
+        col = mix(col, gradient(main, 0.55 + fl * 0.18), clamp(trace * 0.8, 0.0, 1.0));
+        col = col + gradient(main, 0.92) * glow * 0.55;
     }
-    return color;
+    return col;
 }
 
 scene "Circuit Traces" {

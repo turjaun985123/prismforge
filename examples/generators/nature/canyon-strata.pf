@@ -17,12 +17,12 @@ fn shade(u: float, v: float) -> color {
     let frac = fract(band_pos);
     let tone = hash2(vec2(float(band), 23.0), 22439.0);
     let t = clamp(0.16 + tone * 0.68 + frac * 0.10, 0.0, 1.0);
-    var color = gradient(main, t);
+    var col = gradient(main, t);
     let seam = smoothstep(0.05, 0.0, min(frac, 1.0 - frac));
-    color = color * (1.0 - seam * 0.45);
+    col = col * (1.0 - seam * 0.45);
     let grain = noise(vec2(u * aspect * 220.0, v * 220.0), 25249.0);
     let streak = fbm(vec2(u * aspect * 30.0, v * 3.0), 3.0, 22510.0);
-    return color * (0.88 + grain * 0.18 + streak * 0.12);
+    return col * (0.88 + grain * 0.18 + streak * 0.12);
 }
 
 scene "Canyon Strata" {

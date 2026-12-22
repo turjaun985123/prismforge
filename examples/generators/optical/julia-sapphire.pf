@@ -76,11 +76,11 @@ fn shade(u: float, v: float) -> color {
     let band = fract((smooth * 0.055));
     let depth = clamp(pow((smooth / 46.0), 0.55), 0.0, 1.0);
     let t = clamp(0.06 + depth * 0.55 + band * 0.34, 0.0, 1.0);
-    var color = gradient(main, t) * (0.55 + depth * 0.85);
+    var col = gradient(main, t) * (0.55 + depth * 0.85);
     // Orbit-trap golden filaments.
     let filament = smoothstep(0.16, 0.015, trap) * complexity;
-    color = mix(color, gradient(main, 0.93) * 1.3, filament * 0.8);
-    return color;
+    col = mix(col, gradient(main, 0.93) * 1.3, filament * 0.8);
+    return col;
 }
 
 scene "Julia Sapphire" {

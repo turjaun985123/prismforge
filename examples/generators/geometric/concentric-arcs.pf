@@ -19,9 +19,9 @@ fn shade(u: float, v: float) -> color {
     let segment = floor(((theta / 6.2831855 + 0.5) * (6.0 + ring)));
     let tone = hash2(vec2(float(ring), float(segment)));
     let gap = smoothstep(0.04, 0.0, abs((fract((r * 9.0)) - 0.5)) - 0.46);
-    var color = gradient(main, 0.12 + tone * 0.72);
-    color = mix(color, gradient(main, 0.92), gap);
-    return color;
+    var col = gradient(main, 0.12 + tone * 0.72);
+    col = mix(col, gradient(main, 0.92), gap);
+    return col;
 }
 
 scene "Concentric Arcs" {

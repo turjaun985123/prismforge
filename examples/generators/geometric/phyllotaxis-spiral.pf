@@ -13,9 +13,9 @@
 fn shade(u: float, v: float) -> color {
     let r = length(vec2(((u - 0.5) * aspect), v - 0.5));
     let d = field_sample(density, vec2(u, v));
-    var color = gradient(main, 0.08);
-    color = mix(color, gradient(main, clamp(0.30 + r * 1.15, 0.0, 1.0)), clamp(d * 1.8, 0.0, 1.0));
-    return color;
+    var col = gradient(main, 0.08);
+    col = mix(col, gradient(main, clamp(0.30 + r * 1.15, 0.0, 1.0)), clamp(d * 1.8, 0.0, 1.0));
+    return col;
 }
 
 scene "Phyllotaxis Spiral" {

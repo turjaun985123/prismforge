@@ -11,7 +11,7 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.55 + v * 0.30, 0.0, 1.0));
+    var col = gradient(main, clamp(0.55 + v * 0.30, 0.0, 1.0));
     for i in 0..6 {
         let fi = float(i);
         let base = 0.16 + fi * 0.14;
@@ -32,11 +32,11 @@ fn shade(u: float, v: float) -> color {
         let foam_noise = fbm(vec2(u * aspect * 40.0, v * 40.0), 3.0, 61604.0);
         let foam = foam_band * smoothstep(0.38, 0.72, foam_noise);
         water = mix(water, gradient(main, 0.98), foam * 0.85);
-        color = mix(color, water, cover);
+        col = mix(col, water, cover);
     }
     let glitter = hash2(vec2((u * 1400.0), (v * 1400.0)), 24855.0);
-    color = color + gradient(main, 0.99) * smoothstep(0.996, 1.0, glitter) * v * 0.7;
-    return color;
+    col = col + gradient(main, 0.99) * smoothstep(0.996, 1.0, glitter) * v * 0.7;
+    return col;
 }
 
 scene "Ocean Waves" {

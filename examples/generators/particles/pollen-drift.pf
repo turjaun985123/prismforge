@@ -11,9 +11,9 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    let color = gradient(main, clamp(0.30 + v * 0.35, 0.0, 1.0));
+    let col = gradient(main, clamp(0.30 + v * 0.35, 0.0, 1.0));
     let d = field_sample(density, vec2(u, v));
-    return color + gradient(main, 0.95) * d * 1.5;
+    return col + gradient(main, 0.95) * d * 1.5;
 }
 
 scene "Pollen Drift" {

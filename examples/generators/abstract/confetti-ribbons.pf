@@ -11,10 +11,10 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    let color = gradient(main, clamp(0.88 - v * 0.2, 0.0, 1.0));
+    let col = gradient(main, clamp(0.88 - v * 0.2, 0.0, 1.0));
     let d = field_sample(density, vec2(u, v));
     let tone = noise(vec2(u * aspect * 9.0, v * 9.0), 28846.0);
-    return mix(color, gradient(main, 0.10 + tone * 0.8), clamp(d * 2.4, 0.0, 1.0));
+    return mix(col, gradient(main, 0.10 + tone * 0.8), clamp(d * 2.4, 0.0, 1.0));
 }
 
 scene "Confetti Ribbons" {

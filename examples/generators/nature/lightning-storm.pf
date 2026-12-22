@@ -12,7 +12,7 @@
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
     let clouds = fbm(vec2(u * aspect * 3.5, v * 3.5), 5.0);
-    var color = gradient(main, clamp(0.10 + clouds * 0.22 - v * 0.05, 0.0, 1.0));
+    var col = gradient(main, clamp(0.10 + clouds * 0.22 - v * 0.05, 0.0, 1.0));
     // Jagged bolt path.
     var bolt_x = 0.58;
     var bolt = 0.0;
@@ -28,11 +28,11 @@ fn shade(u: float, v: float) -> color {
         }
         bolt_x = next_x;
     }
-    color = color + gradient(main, 0.85) * bolt * 0.35;
-    color = color + gradient(main, 1.0) * pow(bolt, 3.0) * 1.6;
+    col = col + gradient(main, 0.85) * bolt * 0.35;
+    col = col + gradient(main, 1.0) * pow(bolt, 3.0) * 1.6;
     let ground = smoothstep(0.78, 0.80, v);
-    color = mix(color, gradient(main, 0.03), ground);
-    return color;
+    col = mix(col, gradient(main, 0.03), ground);
+    return col;
 }
 
 scene "Lightning Storm" {

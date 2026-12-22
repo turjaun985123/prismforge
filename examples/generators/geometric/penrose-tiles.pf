@@ -21,9 +21,9 @@ fn shade(u: float, v: float) -> color {
         edge = min(edge, abs((fract(proj) - 0.5)));
     }
     let tone = hash2(vec2(float(cell), 131.0));
-    var color = gradient(main, 0.15 + tone * 0.65);
-    color = mix(color, gradient(main, 0.95), smoothstep(0.03, 0.0, 0.5 - edge));
-    return color;
+    var col = gradient(main, 0.15 + tone * 0.65);
+    col = mix(col, gradient(main, 0.95), smoothstep(0.03, 0.0, 0.5 - edge));
+    return col;
 }
 
 scene "Penrose Tiles" {

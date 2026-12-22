@@ -16,10 +16,10 @@ fn shade(u: float, v: float) -> color {
     let wave = (sin((d1 * 46.0)) + sin((d2 * 46.0))) * 0.25 + 0.5;
     let envelope = exp((-d1 * 1.6)) + exp((-d2 * 1.6));
     let t = clamp(wave * envelope * 0.85, 0.0, 1.0);
-    var color = gradient(main, 0.04 + t * 0.8);
-    color = color + gradient(main, 0.97) * smoothstep(0.92, 1.0, wave) * envelope * 0.5;
+    var col = gradient(main, 0.04 + t * 0.8);
+    col = col + gradient(main, 0.97) * smoothstep(0.92, 1.0, wave) * envelope * 0.5;
 
-    return color;
+    return col;
 }
 
 scene "Quantum Waves" {

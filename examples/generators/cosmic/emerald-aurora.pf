@@ -64,14 +64,14 @@ fn shade(u: float, v: float) -> color {
     let complexity = complexity_at(vec2(u, v));
 
     // Night sky: deep zenith to a faint teal horizon.
-    var color = gradient(main, 0.02 + (1.0 - v) * 0.10);
-    color = mix(color, #0A2E3D, smoothstep(0.45, 0.80, v) * 0.55);
+    var col = gradient(main, 0.02 + (1.0 - v) * 0.10);
+    col = mix(col, #0A2E3D, smoothstep(0.45, 0.80, v) * 0.55);
 
     // Stars fade toward the horizon.
     let star_fade = (1.0 - smoothstep(0.45, 0.78, v)) * complexity;
     let stars = star_field(u, v, 42.0, 0.12, 22434.0)
         + 0.6 * star_field(u, v, 95.0, 0.08, 22451.0);
-    color = color + rgb(0.85, 0.92, 1.0) * (stars * 0.38 * star_fade);
+    col = col + rgb(0.85, 0.92, 1.0) * (stars * 0.38 * star_fade);
 
     // Aurora curtains: three flowing ribbons with vertical ray structure.
     var aurora = rgb(0.0, 0.0, 0.0);
@@ -91,7 +91,7 @@ fn shade(u: float, v: float) -> color {
         let ribbon_color = gradient(main, 0.38 + fi * 0.24 + clamp(dist * 2.2, 0.0, 1.0) * 0.18);
         aurora = aurora + ribbon_color * strength;
     }
-    color = color + aurora * (1.25 * (0.35 + 0.65 * complexity));
+    col = col + aurora * (1.25 * (0.35 + 0.65 * complexity));
 
     // Mountain silhouette.
     let ridge = 0.74
@@ -100,7 +100,7 @@ fn shade(u: float, v: float) -> color {
     let mountain = smoothstep(ridge - 0.004, ridge + 0.004, v);
     let snow = smoothstep(0.035, 0.0, v - ridge) * smoothstep(0.62, 0.80, ridge);
     let rock = mix(#0B1D26, #33566B, snow * 0.8);
-    color = mix(color, rock, mountain);
+    col = mix(col, rock, mountain);
 
     // Lake reflection below the shore line.
     let shore = 0.885;
@@ -110,9 +110,9 @@ fn shade(u: float, v: float) -> color {
         let streak = (0.35 + 0.65 * ripple) * (1.0 - depth * 0.75);
         let reflected = aurora * streak * 0.55;
         let water = #04141C;
-        color = mix(color, water + reflected, smoothstep(shore, shore + 0.012, v));
+        col = mix(col, water + reflected, smoothstep(shore, shore + 0.012, v));
     }
-    return color;
+    return col;
 }
 
 scene "Emerald Aurora" {

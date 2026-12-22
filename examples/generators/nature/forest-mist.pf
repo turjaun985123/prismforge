@@ -11,9 +11,9 @@
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
 fn shade(u: float, v: float) -> color {
-    var color = gradient(main, clamp(0.72 - v * 0.55, 0.0, 1.0));
+    var col = gradient(main, clamp(0.72 - v * 0.55, 0.0, 1.0));
     let sun_d = length(vec2(((u - 0.30) * aspect), v - 0.22));
-    color = color + gradient(main, 0.98) * (exp((-sun_d * sun_d * 9.0)) * 0.35);
+    col = col + gradient(main, 0.98) * (exp((-sun_d * sun_d * 9.0)) * 0.35);
     for i in 0..5 {
         let fi = float(i);
         let base = 0.34 + fi * 0.13;
@@ -35,12 +35,12 @@ fn shade(u: float, v: float) -> color {
         }
         let t = clamp(0.50 - fi * 0.11, 0.0, 1.0);
         let layer = gradient(main, t);
-        color = mix(color, layer, cover);
+        col = mix(col, layer, cover);
         // Mist band hugging each ridge.
         let mist = exp((-(abs((v - ridge)) * 26.0))) * (0.20 - fi * 0.03);
-        color = mix(color, gradient(main, 0.88), clamp(mist, 0.0, 1.0));
+        col = mix(col, gradient(main, 0.88), clamp(mist, 0.0, 1.0));
     }
-    return color;
+    return col;
 }
 
 scene "Forest Mist" {

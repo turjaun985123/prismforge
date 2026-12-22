@@ -24,10 +24,10 @@ fn shade(u: float, v: float) -> color {
     let dot_hit = smoothstep(0.07, 0.05, r);
     let lines = max(max(max(outline, inner), diamond * 0.8), dot_hit);
     let cell = hash2(vec2(floor((u * aspect * scale)), floor((v * scale))));
-    var color = gradient(main, 0.04 + cell * 0.05);
-    color = mix(color, gradient(main, 0.30), smoothstep(star_r, star_r - 0.05, r) * 0.5);
-    color = color + gradient(main, 0.88) * lines * 0.85;
-    return color;
+    var col = gradient(main, 0.04 + cell * 0.05);
+    col = mix(col, gradient(main, 0.30), smoothstep(star_r, star_r - 0.05, r) * 0.5);
+    col = col + gradient(main, 0.88) * lines * 0.85;
+    return col;
 }
 
 scene "Star Pattern" {

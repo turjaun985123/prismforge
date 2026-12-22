@@ -15,9 +15,9 @@ fn shade(u: float, v: float) -> color {
     let phase = (u * aspect * 5.5 + warp * 1.6) * 6.2831855;
     let fold = 0.5 + 0.5 * sin(phase);
     let sheen = pow(fold, 6.0);
-    var color = gradient(main, 0.10 + fold * 0.55);
-    color = color + gradient(main, 0.92) * sheen * 0.28;
-    return color * (1.08 - v * 0.30);
+    var col = gradient(main, 0.10 + fold * 0.55);
+    col = col + gradient(main, 0.92) * sheen * 0.28;
+    return col * (1.08 - v * 0.30);
 }
 
 scene "Velvet Drape" {
