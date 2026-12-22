@@ -77,8 +77,8 @@ pub fn from_compiler_message(
     let mut diagnostics = Vec::new();
     let mut current: Option<(Option<String>, String)> = None;
     let flush = |current: &mut Option<(Option<String>, String)>,
-                     location: Option<(u32, u32)>,
-                     diagnostics: &mut Vec<Diagnostic>| {
+                 location: Option<(u32, u32)>,
+                 diagnostics: &mut Vec<Diagnostic>| {
         if let Some((code, message)) = current.take() {
             let (line, col) = location.unwrap_or((0, 0));
             let start = source.offset(line, col);

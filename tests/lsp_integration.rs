@@ -53,7 +53,7 @@ fn notification(method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "method": method, "params": params})
 }
 
-fn result<'a>(responses: &'a [Value], id: u64) -> &'a Value {
+fn result(responses: &[Value], id: u64) -> &Value {
     &responses
         .iter()
         .find(|response| response["id"] == id)
