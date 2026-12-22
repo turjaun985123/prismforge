@@ -1,0 +1,11 @@
+scene "Organic Gold" {
+    resolution 1280 x 720;
+    seed 777;
+    layer organic {
+        let p = centered_uv * 3.0;
+        let n = fbm(p, octaves: 6);
+        let veins = exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 6.0);
+        color = mix(#160D03, #FFCE62, veins);
+    }
+    export "marble.png";
+}

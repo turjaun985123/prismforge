@@ -1,0 +1,14 @@
+material ivory { base_color #EEE5D6; roughness 0.35; }
+material gold { base_color #D9A84A; metallic 1.0; roughness 0.2; }
+scene "Luxury Product Studio" {
+    resolution 1280 x 720;
+    seed 82931;
+    camera { position vec3(0.0, 1.5, 5.0); target vec3(0.0, 0.6, 0.0); focal_length 60.0; }
+    environment { color #F3EBE0; intensity 0.6; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material ivory; }
+    cylinder podium { position vec3(0.0, 0.25, 0.0); radius 1.2; height 0.5; material ivory; }
+    torus trim { position vec3(0.0, 0.5, 0.0); major_radius 1.2; minor_radius 0.03; material gold; }
+    sphere orb { position vec3(0.0, 1.05, 0.0); radius 0.55; material gold; }
+    area_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 14.0; }
+    export "studio-gold.png";
+}

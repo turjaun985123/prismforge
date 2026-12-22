@@ -1,0 +1,245 @@
+---
+name: prismforge
+description: PrismForge — procedural image engine + PrismScript compiler. Use when generating procedural backgrounds/stock-style images, writing/compiling/rendering PrismScript (.pf) programs, using the 100 built-in generators, batch/metadata/contact-sheet workflows, GPU/JIT backends, Studio/LSP, or developing the PrismForge repo itself.
+---
+
+# PrismForge Skill for AI Agents
+
+PrismForge v1.1.0 — deterministic procedural image creation engine in
+Rust, plus **PrismScript**, a statically typed graphics language that
+compiles `.pf` source → `.pfc` bytecode → register VM / Cranelift JIT /
+WGSL GPU. Every pixel is mathematically calculated; no AI image models,
+no downloaded textures, fully offline.
+
+- Repo: https://github.com/turjaun985123/prismforge (public, main)
+- Local: `~/workspace/prismforge`
+- Website: https://turjaun985123.github.io/prismforge/
+- Live playground: https://turjaun985123.github.io/prismforge/playground.html
+  (real compiler in WebAssembly; param sliders, diagnostics, PNG download)
+- Releases: https://github.com/turjaun985123/prismforge/releases/latest
+  (Linux binaries: default, gpu+jit, desktop studio; examples zip; SHA256SUMS)
+
+## Skill folder map — kothay ki ache
+
+```
+prismforge/
+├── SKILL.md                  <- this file: overview + golden rules (read first)
+├── references/
+│   ├── cli.md                <- every command + flags + exit behaviour
+│   ├── language.md           <- PrismScript full working reference
+│   ├── generators.md         <- all 100 design IDs by category
+│   ├── palettes.md           <- all 50 palette names
+│   ├── examples-index.md     <- 54 example programs grouped by feature
+│   ├── workflows.md          <- which tool for which job
+│   └── repo-development.md   <- CI map, laws, adding features
+├── templates/                <- copy-and-edit .pf starters
+│   ├── starter-2d.pf         <- minimal layer program
+│   ├── marble-texture.pf     <- fbm veins
+│   ├── nebula.pf             <- cosmic noise
+│   ├── studio-3d.pf          <- 3D product studio
+│   └── refraction.pf         <- glass/refraction scene
+├── scripts/
+│   ├── render-example.sh     <- check + lint + run one .pf
+│   └── make-pack.sh          <- batch + validate + compare + contact sheet
+└── assets/README.md          <- no bundled binaries (by design)
+```
+
+**Kivabe bebohar korbe (agent):** SKILL.md poro → kaj onujayi
+reference kholo (image banale generators/palettes/workflows; code
+likhle language + examples-index; repo-te kaj korle
+repo-development) → template copy kore shuru koro → script diye
+render/pack koro. Source of truth shobshomoy binary-r
+`--help`/`list`/`palettes` ar repo `docs/` — reference purono hole
+ogulo-i jitbe.
+
+## Golden rules
+
+1. **Deterministic**: same seed + settings = same image. Always set/record
+   the seed when reproducibility matters.
+2. **Never fake**: no placeholder renders, no silent CPU fallback for
+   `--gpu`/`--backend gpu|jit` (errors are explicit — surface them).
+3. **Repo development is CI-only**: no local cargo build/test/lint/render
+   for this repo. GitHub Actions is the judge. rustfmt fixes come from the
+   CI diff via `python3 ~/workspace/tools/apply_fmt.py <log>`.
+   (Using a released binary to render images is fine — that is product
+   use, not repo verification.)
+4. **Every crate latest version** when touching Cargo.toml.
+5. Never commit rendered images to git; deliver zips/artifacts in chat.
+
+## Two ways to make images
+
+### A. Built-in generators (100 designs, 9 categories)
+Luxury, cosmic, technology, nature, abstract, geometric, optical,
+particles, architecture. IDs are kebab-case
+(`obsidian-gold`, `emerald-aurora`, `julia-sapphire`, `crystal-cluster`…).
+
+```bash
+prismforge list [--category luxury]
+prismforge palettes                 # 50 named palettes
+prismforge info obsidian-gold
+prismforge render --design obsidian-gold --resolution 3840x2160 \
+  --quality standard --seed 82931 --format jpg --output out --overwrite
+prismforge preview --output out/previews --resolution 1280x720 --overwrite
+prismforge batch --all --resolution 640x360 --output out/batch --overwrite
+prismforge resume --manifest out/batch/batch.json
+prismforge validate --input out/batch
+prismforge compare --input out/batch --threshold 0.90
+prismforge metadata --input out/batch --format csv
+prismforge contact-sheet --input out/batch --columns 5 --html
+prismforge random --count 4 --profile cinematic --seed 111222 \
+  --resolution 640x360 --output out/random --overwrite
+prismforge benchmark --design crystal-cluster --resolution 1280x720
+prismforge doctor
+```
+
+- Quality: `preview|standard|high|ultra` (multisampling 1/4/9/16).
+- Formats: jpg, png, webp, tiff, bmp. Resolutions: presets or `WxH`.
+- 18 art-director profiles via `--profile` (luxury, cinematic,
+  minimalist, corporate, futuristic, nature, editorial, elegant, pastel,
+  vibrant, dark-premium, high-key, low-key, scientific, abstract-math,
+  product-display, organic, experimental).
+- Custom palette: `--palette <name>` or hex stops. Palette names must
+  exist — check `prismforge palettes`; invented names fail.
+- Every render writes a JSON manifest (settings, seed, BLAKE3, timing)
+  and stock metadata CSV. Metadata must describe the actual image;
+  never keyword-spam or claim marketplace acceptance.
+- Similarity (`compare`) is perceptual hashing; near-duplicates go to
+  `review/`, never auto-deleted. It does not prove originality.
+- SDF/3D designs (crystal-cluster etc.) are slow at high res — warn
+  before heavy renders; use preview quality first.
+
+### B. PrismScript programs (.pf) — write your own art as code
+
+```prismscript
+scene "First Image" {
+    resolution 1280 x 720;
+    seed 82931;
+    layer main {
+        let p = uv * 12.0;
+        let wave = sin(p.x) + cos(p.y);
+        let t = wave * 0.25 + 0.5;
+        color = mix(#041122, #00DDEE, t);
+    }
+    export "first.png";
+}
+```
+
+```bash
+prismforge check art.pf
+prismforge compile art.pf -o art.pfc        # -O0..-O3 optimizer
+prismforge run art.pf [--param scale=6.0] [--backend cpu|gpu|jit|auto]
+prismforge render art.pfc                   # bytecode, no source needed
+prismforge ir art.pf [--optimized]
+prismforge tokens|ast|disassemble|inspect|params art.pf
+prismforge explain E0402
+prismforge fmt art.pf ; prismforge lint art.pf
+prismforge debug art.pf --pixel 640,360
+prismforge profile art.pf
+prismforge emit-wgsl art.pf
+prismforge watch art.pf                     # hot-reload preview
+prismforge sweep art.pf --param scale=2,4,6 # parameter variations
+prismforge compile-dir examples/
+prismforge init <name> ; prismforge build|clean|package  # Prism.toml
+prismforge lsp                              # stdio language server
+prismforge serve --port 7878                # gallery / + Studio /studio
+```
+
+54 working examples in `examples/*.pf` — read them before writing new
+programs; they cover every feature and all render in CI.
+
+#### Language essentials
+- Structure: `import "lib.pf";` `param name: float = 4.0 range(1.0,10.0);`
+  `const TAU: float = 6.2831853;` typed `fn name(p: vec2) -> float {…}`
+  (inlined; recursion rejected), `material`, then one `scene`.
+- Scene items: `resolution W x H;` `seed N;` `background #hex;`
+  `palette name { #a, #b, #c }`, `layer name { blend …; opacity …; stmts }`,
+  shapes (`circle/rect/ring/line`), 3D (`camera/environment/plane/
+  sphere/box/cylinder/torus/area_light/point_light/render { samples }`),
+  `particles`, `simulation`, `effects { … }`, `metadata { … }`,
+  `export "file.png";`
+- Types: `float int bool vec2 vec3 color` (linear RGB inside; hex
+  literals `#RGB #RRGGBB #RRGGBBAA` are sRGB, converted). Member access
+  `.x/.y/.z .r/.g/.b`. No implicit vec→scalar. `color` must be assigned
+  a color in every layer.
+- Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
+  center origin, +y up), `seed`, `pi`. In material textures:
+  `surface_uv`, `surface_pos`, `surface_normal`.
+- Statements: `let`, `var` + `= += -= *= /=`, `if/else`, bounded
+  `for i in a..b`, `return`, `color =`, `alpha =`. Comparisons/logic
+  yield bool/float conditions. Named args: `fbm(p, octaves: 6)`.
+- Stdlib: math (sin cos tan atan2 abs exp log sqrt pow min max clamp
+  saturate floor ceil round fract sign step smoothstep mix lerp remap),
+  vector (length distance dot normalize rotate vec2 vec3), color
+  (rgb hsv luminance gradient(palette,t)), noise (noise fbm ridged
+  worley curl domain_warp random(cell,seed)), SDF (sd_circle sd_box
+  sd_ring sd_segment sdf_union/intersection/difference/smooth_union
+  glow), `sample_field(uv)` for simulations.
+  **step(edge, x)** argument order matters — inverted step white-outs.
+- Blend modes: normal additive screen multiply overlay soft_light
+  difference lighten darken. Layers composite in source order over
+  `background`.
+- Effects (source order, after compositing): exposure, contrast,
+  saturation, vignette, bloom, grain.
+- Materials: `base_color emissive metallic roughness ior transmission`
+  + procedural `texture {}` block (outputs `albedo/height/roughness/
+  metallic`; height = bump normal tilt, not displacement).
+  Refraction: ior ~1.5 + transmission, single-bounce, Fresnel, TIR.
+- Camera DOF: `camera { aperture 0.22; focus_distance 5.5; }` +
+  `render { samples 16; }` (max 64, deterministic jitter).
+- Particles: deterministic spawn + curl advection, additive splat.
+  Simulation: Gray-Scott reaction-diffusion via `sample_field(uv)`.
+- Diagnostics have error codes (E0101–E0901) with spans and
+  suggestions; `prismforge explain <code>`. Fix the program, never
+  silence the checker.
+
+#### Backends
+- **CPU VM** (default): reference semantics.
+- **JIT** (`--features jit`, `--backend jit`): Cranelift native code,
+  trusted local programs only; byte-identical PNGs vs CPU on tested
+  examples; rejects 3D scenes clearly. Measured marble 640×360:
+  scalar VM 62.8ms, batched 27.0ms, JIT 25.4ms (CI numbers, remeasure
+  before quoting elsewhere).
+- **GPU** (`--features gpu`): wgpu 31 compute. Built-in designs: 6 ports
+  (`obsidian-gold emerald-aurora julia-sapphire mandelbrot-gold
+  golden-guilloche liquid-chrome`) via `render --design X --gpu`.
+  PrismScript: WGSL generated from IR (`emit-wgsl`, `--backend gpu|auto`);
+  unsupported features error explicitly in gpu mode, fall back in auto.
+  CI proof is llvmpipe (software Vulkan) — real-GPU speed/appearance
+  needs the user's machine verdict; never claim it from CI.
+
+## Developing the repo
+
+- Rust 2024, single crate + optional features `gpu`, `jit`,
+  `studio-desktop` (egui `prismforge-studio` binary; CI builds +
+  headless `--smoke`; window verdict is the user's).
+- CI: 6 individual path-filtered workflows — `ci-core` (fmt+clippy |
+  tests), `ci-render` (previews | batch/formats/GUI), `ci-gpu`,
+  `ci-script`, `ci-jit`, `ci-desktop-studio`, plus release/pages
+  workflows. Each area runs only when it changes; jobs parallel;
+  cancel-in-progress. Keep new checks in the matching workflow.
+- Push to main directly (established pattern); watch every triggered
+  run to completion; report each verdict immediately, pass or fail.
+  On red: read `--log-failed` first, fix everything in one round.
+- New generator: meaningful-image test must pass (luminance stddev
+  > 0.01) — fix the generator, never weaken the test.
+- New PrismScript feature: lexer/parser/typecheck/IR/bytecode (version
+  bump + verifier)/VM + WGSL/JIT where applicable + example in
+  `examples/` + CI exercise + docs (`docs/language-reference.md`,
+  `docs/grammar.ebnf`, `docs/bytecode-specification.md`) + CHANGELOG +
+  DEVELOPMENT_STATUS.md. Examples must render distinct outputs (md5).
+- Scripted edits: assert bounds and file size before writing (a past
+  unbounded replace corrupted a file to 840k lines). Beware global
+  renames clobbering design/palette IDs.
+- Visual QA: download CI artifacts, actually look at new renders;
+  green CI is not an art verdict — the human's eyes are final.
+
+## Pitfalls checklist
+- Invented palette/design names → check `list`/`palettes` first.
+- `render` needs `--design <id>` for generators; positional file is
+  for `.pf`/`.pfc`.
+- `step(x, edge)` inverted → white-out. `fract()` of negatives in
+  Rust-side code → use `rem_euclid`.
+- Flat/uniform output → check `color` assignment, mix factor range,
+  noise scale; use `debug --pixel` and `profile`.
+- Slow render → SDF scene at high res/quality; drop quality, then res.
+- Bytecode mismatch → recompile; verifier rejects corrupt/old `.pfc`.

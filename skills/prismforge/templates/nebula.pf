@@ -1,0 +1,24 @@
+param density: float = 0.75 range(0.0, 1.0);
+scene "Nebula" {
+    resolution 1280 x 720;
+    seed 4242;
+    background #03040F;
+    palette cosmic { #03040F, #2A1A5E, #7A3FA0, #FF9E7A, #FFF3E0 }
+    layer clouds {
+        let q = domain_warp(centered_uv * 1.8, 2.2);
+        let n = fbm(q * 2.4, octaves: 7);
+        color = gradient(cosmic, clamp(n * density + 0.18, 0.0, 1.0));
+    }
+    layer stars {
+        blend screen;
+        let cell = vec2(floor(uv.x * 420.0), floor(uv.y * 240.0));
+        let star = step(0.998, random(cell, seed));
+        color = rgb(star, star, star * 0.9);
+    }
+    effects { bloom(0.35); vignette(0.2); }
+    metadata {
+        title "Cosmic Nebula";
+        keywords ["nebula", "space", "abstract"];
+    }
+    export "nebula.png";
+}

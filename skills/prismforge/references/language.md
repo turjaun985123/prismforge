@@ -1,0 +1,137 @@
+# PrismScript language reference (agent summary)
+
+Authoritative docs in repo: `docs/language-reference.md`,
+`docs/grammar.ebnf`, `docs/bytecode-specification.md`,
+`examples/*.pf` (54 programs). This file is the working summary.
+
+## Program skeleton
+
+```prismscript
+import "lib/helpers.pf";
+param scale: float = 4.0 range(1.0, 10.0);
+const TAU: float = 6.2831853;
+fn wave(p: vec2, f: float) -> float { return sin(p.x * f); }
+material gold { base_color #D9A84A; metallic 1.0; roughness 0.2; }
+
+scene "Name" {
+    resolution 1280 x 720;
+    seed 82931;
+    background #050510;
+    palette ocean { #041122, #0A5C7A, #00DDEE }
+    layer main {
+        blend screen;
+        opacity 0.9;
+        let t = wave(centered_uv, scale);
+        color = gradient(ocean, clamp(t + 0.5, 0.0, 1.0));
+        alpha = 1.0;
+    }
+    effects { vignette(0.2); bloom(0.3); }
+    metadata { title "Name"; keywords ["abstract"]; }
+    export "name.png";
+}
+```
+
+## Types and values
+
+- `float`, `int` (float-backed), `bool`, `vec2`, `vec3`, `color`
+  (linear RGB internally).
+- Hex colors `#RGB`, `#RRGGBB`, `#RRGGBBAA` are sRGB, converted to
+  linear. Color arithmetic: `color+color`, `color*float`,
+  `float*color`. No implicit vec→scalar, no color↔vec4.
+- Member access `.x/.y/.z`, `.r/.g/.b`. Constructors `vec2(x,y)`,
+  `vec2(s)`, `vec3(x,y,z)`, `rgb(r,g,b)`, `hsv(h,s,v)`.
+- Type inference on `let`; annotations optional (`let x: float = …`).
+
+## Built-in coordinates
+
+- `uv` — 0..1, origin top-left, +y down.
+- `centered_uv` — aspect-correct, origin center, +y up.
+- `seed`, `pi`.
+- Material texture blocks: `surface_uv`, `surface_pos` (vec3),
+  `surface_normal` (vec3); `uv` aliases `surface_uv`.
+
+## Statements and control flow
+
+`let` immutable; `var` + `= += -= *= /=`; `if/else`; bounded
+`for i in a..b`; `return` (functions); `color = …;` `alpha = …;`
+in layers. Comparisons `< <= > >= == !=`, logic `&& || !`.
+Functions are typed, inlined, recursion (direct/indirect) rejected.
+Named arguments: `fbm(p, octaves: 6)`. Every layer must assign
+`color` a color value.
+
+## Standard library
+
+- Math: sin cos tan atan2 abs exp log sqrt pow min max clamp
+  saturate floor ceil round fract sign step smoothstep mix lerp remap
+  - `step(edge, x)` — edge first. `smoothstep(e0, e1, x)`.
+  - `mix(a, b, t)` works for float/vec/color.
+- Vector: length distance dot normalize rotate
+- Color: rgb hsv luminance gradient(palette, t)
+- Noise: noise fbm(p, octaves) ridged worley curl domain_warp
+  random(cell, seed) — deterministic, thread-independent.
+- SDF: sd_circle sd_box sd_ring sd_segment sdf_union
+  sdf_intersection sdf_difference sdf_smooth_union(a,b,k) glow(d,w)
+- Simulation: sample_field(uv)
+
+## Layers, shapes, effects
+
+- `layer name { blend MODE; opacity F; … }` — modes: normal
+  additive screen multiply overlay soft_light difference lighten
+  darken. Composite in source order over `background`.
+- Shapes: `circle name { position vec2(..); radius F; fill #hex; }`,
+  rect, ring, line — compiled to antialiased SDF layers.
+- Effects in source order after compositing: exposure, contrast,
+  saturation, vignette, bloom, grain.
+
+## Materials, 3D, particles, simulation
+
+```prismscript
+material marble {
+    base_color #EDEAE2; roughness 0.3;
+    texture {
+        let vein = exp(-abs(sin((surface_uv.x * 5.0
+            + fbm(surface_uv * 4.0, 4) * 4.5) * 3.14159)) * 4.0);
+        albedo = mix(#EDEAE2, #2E3440, vein * 0.85);
+        height = vein;                 // bump normal tilt
+        roughness = 0.2 + vein * 0.4;  // metallic also available
+    }
+}
+material glass { base_color #FFFFFF; ior 1.5; transmission 1.0; }
+
+scene "Studio" {
+    resolution 1280 x 720; seed 82931;
+    camera { position vec3(0.0,1.5,5.0); target vec3(0.0,0.6,0.0);
+             focal_length 60.0; aperture 0.22; focus_distance 5.5; }
+    environment { color #F3EBE0; intensity 0.6; }
+    plane floor { position vec3(0.0,0.0,0.0); material marble; }
+    sphere orb { position vec3(0.0,1.05,0.0); radius 0.55; material glass; }
+    cylinder podium { position vec3(0.0,0.25,0.0); radius 1.2; height 0.5; material marble; }
+    torus trim { position vec3(0.0,0.5,0.0); major_radius 1.2; minor_radius 0.03; material marble; }
+    area_light key { position vec3(-3.0,5.0,3.0); color #FFF2DB; intensity 14.0; }
+    render { samples 16; }
+    export "studio.png";
+}
+```
+
+- 3D is ray-marched SDF: soft shadows, specular, refraction
+  (Snell/Fresnel/TIR, single bounce), DOF (aperture = lens radius,
+  0 = pinhole; samples ≤ 64, deterministic jitter).
+- `particles name { count; seed; size; opacity; steps; flow; color }`
+  deterministic spawn, curl advection, additive splat.
+- `simulation name { resolution; iterations; feed; kill; }`
+  Gray-Scott; read with `sample_field(uv)` in a layer.
+
+## Parameters, imports, projects
+
+- `param` + range; override `--param scale=6.0`; reflect with
+  `prismforge params`; vary with `sweep`.
+- `import "path.pf";` brings functions/consts/params; cycles rejected.
+- `Prism.toml` project: `init/build/clean/package`.
+
+## Diagnostics
+
+Coded errors E0101–E0901 with file:line:col, source snippet, caret,
+suggestion (`prismforge explain E0402`). Common: unknown
+variable/function (did-you-mean), type mismatch, duplicate name,
+immutable assignment, recursion, color assigned non-color, invalid
+hex/number/string. Fix the program; never suppress.

@@ -1,0 +1,54 @@
+# Palettes (50)
+
+Source of truth: `prismforge palettes`. Custom hex stops also accepted where a palette is taken.
+
+- `amber-glass`
+- `arctic-crystal`
+- `aurora-borealis`
+- `black-ivory`
+- `botanical-green`
+- `champagne-beige`
+- `coffee-cream`
+- `copper-bronze`
+- `cosmic-dust`
+- `cosmic-violet`
+- `cyberpunk-neon`
+- `dark-burgundy`
+- `deep-space-blue`
+- `desert-sunset`
+- `electric-cyan`
+- `emerald-luxury`
+- `forest-mist`
+- `frozen-lake`
+- `golden-hour`
+- `graphite-silver`
+- `holographic-pearl`
+- `industrial-steel`
+- `japanese-indigo`
+- `lavender-dream`
+- `mediterranean-coast`
+- `midnight-navy`
+- `midnight-ocean`
+- `mint-cream`
+- `monochrome-minimalist`
+- `neon-tangerine`
+- `obsidian-gold`
+- `ocean-turquoise`
+- `olive-green`
+- `orchid-bloom`
+- `pastel-rainbow`
+- `peacock-blue`
+- `pearl-white`
+- `pink-champagne`
+- `rose-gold`
+- `royal-amethyst`
+- `royal-crimson`
+- `sage-ivory`
+- `sapphire-gold`
+- `soft-peach`
+- `sunset-coral`
+- `teal-orange`
+- `terracotta-earth`
+- `tropical-paradise`
+- `volcanic-magma`
+- `warm-sandstone`

@@ -37,7 +37,7 @@ jobs:
           ls -lh dist
       - name: Package examples and checksums
         run: |
-          zip -qr dist/prismforge-examples.zip examples docs README.md CHANGELOG.md LICENSE
+          zip -qr dist/prismforge-examples.zip examples docs skills README.md CHANGELOG.md LICENSE
           cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3

@@ -1,0 +1,10 @@
+scene "First Image" {
+    resolution 1280 x 720;
+    layer main {
+        let p = uv * 12.0;
+        let wave = sin(p.x) + cos(p.y);
+        let t = wave * 0.25 + 0.5;
+        color = mix(#041122, #00DDEE, t);
+    }
+    export "first.png";
+}

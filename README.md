@@ -230,3 +230,9 @@ release build, preview renders and a 4K render, uploaded as artifacts.
 ## License
 
 MIT. Third-party crates are used under their own licenses (see Cargo.lock).
+
+## For AI agents
+
+A comprehensive agent skill (generators, PrismScript, backends, repo/CI
+rules, pitfalls) lives at [`skills/prismforge/SKILL.md`](skills/prismforge/SKILL.md)
+— raw: https://raw.githubusercontent.com/turjaun985123/prismforge/main/skills/prismforge/SKILL.md

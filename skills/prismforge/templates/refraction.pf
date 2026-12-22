@@ -1,0 +1,40 @@
+material checker_floor {
+    base_color #F2E8D5;
+    roughness 0.55;
+    texture {
+        let cell = floor(surface_uv.x * 1.5) + floor(surface_uv.y * 1.5);
+        let m = cell - floor(cell * 0.5) * 2.0;
+        albedo = mix(#1B2A4A, #F2E8D5, m);
+    }
+}
+material striped_wall {
+    base_color #E8DFCE;
+    roughness 0.8;
+    texture {
+        let stripe = sin(surface_uv.x * 9.0) * 0.5 + 0.5;
+        albedo = mix(#8A3324, #E8DFCE, step(0.5, stripe));
+    }
+}
+material glass {
+    base_color #DFF2FF;
+    roughness 0.05;
+    ior 1.5;
+    transmission 0.95;
+}
+material ruby {
+    base_color #9E1B32;
+    roughness 0.25;
+}
+scene "Glass Sphere" {
+    resolution 800 x 450;
+    seed 4242;
+    camera { position vec3(0.0, 1.7, 5.4); target vec3(0.0, 0.8, 0.0); focal_length 72.0; }
+    environment { color #DCE9F2; intensity 0.55; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material checker_floor; }
+    box wall { position vec3(0.0, 2.0, -3.0); size vec3(5.5, 2.0, 0.2); material striped_wall; }
+    sphere orb { position vec3(-0.35, 0.9, 0.0); radius 0.9; material glass; }
+    sphere marble { position vec3(1.35, 0.42, 0.55); radius 0.42; material ruby; }
+    area_light key { position vec3(-3.0, 5.0, 3.5); color #FFF2DB; intensity 14.0; }
+    point_light fill { position vec3(3.5, 2.5, 3.0); color #DCEEFF; intensity 6.0; }
+    export "glass-sphere.png";
+}
