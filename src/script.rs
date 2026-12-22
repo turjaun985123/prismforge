@@ -12670,7 +12670,14 @@ fn execute_instrs(
     let mut roughness = None;
     let mut metallic = None;
     let mut pc = 0usize;
-    let mut budget = INSTRUCTION_BUDGET;
+    // Splat blocks run once on the host and legitimately emit
+    // tens of thousands of particles; per-pixel runs keep the
+    // tight budget.
+    let mut budget = if splat.is_some() {
+        INSTRUCTION_BUDGET * 64
+    } else {
+        INSTRUCTION_BUDGET
+    };
     'run: while pc < instrs.len() {
         let instr_pc = pc;
         let instr = instrs[pc];
