@@ -3311,7 +3311,7 @@ fn call_builtin(ctx: &ExecContext, name: &str, args: &[[f32; 4]]) -> Value {
             ],
         },
         "clamp" => Value::scalar(a[0].clamp(b[0], c[0])),
-        "step" => Value::scalar(if c_or_b(b, a) { 1.0 } else { 0.0 }),
+        "step" => Value::scalar(if b[0] >= a[0] { 1.0 } else { 0.0 }),
         "smoothstep" => {
             let t = ((c[0] - a[0]) / (b[0] - a[0]).max(1e-9)).clamp(0.0, 1.0);
             Value::scalar(t * t * (3.0 - 2.0 * t))
@@ -3439,10 +3439,6 @@ fn call_builtin(ctx: &ExecContext, name: &str, args: &[[f32; 4]]) -> Value {
         }
         _ => Value::default(),
     }
-}
-
-fn c_or_b(edge: [f32; 4], x: [f32; 4]) -> bool {
-    x[0] >= edge[0]
 }
 
 // ---------------------------------------------------------------------------
