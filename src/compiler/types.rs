@@ -177,8 +177,7 @@ pub fn stdlib_namespace_members(namespace: &str) -> Option<&'static [&'static st
 /// Primary namespace of a builtin (first table containing it).
 pub fn builtin_namespace(name: &str) -> Option<&'static str> {
     STDLIB_NAMESPACES.iter().copied().find(|namespace| {
-        stdlib_namespace_members(namespace)
-            .is_some_and(|members| members.contains(&name))
+        stdlib_namespace_members(namespace).is_some_and(|members| members.contains(&name))
     })
 }
 

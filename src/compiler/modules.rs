@@ -27,9 +27,7 @@
 //! are dropped — modules export declarations, not scenes.
 
 use super::types;
-use crate::script::{
-    Expr, ExprKind, ImportDecl, ImportPath, Program, ProgramAst, Span, Stmt,
-};
+use crate::script::{Expr, ExprKind, ImportDecl, ImportPath, Program, ProgramAst, Span, Stmt};
 use anyhow::{Result, bail};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -232,15 +230,20 @@ impl Loader<'_> {
         depth: usize,
     ) -> Result<usize> {
         if depth > MAX_IMPORT_DEPTH {
-            bail!("error[E1001]: import depth exceeds {MAX_IMPORT_DEPTH} at {}", path.display());
+            bail!(
+                "error[E1001]: import depth exceeds {MAX_IMPORT_DEPTH} at {}",
+                path.display()
+            );
         }
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         if let Some(id) = self.by_path.get(&canonical) {
             return Ok(*id);
         }
         if stack.contains(&canonical) {
-            let mut chain: Vec<String> =
-                stack.iter().map(|item| item.display().to_string()).collect();
+            let mut chain: Vec<String> = stack
+                .iter()
+                .map(|item| item.display().to_string())
+                .collect();
             chain.push(canonical.display().to_string());
             bail!("error[E1001]: cyclic import: {}", chain.join(" -> "));
         }
@@ -264,11 +267,10 @@ impl Loader<'_> {
             }
             _ => {
                 self.misses.push(canonical.display().to_string());
-                let ast = std::sync::Arc::new(crate::script::parse_module(&source).map_err(
-                    |error| {
+                let ast =
+                    std::sync::Arc::new(crate::script::parse_module(&source).map_err(|error| {
                         anyhow::anyhow!("{}", remap_parse_error(&canonical, &error.to_string()))
-                    },
-                )?);
+                    })?);
                 if let Some(cache) = self.cache.as_deref_mut() {
                     cache.insert(
                         key,
@@ -337,9 +339,12 @@ impl Loader<'_> {
                         target.display()
                     );
                 }
-                Ok(ResolvedImport::File(
-                    self.load(&target, None, stack, depth + 1)?,
-                ))
+                Ok(ResolvedImport::File(self.load(
+                    &target,
+                    None,
+                    stack,
+                    depth + 1,
+                )?))
             }
             ImportPath::File(relative) => {
                 let target = importer_path
@@ -352,14 +357,15 @@ impl Loader<'_> {
                     );
                 }
                 Ok(ResolvedImport::File(
-                    self.load(&target, None, stack, depth + 1).map_err(|error| {
-                        let message = error.to_string();
-                        if message.contains("cyclic import") {
-                            error
-                        } else {
-                            anyhow::anyhow!("{message}\n  imported from {whereabouts}")
-                        }
-                    })?,
+                    self.load(&target, None, stack, depth + 1)
+                        .map_err(|error| {
+                            let message = error.to_string();
+                            if message.contains("cyclic import") {
+                                error
+                            } else {
+                                anyhow::anyhow!("{message}\n  imported from {whereabouts}")
+                            }
+                        })?,
                 ))
             }
         }
@@ -377,8 +383,11 @@ fn remap_parse_error(path: &Path, rendered: &str) -> String {
 fn module_exports(ast: &ProgramAst, path: &Path) -> Result<Vec<Export>> {
     let mut exports = Vec::new();
     let mut seen: HashMap<String, &'static str> = HashMap::new();
-    let mut add =
-        |exports: &mut Vec<Export>, name: &str, kind_name: &'static str, public: bool| -> Result<()> {
+    let mut add = |exports: &mut Vec<Export>,
+                   name: &str,
+                   kind_name: &'static str,
+                   public: bool|
+     -> Result<()> {
         if let Some(previous) = seen.insert(name.to_string(), kind_name) {
             bail!(
                 "error[E1001]: duplicate export '{name}' in {} ({previous} and {kind_name} with the same name)",
@@ -392,12 +401,7 @@ fn module_exports(ast: &ProgramAst, path: &Path) -> Result<Vec<Export>> {
         Ok(())
     };
     for function in &ast.functions {
-        add(
-            &mut exports,
-            &function.name,
-            "function",
-            function.public,
-        )?;
+        add(&mut exports, &function.name, "function", function.public)?;
     }
     for (name, _, public) in &ast.consts {
         add(&mut exports, name, "const", *public)?;
@@ -407,12 +411,7 @@ fn module_exports(ast: &ProgramAst, path: &Path) -> Result<Vec<Export>> {
     }
     if let Some(scene3d) = &ast.scene.scene3d {
         for material in &scene3d.materials {
-            add(
-                &mut exports,
-                &material.name,
-                "material",
-                material.public,
-            )?;
+            add(&mut exports, &material.name, "material", material.public)?;
         }
     }
     Ok(exports)
@@ -502,9 +501,7 @@ fn build_scopes(modules: &[Module]) -> Result<Vec<Scope>> {
                     }
                     // Re-exports of the target (pub import chains).
                     for (name, replacement) in reexports(modules, *target, 0)? {
-                        if module.find_export(&name).is_some()
-                            || unqualified.contains_key(&name)
-                        {
+                        if module.find_export(&name).is_some() || unqualified.contains_key(&name) {
                             continue;
                         }
                         unqualified.insert(name, replacement);
@@ -521,11 +518,7 @@ fn build_scopes(modules: &[Module]) -> Result<Vec<Scope>> {
 }
 
 /// Names a module re-exports via `pub import` (unqualified).
-fn reexports(
-    modules: &[Module],
-    module_id: usize,
-    depth: usize,
-) -> Result<Vec<(String, String)>> {
+fn reexports(modules: &[Module], module_id: usize, depth: usize) -> Result<Vec<(String, String)>> {
     if depth > MAX_IMPORT_DEPTH {
         return Ok(Vec::new());
     }
@@ -616,8 +609,7 @@ impl Rewriter<'_> {
         match &mut expr.kind {
             ExprKind::Ident(name) => {
                 if !bound.contains(name)
-                    && let Some(replacement) =
-                        self.scopes[self.module_id].unqualified.get(name)
+                    && let Some(replacement) = self.scopes[self.module_id].unqualified.get(name)
                 {
                     *name = replacement.clone();
                 }
@@ -647,9 +639,7 @@ impl Rewriter<'_> {
                                 match types::stdlib_module_namespace(&segments) {
                                     Some(namespace)
                                         if types::stdlib_namespace_members(namespace)
-                                            .is_some_and(|members| {
-                                                members.contains(&parts[2])
-                                            }) =>
+                                            .is_some_and(|members| members.contains(&parts[2])) =>
                                     {
                                         Some(parts[2].to_string())
                                     }
@@ -672,8 +662,7 @@ impl Rewriter<'_> {
                         }
                     }
                 } else if !bound.contains(name)
-                    && let Some(replacement) =
-                        self.scopes[self.module_id].unqualified.get(name)
+                    && let Some(replacement) = self.scopes[self.module_id].unqualified.get(name)
                 {
                     *name = replacement.clone();
                 }
@@ -991,8 +980,11 @@ fn compile_inner(
         };
         let mut ast = (*module.ast).clone();
         for function in &mut ast.functions {
-            let bound: HashSet<String> =
-                function.params.iter().map(|(name, _)| name.clone()).collect();
+            let bound: HashSet<String> = function
+                .params
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect();
             rewriter.stmts(&mut function.body, &bound)?;
             adjust_stmts(&mut function.body, offset);
             if *id != 0 {
@@ -1025,10 +1017,7 @@ fn compile_inner(
                     material.name = mangle(*id, &material.name);
                 }
             }
-            let target = merged
-                .scene
-                .scene3d
-                .get_or_insert_with(Default::default);
+            let target = merged.scene.scene3d.get_or_insert_with(Default::default);
             target.materials.extend(scene3d.materials.drain(..));
         }
         if *id == 0 {
@@ -1053,9 +1042,7 @@ fn compile_inner(
                         {
                             object.material = replacement;
                         }
-                    } else if let Some(replacement) =
-                        scopes[0].unqualified.get(&object.material)
-                    {
+                    } else if let Some(replacement) = scopes[0].unqualified.get(&object.material) {
                         object.material = replacement.clone();
                     }
                 }
@@ -1271,8 +1258,14 @@ scene "M" {
     #[test]
     fn cycles_missing_and_duplicates_are_diagnosed() {
         let dir = project(&[
-            ("a.pf", "import \"b.pf\";\npub fn a() -> float { return 1.0; }\n"),
-            ("b.pf", "import \"a.pf\";\npub fn b() -> float { return 1.0; }\n"),
+            (
+                "a.pf",
+                "import \"b.pf\";\npub fn a() -> float { return 1.0; }\n",
+            ),
+            (
+                "b.pf",
+                "import \"a.pf\";\npub fn b() -> float { return 1.0; }\n",
+            ),
             (
                 "main.pf",
                 &format!("import \"a.pf\";\n{}", SCENE.replace("VALUE", "a()")),
@@ -1342,7 +1335,10 @@ scene "M" {
     #[test]
     fn cache_hit_is_byte_identical_and_invalidates_dependents() {
         let dir = project(&[
-            ("leaf.pf", "pub fn leaf(p: vec2) -> float { return fbm(p); }\n"),
+            (
+                "leaf.pf",
+                "pub fn leaf(p: vec2) -> float { return fbm(p); }\n",
+            ),
             (
                 "mid.pf",
                 "import \"leaf.pf\";\npub fn mid(p: vec2) -> float { return leaf(p); }\n",

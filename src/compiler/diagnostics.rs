@@ -126,10 +126,15 @@ pub fn from_compiler_message(
             let location = {
                 let parts: Vec<&str> = rest.trim().rsplitn(3, ':').collect();
                 match parts.as_slice() {
-                    [col, line, ..] => Some((
-                        line.trim().parse::<u32>().ok()?.saturating_sub(1),
-                        col.trim().parse::<u32>().ok()?.saturating_sub(1),
-                    )),
+                    [col, line, ..] => match (
+                        line.trim().parse::<u32>(),
+                        col.trim().parse::<u32>(),
+                    ) {
+                        (Ok(line), Ok(col)) => {
+                            Some((line.saturating_sub(1), col.saturating_sub(1)))
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 }
             };

@@ -898,10 +898,7 @@ impl<'a> Parser<'a> {
                     ast.scene = scene;
                     break;
                 }
-                None if self.allow_no_scene
-                    && !public
-                    && self.peek().kind == TokenKind::Eof =>
-                {
+                None if self.allow_no_scene && !public && self.peek().kind == TokenKind::Eof => {
                     break;
                 }
                 _ => {
@@ -1738,10 +1735,7 @@ impl<'a> Parser<'a> {
                     && matches!(self.peek2().kind, TokenKind::Ident(_))
                 {
                     // Look ahead for '(' after the member name.
-                    let after_member = self
-                        .tokens
-                        .get(self.pos + 2)
-                        .map(|token| &token.kind);
+                    let after_member = self.tokens.get(self.pos + 2).map(|token| &token.kind);
                     if after_member == Some(&TokenKind::Symbol('(')) {
                         self.next(); // '.'
                         let (member, _) = self.expect_ident()?;
