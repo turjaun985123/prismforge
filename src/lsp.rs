@@ -4,7 +4,7 @@
 //! for builtin functions.
 
 use anyhow::Result;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 
 fn read_message(reader: &mut impl BufRead) -> Result<Option<String>> {
     let mut content_length = 0usize;
