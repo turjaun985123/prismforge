@@ -3884,6 +3884,36 @@ fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
     }
 }
 
+/// Single-threaded reference render (scalar VM), used to measure
+/// the row-parallel batched VM honestly.
+pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer {
+    let aspect = width as f32 / height as f32;
+    let field = program.simulation.as_ref().map(simulate_field);
+    let ctx = ExecContext {
+        program,
+        field: field.as_deref(),
+        field_res: program.simulation.as_ref().map_or(0, |s| s.resolution),
+    };
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let u = (x as f32 + 0.5) / width as f32;
+            let v = (y as f32 + 0.5) / height as f32;
+            let mut color = LinearRgb::new(
+                program.background[0],
+                program.background[1],
+                program.background[2],
+            );
+            for layer in &program.layers {
+                let (layer_color, layer_alpha) = execute_layer(&ctx, layer, u, v, aspect, None);
+                color = blend_pixel(color, layer_color, &layer.blend, layer.opacity * layer_alpha);
+            }
+            pixels.push(color);
+        }
+    }
+    Framebuffer { width, height, pixels }
+}
+
 pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {
     let aspect = program.width as f32 / program.height as f32;
     let u = (x as f32 + 0.5) / program.width as f32;

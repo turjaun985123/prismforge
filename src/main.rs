@@ -51,6 +51,9 @@ enum Command {
         /// Parameter override, e.g. --param scale=6.0
         #[arg(long = "param")]
         params: Vec<String>,
+        /// Execution backend: cpu, gpu or auto
+        #[arg(long, default_value = "cpu")]
+        backend: String,
     },
     /// Print typed IR for a PrismScript .pf program
     Ir {
@@ -374,7 +377,8 @@ fn main() -> Result<()> {
             output,
             overwrite,
             params,
-        } => script_run_params(&file, output.as_deref(), overwrite, &params),
+            backend,
+        } => script_run_backend(&file, output.as_deref(), overwrite, &params, &backend),
         Command::Ir { file, optimized } => script_ir(&file, optimized),
         Command::Tokens { file } => script_tokens(&file),
         Command::Ast { file } => script_ast(&file),
@@ -1473,9 +1477,21 @@ fn script_profile(file: &std::path::Path) -> Result<()> {
     println!("parse+typecheck+IR: {compile_ms:.2} ms");
     println!("optimize: {opt_ms:.2} ms ({before} -> {after} instructions)");
     println!(
-        "render 640x360: {:.1} ms ({:.0} pixels/sec)",
+        "render 640x360 batched (row-parallel VM): {:.1} ms ({:.0} pixels/sec)",
         render_secs * 1000.0,
         pixels / render_secs.max(1e-9)
+    );
+    let started = Instant::now();
+    let _scalar = prismforge::script::render_scalar(&program, 640, 360);
+    let scalar_secs = started.elapsed().as_secs_f64();
+    println!(
+        "render 640x360 scalar (single-thread VM): {:.1} ms ({:.0} pixels/sec)",
+        scalar_secs * 1000.0,
+        pixels / scalar_secs.max(1e-9)
+    );
+    println!(
+        "batched speedup (measured): {:.2}x",
+        scalar_secs / render_secs.max(1e-9)
     );
     Ok(())
 }
@@ -1499,6 +1515,16 @@ fn script_run_params(
     overwrite: bool,
     params: &[String],
 ) -> Result<()> {
+    script_run_backend(file, output, overwrite, params, "cpu")
+}
+
+fn script_run_backend(
+    file: &std::path::Path,
+    output: Option<&std::path::Path>,
+    overwrite: bool,
+    params: &[String],
+    backend: &str,
+) -> Result<()> {
     let overrides = parse_param_overrides(params)?;
     let program = if file.extension().is_some_and(|e| e == "pfc") {
         prismforge::script::decode(&std::fs::read(file)?)?
@@ -1507,7 +1533,36 @@ fn script_run_params(
         prismforge::script::compile_with(&source, &overrides)?
     };
     let started = Instant::now();
-    let fb = prismforge::script::render(&program);
+    let fb = match backend {
+        "cpu" => prismforge::script::render(&program),
+        "gpu" => {
+            #[cfg(feature = "gpu")]
+            {
+                prismforge::gpu::render_script_gpu(&program)?
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                anyhow::bail!("GPU support not compiled in; rebuild with --features gpu")
+            }
+        }
+        "auto" => {
+            #[cfg(feature = "gpu")]
+            {
+                match prismforge::gpu::render_script_gpu(&program) {
+                    Ok(fb) => fb,
+                    Err(error) => {
+                        eprintln!("GPU backend unavailable ({error}); falling back to CPU");
+                        prismforge::script::render(&program)
+                    }
+                }
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                prismforge::script::render(&program)
+            }
+        }
+        other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|auto)"),
+    };
     let out = output
         .map(|p| p.to_path_buf())
         .or_else(|| program.export.as_ref().map(PathBuf::from))

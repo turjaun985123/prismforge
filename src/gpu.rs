@@ -289,3 +289,138 @@ async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
         pixels,
     })
 }
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ScriptUniforms {
+    width: u32,
+    height: u32,
+    seed: u32,
+    _pad: u32,
+}
+
+/// Render a compiled PrismScript program on the GPU by generating
+/// WGSL from its IR. Unsupported constructs error clearly; there is
+/// no silent CPU fallback in explicit GPU mode.
+pub fn render_script_gpu(program: &crate::script::Program) -> Result<Framebuffer> {
+    let wgsl = crate::script::emit_wgsl(program)?;
+    let uniforms = ScriptUniforms {
+        width: program.width,
+        height: program.height,
+        seed: program.seed as u32,
+        _pad: 0,
+    };
+    pollster::block_on(render_script_gpu_async(wgsl, uniforms))
+}
+
+async fn render_script_gpu_async(wgsl: String, uniforms: ScriptUniforms) -> Result<Framebuffer> {
+    let instance = wgpu::Instance::default();
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("no GPU adapter available on this machine: {e}"))?;
+    let info = adapter.get_info();
+    eprintln!(
+        "GPU adapter: {} ({:?}, {:?})",
+        info.name, info.backend, info.device_type
+    );
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("prismforge-script"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::default(),
+            ..Default::default()
+        })
+        .await?;
+    let pixel_count = (uniforms.width * uniforms.height) as usize;
+    let buffer_size = (pixel_count * 16) as u64;
+    let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("script uniforms"),
+        size: std::mem::size_of::<ScriptUniforms>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    let output_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("script pixels"),
+        size: buffer_size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("script staging"),
+        size: buffer_size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("prismscript compute"),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("prismscript"),
+        layout: None,
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("prismscript"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: output_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: None,
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(uniforms.width.div_ceil(16), uniforms.height.div_ceil(16), 1);
+    }
+    encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
+    queue.submit(Some(encoder.finish()));
+    let slice = staging_buffer.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
+    receiver
+        .recv()
+        .map_err(|_| anyhow::anyhow!("GPU readback channel closed"))??;
+    let data = slice.get_mapped_range()?;
+    let floats: &[f32] = bytemuck::cast_slice(&data);
+    let pixels: Vec<LinearRgb> = floats
+        .chunks_exact(4)
+        .map(|c| LinearRgb::new(c[0], c[1], c[2]))
+        .collect();
+    drop(data);
+    staging_buffer.unmap();
+    Ok(Framebuffer {
+        width: uniforms.width,
+        height: uniforms.height,
+        pixels,
+    })
+}

@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "src/gpu.rs"
+      - "src/script.rs"
+      - "examples/**"
       - "src/main.rs"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -44,6 +46,12 @@ jobs:
           done
           ls -lh output/gpu
           file output/gpu/*.jpg
+      - name: Render PrismScript on GPU (generated WGSL)
+        run: |
+          ./target/release/prismforge run examples/first.pf --backend gpu -o output/gpu/first-gpu.png --overwrite
+          ./target/release/prismforge run examples/energy.pf --backend gpu -o output/gpu/energy-gpu.png --overwrite
+          ./target/release/prismforge run examples/first.pf --backend auto -o output/gpu/first-auto.png --overwrite
+          file output/gpu/first-gpu.png output/gpu/energy-gpu.png
       - uses: actions/upload-artifact@v4
         with:
           name: prismforge-gpu

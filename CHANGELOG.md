@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.16.0 — PrismForge V2 Milestone 8 (advanced backends)
+
+- WGSL code generation from IR (emit-wgsl) and GPU execution of
+  compiled PrismScript via wgpu (--backend gpu), auto fallback
+  with explicit message, clear unsupported-construct errors
+- Batched row-parallel VM measured against scalar VM in profile
+  (no unmeasured speedup claims)
+
 ## 0.15.0 — PrismForge V2 Milestone 7 (productivity tools)
 
 - watch mode with debounce and last-good-preview preservation
