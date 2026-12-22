@@ -3680,15 +3680,7 @@ impl VmScratch {
     ) -> ExecOutputs {
         if (registers as usize) <= STACK_REGISTERS {
             let mut stack = [Value::default(); STACK_REGISTERS];
-            execute_instrs(
-                ctx,
-                instrs,
-                registers,
-                &mut stack,
-                surface,
-                aspect,
-                trace,
-            )
+            execute_instrs(ctx, instrs, registers, &mut stack, surface, aspect, trace)
         } else {
             if self.heap.len() < registers as usize {
                 self.heap.resize(registers as usize, Value::default());
@@ -3740,14 +3732,7 @@ fn execute_layer(
         pos: [u, v, 0.0],
         normal: [0.0, 0.0, 1.0],
     };
-    let out = scratch.execute(
-        ctx,
-        &layer.instrs,
-        layer.registers,
-        surface,
-        aspect,
-        trace,
-    );
+    let out = scratch.execute(ctx, &layer.instrs, layer.registers, surface, aspect, trace);
     (out.color, out.alpha)
 }
 
@@ -4141,12 +4126,7 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
 /// semantics to the VM because it is the same code path, addressed
 /// by bytecode builtin id.
 #[cfg(feature = "jit")]
-pub(crate) fn builtin_value(
-    id: usize,
-    seed: u64,
-    args: &[[f32; 4]; 4],
-    argc: usize,
-) -> [f32; 4] {
+pub(crate) fn builtin_value(id: usize, seed: u64, args: &[[f32; 4]; 4], argc: usize) -> [f32; 4] {
     if id < BUILTINS.len() {
         call_builtin_id(seed, id as u8, args, argc).v
     } else {
@@ -4714,6 +4694,7 @@ impl BlendOp {
     }
 }
 
+#[cfg(feature = "jit")]
 pub(crate) fn blend_pixel(base: LinearRgb, top: LinearRgb, blend: &str, alpha: f32) -> LinearRgb {
     blend_pixel_op(base, top, BlendOp::parse(blend), alpha)
 }
@@ -4811,12 +4792,7 @@ fn render_row(
         for plan in plans {
             let (layer_color, layer_alpha) =
                 execute_layer(ctx, scratch, plan.layer, u, v, aspect, None);
-            color = blend_pixel_op(
-                color,
-                layer_color,
-                plan.blend,
-                plan.opacity * layer_alpha,
-            );
+            color = blend_pixel_op(color, layer_color, plan.blend, plan.opacity * layer_alpha);
         }
         *pixel = color;
     }
@@ -4869,7 +4845,9 @@ fn render_scaled_inner(program: &Program, width: u32, height: u32) -> Framebuffe
             .par_chunks_mut(width as usize)
             .enumerate()
             .map_init(VmScratch::new, |scratch, (y, row)| {
-                render_row(&ctx, scratch, program, &plans, width, height, aspect, y, row)
+                render_row(
+                    &ctx, scratch, program, &plans, width, height, aspect, y, row,
+                )
             })
             .for_each(|()| {});
     }
@@ -5011,12 +4989,7 @@ pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer 
             for plan in &plans {
                 let (layer_color, layer_alpha) =
                     execute_layer(&ctx, &mut scratch, plan.layer, u, v, aspect, None);
-                color = blend_pixel_op(
-                    color,
-                    layer_color,
-                    plan.blend,
-                    plan.opacity * layer_alpha,
-                );
+                color = blend_pixel_op(color, layer_color, plan.blend, plan.opacity * layer_alpha);
             }
             pixels.push(color);
         }
@@ -5809,9 +5782,8 @@ scene "LoopPalette" {
     #[test]
     fn large_register_program_uses_heap_scratch_identically() {
         // > STACK_REGISTERS registers: heap scratch fallback path.
-        let mut source = String::from(
-            "scene \"Big\" { resolution 64 x 36; layer main { let a0 = uv.x; ",
-        );
+        let mut source =
+            String::from("scene \"Big\" { resolution 64 x 36; layer main { let a0 = uv.x; ");
         for i in 1..120 {
             source.push_str(&format!(
                 "let a{i} = a{} * 0.99 + sin(uv.y * {}.0) * 0.01; ",
@@ -5847,28 +5819,39 @@ scene "LoopPalette" {
     #[test]
     fn builtin_id_dispatch_matches_table() {
         // Spot-check ids against BUILTINS order (bytecode format).
-        let args = [[0.5f32, 0.25, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0], [0.75, 0.0, 0.0, 0.0], [0.0; 4]];
-        let id_of = |name: &str| {
-            BUILTINS.iter().position(|(n, _, _)| *n == name).unwrap() as u8
-        };
+        let args = [
+            [0.5f32, 0.25, 0.0, 0.0],
+            [2.0, 0.0, 0.0, 0.0],
+            [0.75, 0.0, 0.0, 0.0],
+            [0.0; 4],
+        ];
+        let id_of =
+            |name: &str| BUILTINS.iter().position(|(n, _, _)| *n == name).unwrap() as u8;
         assert_eq!(call_builtin_id(1, id_of("sin"), &args, 1).v[0], 0.5f32.sin());
         assert_eq!(call_builtin_id(1, id_of("pow"), &args, 2).v[0], 0.25);
-        assert_eq!(call_builtin_id(1, id_of("clamp"), &args, 3).v[0], 0.75);
+        let clamp_args = [[2.0f32, 0.0, 0.0, 0.0], [0.0; 4], [0.75, 0.0, 0.0, 0.0], [0.0; 4]];
+        assert_eq!(
+            call_builtin_id(1, id_of("clamp"), &clamp_args, 3).v[0],
+            0.75
+        );
         assert_eq!(
             call_builtin_id(1, id_of("mix"), &args, 3).v[0],
             0.5 + (2.0 - 0.5) * 0.75
         );
-        assert_eq!(
-            call_builtin_id(1, id_of("sdf_union"), &args, 2).v[0],
-            0.5
-        );
+        assert_eq!(call_builtin_id(1, id_of("sdf_union"), &args, 2).v[0], 0.5);
         assert_eq!(
             call_builtin_id(1, id_of("sdf_intersection"), &args, 2).v[0],
             2.0
         );
         // vec2 argc sensitivity and never-emitted ids return zero.
-        assert_eq!(call_builtin_id(1, id_of("vec2"), &args, 1).v, [0.5, 0.5, 0.0, 0.0]);
-        assert_eq!(call_builtin_id(1, id_of("vec2"), &args, 2).v, [0.5, 2.0, 0.0, 0.0]);
+        assert_eq!(
+            call_builtin_id(1, id_of("vec2"), &args, 1).v,
+            [0.5, 0.5, 0.0, 0.0]
+        );
+        assert_eq!(
+            call_builtin_id(1, id_of("vec2"), &args, 2).v,
+            [0.5, 2.0, 0.0, 0.0]
+        );
         for name in ["remap", "gradient", "sample_field", "palette"] {
             assert_eq!(call_builtin_id(1, id_of(name), &args, 2).v, [0.0; 4]);
         }
