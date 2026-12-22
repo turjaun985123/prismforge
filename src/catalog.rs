@@ -22,6 +22,7 @@
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::color::{LinearRgb, resolve_palette};
 use crate::engine::{CopySpace, Framebuffer, RenderSettings, apply_bloom, apply_grade};
@@ -619,8 +620,19 @@ pub fn design_from_source(
     })
 }
 
-/// All embedded designs, metadata parsed.
+/// All embedded designs, metadata parsed. Cached per process:
+/// parsing metadata compiles each `.pf`, and render paths look
+/// designs up per item — recompiling the library per render made
+/// preview/batch quadratic.
 pub fn embedded_designs() -> Result<Vec<CatalogDesign>> {
+    static CACHE: OnceLock<Result<Vec<CatalogDesign>, String>> = OnceLock::new();
+    match CACHE.get_or_init(load_embedded_designs) {
+        Ok(designs) => Ok(designs.clone()),
+        Err(error) => bail!("{error}"),
+    }
+}
+
+fn load_embedded_designs() -> Result<Vec<CatalogDesign>, String> {
     let mut designs = Vec::new();
     let mut errors = Vec::new();
     for (id, _category, source) in EMBEDDED_GENERATORS {
@@ -632,11 +644,11 @@ pub fn embedded_designs() -> Result<Vec<CatalogDesign>> {
     if errors.is_empty() {
         Ok(designs)
     } else {
-        bail!(
+        Err(format!(
             "{} embedded design(s) failed to compile:\n{}",
             errors.len(),
             errors.join("\n")
-        )
+        ))
     }
 }
 
@@ -681,18 +693,30 @@ pub fn discover_designs(root: &Path) -> Vec<CatalogDesign> {
 }
 
 /// The full catalog: embedded designs with disk overrides/additions
-/// from `./examples/generators/` when present.
+/// from `./examples/generators/` when present. Cached per working
+/// directory for the life of the process (a fresh CLI invocation
+/// re-reads disk edits; long-lived servers keep the catalog they
+/// started with).
 pub fn catalog() -> Result<Vec<CatalogDesign>> {
-    let mut designs = embedded_designs()?;
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Result<Vec<CatalogDesign>, String>>>> =
+        OnceLock::new();
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    for disk in discover_designs(&root) {
-        if let Some(slot) = designs.iter_mut().find(|d| d.info.id == disk.info.id) {
-            *slot = disk;
-        } else {
-            designs.push(disk);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+    match guard.entry(root.clone()).or_insert_with(|| {
+        let mut designs = embedded_designs().map_err(|error| format!("{error:#}"))?;
+        for disk in discover_designs(&root) {
+            if let Some(slot) = designs.iter_mut().find(|d| d.info.id == disk.info.id) {
+                *slot = disk;
+            } else {
+                designs.push(disk);
+            }
         }
+        Ok(designs)
+    }) {
+        Ok(designs) => Ok(designs.clone()),
+        Err(error) => bail!("{error}"),
     }
-    Ok(designs)
 }
 
 pub fn design_infos() -> Result<Vec<DesignInfo>> {
