@@ -7,19 +7,6 @@
 // The palette below is the design's default; the host swaps in
 // another palette's stops when you pass --palette.
 
-fn field(x: float, y: float) -> float {
-var sum = 0.0;
-            for i in 0..7 {
-                let fi = float(i);
-                let cx = (hash2(vec2(float(i), 11.0)) - 0.5) * 2.3 * aspect * 0.62;
-                let cy = (hash2(vec2(float(i), 23.0)) - 0.5) * 1.05;
-                let r = 0.13 + 0.15 * hash2(vec2(float(i), 37.0)) + fi * 0.003;
-                let d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-                sum += (r * r) / (d2 + 0.012);
-            }
-return sum;
-}
-
 // Copy-space complexity: 1.0 = full detail, lower inside the
 // copy region so text can sit over the design. The host sets
 // copy_mode/copy_ratio from the render profile; standalone runs
@@ -42,6 +29,19 @@ fn complexity_at(p: vec2) -> float {
         mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
     }
     return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+fn field(x: float, y: float) -> float {
+var sum = 0.0;
+            for i in 0..7 {
+                let fi = float(i);
+                let cx = (hash2(vec2(float(i), 11.0)) - 0.5) * 2.3 * aspect * 0.62;
+                let cy = (hash2(vec2(float(i), 23.0)) - 0.5) * 1.05;
+                let r = 0.13 + 0.15 * hash2(vec2(float(i), 37.0)) + fi * 0.003;
+                let d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                sum += (r * r) / (d2 + 0.012);
+            }
+return sum;
 }
 
 // Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`

@@ -7,6 +7,30 @@
 // The palette below is the design's default; the host swaps in
 // another palette's stops when you pass --palette.
 
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
 // Sparse star layer: hashed grid cells, most empty, the rest a
 // soft gaussian point. `salt` picks an independent sky.
 fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
@@ -31,30 +55,6 @@ fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> 
         }
     }
     return glow;
-}
-
-// Copy-space complexity: 1.0 = full detail, lower inside the
-// copy region so text can sit over the design. The host sets
-// copy_mode/copy_ratio from the render profile; standalone runs
-// default to full detail everywhere.
-param copy_mode: float = 0.0 range(0.0, 5.0);
-param copy_ratio: float = 0.35 range(0.0, 1.0);
-
-fn complexity_at(p: vec2) -> float {
-    var mask = 0.0;
-    if copy_mode > 0.5 && copy_mode < 1.5 {
-        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
-    } else if copy_mode > 1.5 && copy_mode < 2.5 {
-        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
-    } else if copy_mode > 2.5 && copy_mode < 3.5 {
-        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
-        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
-    } else if copy_mode > 3.5 && copy_mode < 4.5 {
-        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
-    } else if copy_mode > 4.5 {
-        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
-    }
-    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
 }
 
 // Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
