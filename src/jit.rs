@@ -25,8 +25,10 @@ use crate::color::LinearRgb;
 use crate::engine::Framebuffer;
 use crate::script::{Instr, Program};
 use anyhow::{Result, bail};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::immediates::Ieee32;
-use cranelift_codegen::ir::{AbiParam, Block, FloatCC, InstBuilder, IntCC, MemFlags, Value, types};
+use cranelift_codegen::ir::{AbiParam, Block, InstBuilder, MemFlagsData, Value, types};
+use cranelift_codegen::settings::Configurable;
 use cranelift_codegen::{Context, settings};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -47,6 +49,10 @@ struct HostCtx {
     field: *const f32,
     field_res: u32,
 }
+
+// The context is read-only during a render; sharing it across
+// row threads is safe.
+unsafe impl Sync for HostCtx {}
 
 type LayerFn = unsafe extern "C" fn(f32, f32, f32, *mut f32, *mut f32, *const HostCtx);
 type HostFn = unsafe extern "C" fn(*const HostCtx, *mut f32, i32, i32, i32, i32, i32, i32, i32);
@@ -322,7 +328,7 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
                 .map(|(name, host_id)| (*name, module.declare_func_in_func(*host_id, fb.func)))
                 .collect();
             emit_layer(&mut fb, program, layer, &host_refs)?;
-            fb.finalize();
+            fb.finalize(module.target_config());
         }
         module.define_function(id, &mut ctx)?;
         module.clear_context(&mut ctx);
@@ -352,7 +358,10 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
             palette_data.extend_from_slice(stop);
         }
     }
-    let field = program.simulation.as_ref().map(crate::script::simulate_field);
+    let field = program
+        .simulation
+        .as_ref()
+        .map(crate::script::simulate_field);
     let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
 
     Ok(JitProgram {
@@ -469,7 +478,7 @@ impl Emitter<'_, '_> {
         let offset = (reg as i32) * 16 + (lane as i32) * 4;
         self.fb
             .ins()
-            .load(types::F32, MemFlags::trusted(), self.regs, offset)
+            .load(types::F32, MemFlagsData::trusted(), self.regs, offset)
     }
 
     fn load_reg(&mut self, reg: u16) -> [Value; 4] {
@@ -485,7 +494,7 @@ impl Emitter<'_, '_> {
         let offset = (reg as i32) * 16 + (lane as i32) * 4;
         self.fb
             .ins()
-            .store(MemFlags::trusted(), value, self.regs, offset);
+            .store(MemFlagsData::trusted(), value, self.regs, offset);
     }
 
     fn store_reg(&mut self, reg: u16, value: [Value; 4]) {
@@ -613,17 +622,17 @@ impl Emitter<'_, '_> {
                 );
             }
             Instr::SampleField(out, uv_reg) => {
-                self.call_host("pf_sample_field", [out as i32, uv_reg as i32, 0, 0, 0, 0, 0]);
+                self.call_host(
+                    "pf_sample_field",
+                    [out as i32, uv_reg as i32, 0, 0, 0, 0, 0],
+                );
             }
             Instr::StoreColor(reg) => {
                 for lane in 0..3u16 {
                     let value = self.load_lane(reg, lane);
-                    self.fb.ins().store(
-                        MemFlags::trusted(),
-                        value,
-                        self.out,
-                        (lane as i32) * 4,
-                    );
+                    self.fb
+                        .ins()
+                        .store(MemFlagsData::trusted(), value, self.out, (lane as i32) * 4);
                 }
             }
             Instr::StoreAlpha(reg) => {
@@ -638,7 +647,7 @@ impl Emitter<'_, '_> {
                 let clamped = self.fb.ins().select(above, one, raised);
                 self.fb
                     .ins()
-                    .store(MemFlags::trusted(), clamped, self.out, 12);
+                    .store(MemFlagsData::trusted(), clamped, self.out, 12);
             }
             Instr::StoreOutput(..) => {
                 bail!("JIT backend: material texture outputs are not layer instructions")
@@ -774,11 +783,10 @@ fn emit_layer(
             let remaining = emitter.fb.ins().isub(remaining, cost);
             emitter.fb.def_var(budget, remaining);
             let zero = emitter.fb.ins().iconst(types::I64, 0);
-            let exhausted =
-                emitter
-                    .fb
-                    .ins()
-                    .icmp(IntCC::SignedLessThanOrEqual, remaining, zero);
+            let exhausted = emitter
+                .fb
+                .ins()
+                .icmp(IntCC::SignedLessThanOrEqual, remaining, zero);
             let cont = emitter.fb.create_block();
             emitter.fb.ins().brif(exhausted, exit, &[], cont, &[]);
             emitter.fb.switch_to_block(cont);
@@ -890,8 +898,7 @@ scene "Control" {
 
     #[test]
     fn jit_rejects_3d_scenes() {
-        let program =
-            crate::script::compile(include_str!("../examples/glass-sphere.pf")).unwrap();
+        let program = crate::script::compile(include_str!("../examples/glass-sphere.pf")).unwrap();
         match compile_jit(&program) {
             Ok(_) => panic!("3D scene must be rejected by the JIT backend"),
             Err(error) => assert!(
@@ -907,8 +914,7 @@ scene "Control" {
     /// asserted; numbers are whatever the machine measures.
     #[test]
     fn jit_benchmark_report() {
-        let program =
-            crate::script::compile(include_str!("../examples/marble.pf")).unwrap();
+        let program = crate::script::compile(include_str!("../examples/marble.pf")).unwrap();
         let started = Instant::now();
         let _scalar = crate::script::render_scalar(&program, 640, 360);
         let scalar_ms = started.elapsed().as_secs_f64() * 1000.0;

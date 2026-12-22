@@ -3641,7 +3641,8 @@ fn execute_instrs(
                     .iter()
                     .map(|r| regs[*r as usize].v)
                     .collect();
-                regs[out as usize] = call_builtin(ctx.program.seed, BUILTINS[builtin as usize].0, &values);
+                regs[out as usize] =
+                    call_builtin(ctx.program.seed, BUILTINS[builtin as usize].0, &values);
             }
             Instr::PaletteSample(out, palette, t_reg) => {
                 let t = regs[t_reg as usize].v[0].clamp(0.0, 1.0);
