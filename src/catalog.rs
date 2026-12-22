@@ -855,11 +855,25 @@ mod tests {
                 })
                 .sum::<f32>()
                 / fb.pixels.len() as f32;
+            // Dark designs (obsidian-gold) have low linear-luminance
+            // stddev; pair it with a range check so a truly flat
+            // render still fails.
+            let lo = fb
+                .pixels
+                .iter()
+                .map(|p| p.luminance())
+                .fold(f32::INFINITY, f32::min);
+            let hi = fb
+                .pixels
+                .iter()
+                .map(|p| p.luminance())
+                .fold(f32::NEG_INFINITY, f32::max);
             assert!(
-                variance.sqrt() > 0.005,
-                "{} looks flat (stddev {})",
+                variance.sqrt() > 0.002 && hi - lo > 0.05,
+                "{} looks flat (stddev {}, range {})",
                 design.info.id,
-                variance.sqrt()
+                variance.sqrt(),
+                hi - lo
             );
             let (again, _) = render_design_example(&design, settings).unwrap();
             for (a, b) in fb.pixels.iter().zip(&again.pixels) {
