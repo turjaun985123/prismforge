@@ -3785,14 +3785,7 @@ impl<'a> Compiler<'a> {
                         return Err(self.error(span, "E0801", "lane index out of bounds"));
                     }
                     let lane = "xyzw".chars().nth(*constant as usize).expect("lane");
-                    return self.assign_lanes(
-                        span,
-                        reg,
-                        ty,
-                        &lane.to_string(),
-                        op,
-                        value,
-                    );
+                    return self.assign_lanes(span, reg, ty, &lane.to_string(), op, value);
                 }
                 let clamped = self.clamp_index(*index_reg, lanes);
                 let mut end_jumps = Vec::new();
