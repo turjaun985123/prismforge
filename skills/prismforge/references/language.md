@@ -66,7 +66,13 @@ scene "Name" {
 ## Statements and control flow
 
 `let` immutable; `var` + `= += -= *= /=`; `if/else`; bounded
-`for i in a..b`; `return` (functions); `color = …;` `alpha = …;`
+`for i in a..b`; `match x { 0 => { } 1 | 2 => { } _ => { } }`
+(literal patterns, `_` required, duplicates rejected);
+`while cond budget N { }` only (N 1..=100000 verifiable cap,
+`continue` consumes budget, unbounded while is an error);
+`break`/`continue` (innermost loop, match doesn't capture);
+`return` (functions; every path must return — if/else and match
+need all branches, loops never count); `color = …;` `alpha = …;`
 in layers. Comparisons `< <= > >= == !=`, logic `&& || !`.
 Functions are typed, inlined, recursion (direct/indirect) rejected.
 Named arguments: `fbm(p, octaves: 6)` — validated and reordered

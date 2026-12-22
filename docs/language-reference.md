@@ -123,6 +123,16 @@ them unchanged. See `examples/structs-arrays.pf`.
 ## Statements
 `let` (immutable), `var` + `= += -= *= /=`, `if/else`, bounded
 `for i in a..b`, `return`, `color =`, `alpha =`. Recursion rejected.
+`match x { 0 => { ... } 1 | 2 => { ... } _ => { ... } }` on an
+int/float/bool scrutinee with literal patterns (default `_`
+required, duplicates rejected). `while cond budget N { ... }`
+is the only while form: the budget (1..=100000) is a verifiable
+iteration cap — `continue` consumes it too — and unbounded
+`while` is a compile error. `break`/`continue` work in `for`
+and `while` (innermost loop; `match` does not capture them).
+Return-path check: every function path must return (`if/else`
+and `match` need all branches; loops never count), and `return`
+outside a function is an error. See `examples/control-flow.pf`.
 
 ## Standard library (all typed, CPU + most on GPU)
 Every builtin has a centralized signature (parameter names/types,

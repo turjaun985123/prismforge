@@ -762,6 +762,18 @@ impl Rewriter<'_> {
                     inner.insert(name.clone());
                     self.stmts(body, &inner)?;
                 }
+                Stmt::While(cond, _, body, _) => {
+                    self.expr(cond, &bound)?;
+                    self.stmts(body, &bound)?;
+                }
+                Stmt::Match(scrutinee, arms, default, _) => {
+                    self.expr(scrutinee, &bound)?;
+                    for (_, body) in arms {
+                        self.stmts(body, &bound)?;
+                    }
+                    self.stmts(default, &bound)?;
+                }
+                Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }
         Ok(())
@@ -840,6 +852,20 @@ fn adjust_stmts(stmts: &mut [Stmt], offset: usize) {
                 adjust_expr(end, offset);
                 adjust_stmts(body, offset);
             }
+            Stmt::While(cond, _, body, span) => {
+                adjust_span(span, offset);
+                adjust_expr(cond, offset);
+                adjust_stmts(body, offset);
+            }
+            Stmt::Match(scrutinee, arms, default, span) => {
+                adjust_span(span, offset);
+                adjust_expr(scrutinee, offset);
+                for (_, body) in arms {
+                    adjust_stmts(body, offset);
+                }
+                adjust_stmts(default, offset);
+            }
+            Stmt::Break(span) | Stmt::Continue(span) => adjust_span(span, offset),
         }
     }
 }

@@ -1,0 +1,46 @@
+// V3 P2 slice 3: match, bounded while, break, continue.
+// A stepped raymarch-style loop with an explicit budget, a
+// match on the cell parity for palette choice, and a for loop
+// that skips even rings with continue.
+fn shade(cell: int, glow_sum: float) -> color {
+    var base = #10131F;
+    match cell % 4 {
+        0 => { base = #FF5A5F; }
+        1 => { base = #FFC857; }
+        2 => { base = #3EC1D3; }
+        _ => { base = #7C5CFF; }
+    }
+    return mix(base * 0.35, base, clamp(glow_sum, 0.0, 1.0));
+}
+
+scene "control-flow" {
+    resolution 1280 x 720;
+    seed 31337;
+    background #07090F;
+    layer main {
+        let p = centered_uv * 1.6;
+        // Bounded iteration toward a circle SDF; break on hit.
+        var t = 0.0;
+        var hit = 0.0;
+        while t < 3.0 budget 48 {
+            let d = abs(length(p + vec2(0.0, t * 0.35)) - 0.85);
+            if d < 0.02 {
+                hit = 1.0 - t / 3.0;
+                break;
+            }
+            t += max(d * 0.7, 0.03);
+        }
+        // Rings: skip even indices with continue.
+        var rings = 0.0;
+        for i in 0..9 {
+            if i % 2 == 0 {
+                continue;
+            }
+            rings += glow(abs(length(p) - float(i) * 0.22), 0.035);
+        }
+        let cell = int(floor(p.x * 2.0)) + int(floor(p.y * 2.0)) * 5;
+        color = shade(cell, hit * 0.9 + rings * 0.55);
+        alpha = 1.0;
+    }
+    effects { vignette(0.35); }
+}

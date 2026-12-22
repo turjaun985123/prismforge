@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — V3 P2 slice 3: match, bounded while, break/continue
+
+- `match` statement on int/float/bool with literal patterns,
+  multi-pattern arms (`1 | 2 => { ... }`), required `_`
+  default, duplicate-pattern rejection.
+- `while cond budget N { ... }` — the only while form; budget
+  1..=100000 is a verifiable iteration cap (`continue`
+  consumes it); unbounded while is a compile error.
+- `break`/`continue` in `for`/`while` (innermost loop; match
+  does not capture them); outside-loop use rejected.
+- Return-path checks: every function path must return
+  (if/else + match all branches; loops never count); `return`
+  outside a function rejected.
+- Lowers to existing jump instructions: VM/JIT/WGSL CFG and
+  `.pfc` v3 unchanged; O0-O3 equivalence asserted on the
+  example. Example `examples/control-flow.pf`.
+
 ## Unreleased — V3 P2 slice 2: structs + fixed arrays
 
 - `struct Name { field: type, ... }` declarations (`pub struct`

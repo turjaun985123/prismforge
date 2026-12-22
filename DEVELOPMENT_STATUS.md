@@ -9,6 +9,14 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P2 slice 3: control flow (landed)
+`match` (literal patterns, multi-pattern arms, required `_`),
+bounded `while cond budget N` (verifiable cap, continue
+consumes budget, unbounded rejected), `break`/`continue`,
+return-path checks (all paths return; loops don't count).
+Existing jump IR only; O0-O3 equivalence + `.pfc` roundtrip
+asserted. Example `examples/control-flow.pf`.
+
 ### V3 P2 slice 2: structs + fixed arrays (landed)
 `struct` declarations/literals/field access, fixed arrays
 (literals, `[T; n]` types, const bounds-checked + dynamic

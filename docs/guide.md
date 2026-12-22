@@ -170,6 +170,15 @@ arrays, no aggregate params or arithmetic. They flatten to
 registers like matrices, so every backend and `.pfc` v3 support
 them unchanged. See `examples/structs-arrays.pf`.
 
+Control flow: `match cell % 4 { 0 => { ... } 1 | 2 => { ... }
+_ => { ... } }` (literal patterns, `_` default required),
+bounded `while t < 3.0 budget 48 { ... }` — the budget is a
+verifiable iteration cap, `continue` consumes it, and unbounded
+`while` does not compile — plus `break`/`continue` in `for` and
+`while`. Every function path must return: `if/else` and `match`
+need all branches returning, loops never count. See
+`examples/control-flow.pf`.
+
 Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (`sin(uv)` and `clamp(x: 0.5, min: 0.0)` are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — `clamp(max: 1.0, x: v, min: 0.0)`, `gradient(t: 0.5, palette: ramp)` — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI `--param`, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take `#RRGGBB`, vec2/vec3 take `x,y` / `x,y,z`, bool takes `true`/`false`. `--param` with a `.pfc` file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.
 
 ### 6. Layers, blending, effects

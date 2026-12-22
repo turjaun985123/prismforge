@@ -177,6 +177,12 @@ programs; they cover every feature and all render in CI.
   nested arrays, no aggregate params/arithmetic. `pub struct`
   crosses modules (`alias.T`). Example:
   `examples/structs-arrays.pf`.
+- Control flow: `match x { 0 => { } 1 | 2 => { } _ => { } }`
+  (literal patterns, `_` required), `while cond budget N { }`
+  only (N 1..=100000, continue consumes budget, unbounded while
+  rejected), `break`/`continue` innermost loop. Return-path:
+  all paths must return (loops don't count). Example:
+  `examples/control-flow.pf`.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.

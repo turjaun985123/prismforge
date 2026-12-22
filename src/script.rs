@@ -215,7 +215,7 @@ pub(crate) fn lex_recovering(source: &str) -> (Vec<Token>, Vec<String>) {
         }
         let mut matched_op = None;
         for op in [
-            "->", "..", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&&", "||",
+            "->", "..", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&&", "||", "=>",
         ] {
             if source[i..].starts_with(op) {
                 matched_op = Some(op);
@@ -409,7 +409,7 @@ pub(crate) fn lex_recovering(source: &str) -> (Vec<Token>, Vec<String>) {
             });
             continue;
         }
-        if "{}()[],;:=+-*/%.<>!".contains(c) {
+        if "{}()[],;:=+-*/%.<>!|".contains(c) {
             tokens.push(Token {
                 kind: TokenKind::Symbol(c),
                 span: Span {
@@ -505,6 +505,12 @@ pub(crate) enum Stmt {
     AssignOutput(&'static str, Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     For(String, Expr, Expr, Vec<Stmt>, Span),
+    /// Bounded while: condition, iteration budget, body.
+    While(Expr, u32, Vec<Stmt>, Span),
+    /// Match: scrutinee, (literal patterns, body) arms, default.
+    Match(Expr, Vec<(Vec<f64>, Vec<Stmt>)>, Vec<Stmt>, Span),
+    Break(Span),
+    Continue(Span),
     Return(Expr),
 }
 
@@ -1654,6 +1660,81 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Stmt::If(cond, then, otherwise))
             }
+            "break" => {
+                self.expect_symbol(';')?;
+                Ok(Stmt::Break(span))
+            }
+            "continue" => {
+                self.expect_symbol(';')?;
+                Ok(Stmt::Continue(span))
+            }
+            "while" => {
+                let cond = self.parse_expr(0)?;
+                if self.peek_ident() != Some("budget") {
+                    return Err(self.error(
+                        span,
+                        "while needs a verifiable budget: while cond budget N { ... }",
+                    ));
+                }
+                self.next();
+                let budget = self.expect_int()?;
+                if !(1..=100_000).contains(&budget) {
+                    return Err(self.error(span, "while budget must be 1..=100000"));
+                }
+                let body = self.parse_block()?;
+                Ok(Stmt::While(cond, budget as u32, body, span))
+            }
+            "match" => {
+                let scrutinee = self.parse_expr(0)?;
+                self.expect_symbol('{')?;
+                let mut arms = Vec::new();
+                let mut default: Option<Vec<Stmt>> = None;
+                while !self.accept_symbol('}') {
+                    let mut patterns = Vec::new();
+                    let mut is_default = false;
+                    loop {
+                        if self.peek_ident() == Some("_") {
+                            self.next();
+                            is_default = true;
+                        } else {
+                            let negative = self.accept_symbol('-');
+                            let token = self.next();
+                            let value = match token.kind {
+                                TokenKind::Int(v) => v as f64,
+                                TokenKind::Float(v) => v,
+                                TokenKind::Ident(ref name) if name == "true" => 1.0,
+                                TokenKind::Ident(ref name) if name == "false" => 0.0,
+                                _ => {
+                                    return Err(self.error(
+                                        token.span,
+                                        "match patterns are literals or _ (e.g. 1 | 2 => { ... })",
+                                    ));
+                                }
+                            };
+                            patterns.push(if negative { -value } else { value });
+                        }
+                        if !self.accept_symbol('|') {
+                            break;
+                        }
+                    }
+                    if !self.accept_op("=>") {
+                        return Err(self.error(span, "match arm needs => { ... }"));
+                    }
+                    let body = self.parse_block()?;
+                    if is_default {
+                        if default.is_some() {
+                            return Err(self.error(span, "match has two _ default arms"));
+                        }
+                        default = Some(body);
+                    } else {
+                        arms.push((patterns, body));
+                    }
+                }
+                let Some(default) = default else {
+                    return Err(self.error(span, "match needs a _ default arm"));
+                };
+                Ok(Stmt::Match(scrutinee, arms, default, span))
+            }
             "for" => {
                 let (name, _) = self.expect_ident()?;
                 self.expect_keyword("in")?;
@@ -2802,6 +2883,15 @@ pub struct Program {
     pub scene3d: Option<Scene3d>,
 }
 
+/// Loop compilation context for break/continue patching.
+struct LoopCtx {
+    break_jumps: Vec<usize>,
+    /// Known continue target (while head); `None` patches
+    /// `continue_jumps` to the for-increment block.
+    continue_target: Option<u32>,
+    continue_jumps: Vec<usize>,
+}
+
 /// Assignment path segment with dynamic indices precompiled.
 enum CompiledSeg {
     Field(String),
@@ -2843,6 +2933,25 @@ fn parse_swizzle(member: &str) -> Option<Vec<u8>> {
     )
 }
 
+/// Return-path analysis: a statement list definitely returns
+/// when some statement in it does; if/match need every branch;
+/// loops never count (they may run zero times or break).
+fn definitely_returns(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Return(_) => true,
+        Stmt::If(_, then, otherwise) => {
+            !otherwise.is_empty()
+                && definitely_returns(then)
+                && definitely_returns(otherwise)
+        }
+        Stmt::Match(_, arms, default, _) => {
+            definitely_returns(default)
+                && arms.iter().all(|(_, body)| definitely_returns(body))
+        }
+        _ => false,
+    })
+}
+
 struct Compiler<'a> {
     source: &'a str,
     map: SourceMap,
@@ -2858,6 +2967,7 @@ struct Compiler<'a> {
     function_index: &'a HashMap<String, usize>,
     palettes: &'a [(String, Vec<[f32; 3]>)],
     call_stack: Vec<String>,
+    loops: Vec<LoopCtx>,
     return_slot: Option<(u16, Type)>,
     return_jumps: Vec<usize>,
     texture_mode: bool,
@@ -3161,6 +3271,13 @@ impl<'a> Compiler<'a> {
                 Ok(None)
             }
             Stmt::Return(expr) => {
+                if self.call_stack.is_empty() {
+                    return Err(self.error(
+                        expr.span,
+                        "E0901",
+                        "return is only valid inside a function",
+                    ));
+                }
                 let result = self.compile_expr(expr)?;
                 if self.return_slot.is_none() {
                     // The slot owns its registers: a later return
@@ -3229,15 +3346,138 @@ impl<'a> Compiler<'a> {
                 self.instrs.push(Instr::Cmp(cmp_reg, 0, counter, end_reg));
                 let jump_false_at = self.instrs.len();
                 self.instrs.push(Instr::JumpIfFalse(cmp_reg, 0));
-                self.compile_stmts(body)?;
+                self.loops.push(LoopCtx {
+                    break_jumps: Vec::new(),
+                    continue_target: None,
+                    continue_jumps: Vec::new(),
+                });
+                let body_result = self.compile_stmts(body);
+                let ctx = self.loops.pop().expect("loop ctx");
+                body_result?;
+                let increment = self.instrs.len() as u32;
+                for jump_at in ctx.continue_jumps {
+                    self.instrs[jump_at] = Instr::Jump(increment);
+                }
                 let one = self.alloc();
                 self.instrs.push(Instr::ConstFloat(one, 1.0));
                 self.instrs.push(Instr::Add(counter, counter, one));
                 self.instrs.push(Instr::Jump(loop_start as u32));
                 let target = self.instrs.len() as u32;
                 self.instrs[jump_false_at] = Instr::JumpIfFalse(cmp_reg, target);
+                for jump_at in ctx.break_jumps {
+                    self.instrs[jump_at] = Instr::Jump(target);
+                }
                 self.scopes.pop();
                 let _ = span;
+                Ok(None)
+            }
+            Stmt::While(cond, budget, body, span) => {
+                // Budget counter increments at the head, so
+                // `continue` consumes budget too: iterations are
+                // verifiably <= budget.
+                let counter = self.const_float(0.0);
+                let head = self.instrs.len();
+                let one = self.const_float(1.0);
+                self.instrs.push(Instr::Add(counter, counter, one));
+                let budget_reg = self.const_float(*budget as f32);
+                let within = self.alloc();
+                self.instrs.push(Instr::Cmp(within, 2, counter, budget_reg));
+                let budget_jump = self.instrs.len();
+                self.instrs.push(Instr::JumpIfFalse(within, 0));
+                let (cond_reg, cond_ty) = self.compile_expr(cond)?;
+                if !cond_ty.is_scalar() {
+                    return Err(self.error(
+                        *span,
+                        "E0402",
+                        &format!("while condition must be bool/float/int, got {}", cond_ty.name()),
+                    ));
+                }
+                let cond_jump = self.instrs.len();
+                self.instrs.push(Instr::JumpIfFalse(cond_reg, 0));
+                self.loops.push(LoopCtx {
+                    break_jumps: Vec::new(),
+                    continue_target: Some(head as u32),
+                    continue_jumps: Vec::new(),
+                });
+                let body_result = self.compile_stmts(body);
+                let ctx = self.loops.pop().expect("loop ctx");
+                body_result?;
+                self.instrs.push(Instr::Jump(head as u32));
+                let target = self.instrs.len() as u32;
+                self.instrs[budget_jump] = Instr::JumpIfFalse(within, target);
+                self.instrs[cond_jump] = Instr::JumpIfFalse(cond_reg, target);
+                for jump_at in ctx.break_jumps {
+                    self.instrs[jump_at] = Instr::Jump(target);
+                }
+                Ok(None)
+            }
+            Stmt::Match(scrutinee, arms, default, span) => {
+                let (reg, ty) = self.compile_expr(scrutinee)?;
+                if !ty.is_scalar() {
+                    return Err(self.error(
+                        *span,
+                        "E0402",
+                        &format!("match scrutinee must be int/float/bool, got {}", self.type_name(ty)),
+                    ));
+                }
+                let mut seen: Vec<f64> = Vec::new();
+                let mut end_jumps = Vec::new();
+                for (patterns, body) in arms {
+                    let mut matched: Option<u16> = None;
+                    for pattern in patterns {
+                        if seen.contains(pattern) {
+                            return Err(self.error(
+                                *span,
+                                "E0901",
+                                &format!("duplicate match pattern {pattern}"),
+                            ));
+                        }
+                        seen.push(*pattern);
+                        let is_pattern = self.compare_const(reg, *pattern as f32);
+                        matched = Some(match matched {
+                            None => is_pattern,
+                            Some(previous) => {
+                                let out = self.alloc();
+                                self.instrs.push(Instr::Or(out, previous, is_pattern));
+                                out
+                            }
+                        });
+                    }
+                    let matched = matched.expect("arm has patterns");
+                    let next_jump = self.instrs.len();
+                    self.instrs.push(Instr::JumpIfFalse(matched, 0));
+                    self.compile_stmts(body)?;
+                    end_jumps.push(self.instrs.len());
+                    self.instrs.push(Instr::Jump(0));
+                    let next = self.instrs.len() as u32;
+                    self.instrs[next_jump] = Instr::JumpIfFalse(matched, next);
+                }
+                self.compile_stmts(default)?;
+                let target = self.instrs.len() as u32;
+                for jump_at in end_jumps {
+                    self.instrs[jump_at] = Instr::Jump(target);
+                }
+                Ok(None)
+            }
+            Stmt::Break(span) => {
+                let Some(ctx) = self.loops.last_mut() else {
+                    return Err(self.error(*span, "E0901", "break outside a loop"));
+                };
+                ctx.break_jumps.push(self.instrs.len());
+                self.instrs.push(Instr::Jump(0));
+                Ok(None)
+            }
+            Stmt::Continue(span) => {
+                let Some(ctx) = self.loops.last_mut() else {
+                    return Err(self.error(*span, "E0901", "continue outside a loop"));
+                };
+                match ctx.continue_target {
+                    Some(target) => self.instrs.push(Instr::Jump(target)),
+                    None => {
+                        ctx.continue_jumps.push(self.instrs.len());
+                        self.instrs.push(Instr::Jump(0));
+                    }
+                }
                 Ok(None)
             }
         }
@@ -4955,6 +5195,15 @@ impl<'a> Compiler<'a> {
                 self.check_assignable(arg.span, expected, ty, &format!("argument '{param_name}'"))?;
                 bindings.push((param_name.clone(), (reg, expected, false)));
             }
+            if !definitely_returns(&function.body) {
+                return Err(self.error(
+                    span,
+                    "E0901",
+                    &format!(
+                        "function '{name}' may finish without returning (every path must return; loops do not count)"
+                    ),
+                ));
+            }
             self.scopes.push(bindings.into_iter().collect());
             self.call_stack.push(name.to_string());
             let saved_slot = self.return_slot.take();
@@ -5754,6 +6003,7 @@ pub(crate) fn compile_ast(
             function_index: &function_index,
             palettes: &scene.palettes,
             call_stack: Vec::new(),
+            loops: Vec::new(),
             return_slot: None,
             return_jumps: Vec::new(),
             texture_mode: false,
@@ -5806,6 +6056,7 @@ pub(crate) fn compile_ast(
                 function_index: &function_index,
                 palettes: &scene.palettes,
                 call_stack: Vec::new(),
+            loops: Vec::new(),
                 return_slot: None,
                 return_jumps: Vec::new(),
                 texture_mode: true,
@@ -5933,6 +6184,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             function_index: &function_index,
             palettes: &ast.scene.palettes,
             call_stack: Vec::new(),
+            loops: Vec::new(),
             return_slot: None,
             return_jumps: Vec::new(),
             texture_mode: false,
@@ -11392,6 +11644,86 @@ scene "LoopPalette" {
         assert!(
             hashes.windows(2).all(|pair| pair[0] == pair[1]),
             "O0-O3 must agree on struct/array program: {hashes:?}"
+        );
+    }
+
+    #[test]
+    fn control_flow_match_while_break_continue() {
+        // match with multi-pattern arm + default.
+        assert_pixel(
+            "var v = 0.0; match 2 { 1 => { v = 0.1; } 2 | 3 => { v = 0.6; } _ => { v = 0.9; } } \
+             color = rgb(v, 0.5, 0.25);",
+            (0.6, 0.5, 0.25),
+        );
+        // while budget caps iterations even when cond stays true;
+        // continue consumes budget.
+        assert_pixel(
+            "var n = 0; while true budget 5 { n += 1; continue; } \
+             color = rgb(float(n) * 0.1, 0.0, 0.0);",
+            (0.5, 0.0, 0.0),
+        );
+        // break exits for; continue skips to increment.
+        assert_pixel(
+            "var sum = 0; for i in 0..10 { if i == 3 { continue; } \
+             if i == 6 { break; } sum += i; } \
+             color = rgb(float(sum) * 0.05, 0.0, 0.0);",
+            (0.6, 0.0, 0.0),
+        );
+        // Nested loops: break only exits the inner loop.
+        assert_pixel(
+            "var n = 0; for i in 0..3 { for j in 0..5 { \
+             if j == 2 { break; } n += 1; } } \
+             color = rgb(float(n) * 0.1, 0.0, 0.0);",
+            (0.6, 0.0, 0.0),
+        );
+        // Invalid programs.
+        for source in [
+            // unbounded while
+            "scene \"t\" { layer m { while true { } color = #FF0000; } }",
+            // budget out of range
+            "scene \"t\" { layer m { while true budget 0 { } color = #FF0000; } }",
+            // break outside loop
+            "scene \"t\" { layer m { break; color = #FF0000; } }",
+            // continue outside loop (match does not capture it)
+            "scene \"t\" { layer m { match 1 { _ => { continue; } } color = #FF0000; } }",
+            // match without default
+            "scene \"t\" { layer m { match 1 { 1 => { } } color = #FF0000; } }",
+            // duplicate pattern
+            "scene \"t\" { layer m { match 1 { 1 => { } 1 => { } _ => { } } color = #FF0000; } }",
+            // return-path: only one branch returns
+            "fn f(x: float) -> float { if x > 0.0 { return 1.0; } } \
+             scene \"t\" { layer m { color = rgb(f(1.0), 0.0, 0.0); } }",
+            // return-path: loop return does not count
+            "fn f() -> float { for i in 0..3 { return 1.0; } } \
+             scene \"t\" { layer m { color = rgb(f(), 0.0, 0.0); } }",
+            // return in layer
+            "scene \"t\" { layer m { return 1.0; } }",
+        ] {
+            assert!(compile(source).is_err(), "should reject: {source}");
+        }
+        // Return-path valid: if/else and match all return.
+        assert_pixel_source(
+            "fn f(x: int) -> float { match x { 0 => { return 0.25; } _ => { return 0.75; } } } \
+             scene \"t\" { resolution 1 x 1; layer m { color = rgb(f(0), f(9), 0.0); } }",
+            (0.25, 0.75, 0.0),
+        );
+        // Example: .pfc v3 roundtrip + O0-O3 equivalence.
+        let source = include_str!("../examples/control-flow.pf");
+        let program = compile(source).expect("control-flow example compiles");
+        let decoded = decode(&encode(&program)).expect("decode");
+        assert_eq!(
+            framebuffer_hash(&render_scaled(&program, 64, 36)),
+            framebuffer_hash(&render_scaled(&decoded, 64, 36))
+        );
+        let mut hashes = Vec::new();
+        for level in 0..=3 {
+            let mut optimized = compile(source).unwrap();
+            optimize(&mut optimized, level);
+            hashes.push(framebuffer_hash(&render_scaled(&optimized, 64, 36)));
+        }
+        assert!(
+            hashes.windows(2).all(|pair| pair[0] == pair[1]),
+            "O0-O3 must agree on control-flow program: {hashes:?}"
         );
     }
 }
