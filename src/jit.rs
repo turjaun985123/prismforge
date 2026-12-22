@@ -1941,7 +1941,10 @@ scene "Control" {
                 "mix(#102040, #FF8040, clamp(x * 0.5 + 0.5, 0.0, 1.0))",
             ),
             ("clamp", "rgb(clamp(x, -0.5, 0.8), uv.y, 0.25)"),
-            ("smoothstep", "rgb(smoothstep(-1.0, 1.0, x), smoothstep(1.0, -1.0, x), 0.25)"),
+            (
+                "smoothstep",
+                "rgb(smoothstep(-1.0, 1.0, x), smoothstep(1.0, -1.0, x), 0.25)",
+            ),
             ("vec2", "rgb(vec2(x, uv.y).x, vec2(uv.x).y, 0.25)"),
             ("pow", "rgb(pow(abs(x) + 0.2, 1.5), uv.y, 0.25)"),
             ("min", "rgb(min(x, uv.y), uv.x, 0.25)"),

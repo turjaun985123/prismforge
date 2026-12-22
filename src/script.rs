@@ -16351,8 +16351,14 @@ scene "LoopPalette" {
         let ramp = render_src("rgb(smoothstep(0.8, 0.2, uv.x), smoothstep(0.2, 0.8, uv.x), 0.0)");
         let left = ramp.pixels[0];
         let right = ramp.pixels[31];
-        assert!(left.r > 0.99 && left.g < 0.01, "reversed ramp left {left:?}");
-        assert!(right.r < 0.01 && right.g > 0.99, "reversed ramp right {right:?}");
+        assert!(
+            left.r > 0.99 && left.g < 0.01,
+            "reversed ramp left {left:?}"
+        );
+        assert!(
+            right.r < 0.01 && right.g > 0.99,
+            "reversed ramp right {right:?}"
+        );
     }
 
     #[test]

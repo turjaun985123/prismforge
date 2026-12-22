@@ -271,7 +271,7 @@ jobs:
           labels = {item["label"]: item for item in responses[2]["result"]}
           for label in ["fbm", "wave", "scale", "main", "scene"]:
               assert label in labels, f"missing completion {label}"
-          assert labels["fbm"]["detail"] == "fbm(p, [octaves])"
+          assert labels["fbm"]["detail"] == "fbm(p, [octaves], [salt])"
           definition = responses[3]["result"]
           assert definition["range"]["start"] == {"line": 2, "character": 3}, definition
           names = [s["name"] for s in responses[4]["result"]]
@@ -287,7 +287,7 @@ jobs:
           assert help_["signatures"][0]["label"].startswith("fn wave("), help_
           assert help_["activeParameter"] == 1, help_
           hover = responses[9]["result"]["contents"]["value"]
-          assert "fbm(p, [octaves])" in hover, hover
+          assert "fbm(p, [octaves], [salt])" in hover, hover
           assert responses[10]["result"] == [], responses[10]
           data = responses[12]["result"]["data"]
           assert data and len(data) % 5 == 0, data[:10]

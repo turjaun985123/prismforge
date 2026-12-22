@@ -1263,7 +1263,10 @@ scene \"Demo\" {
         assert!(namespace_item["detail"].as_str().unwrap().contains("fbm"));
         // Flat `noise` builtin item coexists with the namespace.
         assert_eq!(find("noise")["kind"], 3);
-        assert_eq!(find("noise.fbm")["detail"], "noise.fbm(p, [octaves], [salt])");
+        assert_eq!(
+            find("noise.fbm")["detail"],
+            "noise.fbm(p, [octaves], [salt])"
+        );
         assert_eq!(find("noise.fbm")["labelDetails"]["description"], "noise");
         assert_eq!(find("math.sin")["labelDetails"]["description"], "math");
         assert_eq!(find("sdf.sd_circle")["kind"], 3);
@@ -1304,7 +1307,10 @@ scene \"Demo\" {
         // Signature help keeps the qualified label as written.
         let inside = source.find("fbm(uv").unwrap() as u32 + 4;
         let help = signature_help(&analysis, 0, inside);
-        assert_eq!(help["signatures"][0]["label"], "noise.fbm(p, [octaves], [salt])");
+        assert_eq!(
+            help["signatures"][0]["label"],
+            "noise.fbm(p, [octaves], [salt])"
+        );
     }
 
     #[test]
