@@ -10235,7 +10235,8 @@ scene "LoopPalette" {
             "O0-O3 must agree on vec4/mat/int program: {hashes:?}"
         );
         // WGSL emission accepts the flattened program.
-        assert!(emit_wgsl(&program).is_ok());
+        let wgsl = emit_wgsl(&program).expect("WGSL emission for vec4/mat program");
+        assert!(wgsl.contains("pf_hsv"));
     }
 
     #[test]
