@@ -12,8 +12,10 @@ Offline mirror: `docs/guide.md`.
 ### V3 P1 slice 2: module graph + incremental cache (landed)
 Namespaces/aliases/`pub` visibility/re-exports, E1001 diagnostics
 with original file:line, bounded content-hash cache (parsed
-modules + compiled program), `module-bench` cold/warm medians
-(measured in CI, recorded below when the run lands). Limits:
+modules + compiled program), `module-bench` cold/warm medians: 13-module project (12 libs x
+60 functions) cold median 2.621 ms, warm median 0.395 ms,
+6.63x speedup (85% lower warm rebuild, target >=30%), CI
+ci-script run 51037826057, median of 7, same runner. Limits:
 imported scenes dropped; palettes are scene-local (not exported);
 single-file `script::compile` (playground/serve/wasm) does not
 resolve imports — file-based compile does; LSP symbol resolution

@@ -1810,11 +1810,7 @@ pub(crate) fn parse_module(source: &str) -> Result<ProgramAst> {
     parse_tokens_mode(source, lex(source)?, true)
 }
 
-fn parse_tokens_mode(
-    source: &str,
-    tokens: Vec<Token>,
-    allow_no_scene: bool,
-) -> Result<ProgramAst> {
+fn parse_tokens_mode(source: &str, tokens: Vec<Token>, allow_no_scene: bool) -> Result<ProgramAst> {
     let mut parser = Parser {
         source,
         map: SourceMap::new(source),

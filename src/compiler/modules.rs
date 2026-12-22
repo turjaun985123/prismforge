@@ -236,9 +236,6 @@ impl Loader<'_> {
             );
         }
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if let Some(id) = self.by_path.get(&canonical) {
-            return Ok(*id);
-        }
         if stack.contains(&canonical) {
             let mut chain: Vec<String> = stack
                 .iter()
@@ -246,6 +243,9 @@ impl Loader<'_> {
                 .collect();
             chain.push(canonical.display().to_string());
             bail!("error[E1001]: cyclic import: {}", chain.join(" -> "));
+        }
+        if let Some(id) = self.by_path.get(&canonical) {
+            return Ok(*id);
         }
         let source = match source_override {
             Some(source) => source,
