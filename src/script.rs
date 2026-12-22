@@ -3044,9 +3044,8 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
             let l = v.lanes();
             ConstVal::from_lanes([-l[0], -l[1], -l[2], -l[3]])
         }),
-        Instr::Not(_, a) => get(a).and_then(|v| {
-            ConstVal::from_lanes([if v.scalar() == 0.0 { 1.0 } else { 0.0 }; 4])
-        }),
+        Instr::Not(_, a) => get(a)
+            .and_then(|v| ConstVal::from_lanes([if v.scalar() == 0.0 { 1.0 } else { 0.0 }; 4])),
         Instr::Member(_, a, index) => {
             get(a).and_then(|v| ConstVal::from_lanes([v.lanes()[index.min(3) as usize]; 4]))
         }
@@ -3112,9 +3111,7 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
                         arg(0).and_then(|v| ConstVal::from_lanes([v, v, v, 0.0]))
                     } else {
                         match (arg(0), arg(1), arg(2)) {
-                            (Some(x), Some(y), Some(z)) => {
-                                ConstVal::from_lanes([x, y, z, 0.0])
-                            }
+                            (Some(x), Some(y), Some(z)) => ConstVal::from_lanes([x, y, z, 0.0]),
                             _ => None,
                         }
                     }
@@ -3255,9 +3252,7 @@ fn pass_const_fold(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize 
                 _ => None,
             },
             Instr::And(out, a, b) => {
-                let is_zero = |reg: u16| {
-                    matches!(state.get(reg as usize), Some(Lattice::Const(v)) if v.scalar() == 0.0)
-                };
+                let is_zero = |reg: u16| matches!(state.get(reg as usize), Some(Lattice::Const(v)) if v.scalar() == 0.0);
                 if is_zero(a) || is_zero(b) {
                     Some(Instr::ConstFloat(out, 0.0))
                 } else {
@@ -3265,9 +3260,7 @@ fn pass_const_fold(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize 
                 }
             }
             Instr::Or(out, a, b) => {
-                let is_nonzero = |reg: u16| {
-                    matches!(state.get(reg as usize), Some(Lattice::Const(v)) if v.scalar() != 0.0)
-                };
+                let is_nonzero = |reg: u16| matches!(state.get(reg as usize), Some(Lattice::Const(v)) if v.scalar() != 0.0);
                 if is_nonzero(a) || is_nonzero(b) {
                     Some(Instr::ConstFloat(out, 1.0))
                 } else {
@@ -3345,11 +3338,7 @@ fn pass_branch_simplify(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> u
 /// executable instructions (`None` = unreachable). Executable
 /// edges only: a block reached solely through a provably-dead
 /// branch contributes nothing.
-fn sccp_states(
-    instrs: &[Instr],
-    registers: u16,
-    seed: u64,
-) -> Vec<Option<Vec<Lattice>>> {
+fn sccp_states(instrs: &[Instr], registers: u16, seed: u64) -> Vec<Option<Vec<Lattice>>> {
     let (blocks, block_of_pc) = build_cfg(instrs);
     let width = registers.max(1) as usize;
     if blocks.is_empty() {
@@ -3540,7 +3529,7 @@ fn pass_cse(instrs: &mut Vec<Instr>) -> usize {
         let key = format!("{:?}", normalized);
         let sources = instr_sources(instr);
         let mut replaced = false;
-        if let Some((previous, _)) = available.get(&key).copied()
+        if let Some(previous) = available.get(&key).map(|(reg, _)| *reg)
             && previous != dest
         {
             instrs[pc] = Instr::Move(dest, previous);
@@ -3927,7 +3916,10 @@ fn optimize_instrs(
     }
     // O1
     run_pass!("copy-propagation", pass_copy_prop(instrs));
-    run_pass!("constant-folding", pass_const_fold(instrs, *registers, seed));
+    run_pass!(
+        "constant-folding",
+        pass_const_fold(instrs, *registers, seed)
+    );
     run_pass!(
         "branch-simplification",
         pass_branch_simplify(instrs, *registers, seed)
@@ -7058,16 +7050,14 @@ scene "LoopPalette" {
                  else { t -= cos(float(i) * 2.0); } } \
                  let dead = fbm(uv * 3.0, 4) * 2.0; \
                  color = gradient(r, clamp(t * 0.2 + 0.5, 0.0, 1.0)); \
-                 alpha = clamp(uv.y * 1.2, 0.0, 1.0); } }".to_string(),
+                 alpha = clamp(uv.y * 1.2, 0.0, 1.0); } }"
+                    .to_string(),
             ),
         ];
         for (name, source) in &corpus {
             let levels = opt_counts_and_hashes(source);
             for (level, (_, hash)) in levels.iter().enumerate() {
-                assert_eq!(
-                    hash, &levels[0].1,
-                    "{name} -O{level} changed pixels vs -O0"
-                );
+                assert_eq!(hash, &levels[0].1, "{name} -O{level} changed pixels vs -O0");
             }
         }
     }
@@ -7123,9 +7113,9 @@ scene "LoopPalette" {
         optimize(&mut o2, 2);
         let has_backward_jump = |program: &Program| {
             program.layers.iter().any(|layer| {
-                layer.instrs.iter().enumerate().any(|(pc, instr)| {
-                    matches!(instr, Instr::Jump(target) if (*target as usize) <= pc)
-                })
+                layer.instrs.iter().enumerate().any(
+                    |(pc, instr)| matches!(instr, Instr::Jump(target) if (*target as usize) <= pc),
+                )
             })
         };
         assert!(has_backward_jump(&o2), "O2 keeps the loop");

@@ -428,9 +428,7 @@ fn main() -> Result<()> {
             optimized,
             opt_level,
         } => script_ir(&file, optimized, opt_level),
-        Command::OptimizeReport { file, opt_level } => {
-            script_optimize_report(&file, opt_level)
-        }
+        Command::OptimizeReport { file, opt_level } => script_optimize_report(&file, opt_level),
         Command::Tokens { file } => script_tokens(&file),
         Command::Ast { file } => script_ast(&file),
         Command::Disassemble { file } => script_disassemble(&file),
