@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — V3 P2 slice 6: deterministic animation
+
+- `animation { fps 30; frames 90; }` + `export_sequence
+  "frames/frame-{frame:04}.png";` scene declarations;
+  `time`/`frame`/`fps` builtin inputs with time = frame/fps
+  exactly in f32 on VM/WGSL/JIT. Same source + seed + frame
+  is bit-identical (tested); distinct frames differ.
+- Helpers: ease_in/ease_out/ease_in_out/ease_out_back,
+  keyframe(t,start,end,from,to), pulse, loop_time, pingpong
+  (animation namespace; compiler-lowered to existing IR).
+- CLI `run --frame N`, `run --frames START..END` (half-open),
+  declared-sequence render, pattern validation, parent dirs.
+- `.pfc` v3 export of animation/time inputs errors clearly
+  (`encode_checked`); compile-dir reports skipped. Bytecode
+  v4 will carry animation. Non-animated .pfc bytes unchanged.
+- Playground frame slider (pf_render_frame WASM export) and
+  Studio frame slider (/api/run?frame=N). Example
+  `examples/animation.pf`; CI renders the 12-frame sequence
+  (distinct hashes + repeat-identical frame 7).
+
 ## Unreleased — V3 P2 slice 5: JIT 2D parity
 
 - Cranelift inline emission for the remaining common builtins:

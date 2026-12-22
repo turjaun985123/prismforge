@@ -35,6 +35,8 @@ pub const KEYWORDS: &[&str] = &[
     "opacity",
     "particles",
     "simulation",
+    "animation",
+    "export_sequence",
     "camera",
     "environment",
     "circle",
@@ -64,6 +66,9 @@ pub const BUILTIN_VARIABLES: &[(&str, &str)] = &[
     ("uv", "vec2 — 0..1, origin top-left"),
     ("centered_uv", "vec2 — aspect-correct, origin center, +y up"),
     ("seed", "float — scene seed"),
+    ("time", "float — animation time in seconds (frame / fps)"),
+    ("frame", "int — animation frame index"),
+    ("fps", "float — animation frames per second"),
     ("pi", "float — π"),
     ("color", "color — assign the layer output color"),
     ("alpha", "float — assign the layer output alpha"),
@@ -181,9 +186,22 @@ const SDF: &[&str] = &[
 ];
 const GEOMETRY: &[&str] = &["rotate", "glow", "domain_warp"];
 const SAMPLING: &[&str] = &["random", "sample_field"];
-/// Easing/timing helpers; deterministic time/frame inputs are a
-/// later V3 slice, the namespace is reserved and documented now.
-const ANIMATION: &[&str] = &["step", "smoothstep", "mix", "lerp"];
+/// Easing/timing helpers for deterministic animation
+/// (time/frame/fps inputs, V3 P2 slice 6).
+const ANIMATION: &[&str] = &[
+    "ease_in",
+    "ease_out",
+    "ease_in_out",
+    "ease_out_back",
+    "keyframe",
+    "pulse",
+    "loop_time",
+    "pingpong",
+    "step",
+    "smoothstep",
+    "mix",
+    "lerp",
+];
 
 pub fn stdlib_namespace_members(namespace: &str) -> Option<&'static [&'static str]> {
     Some(match namespace {

@@ -194,6 +194,15 @@ programs; they cover every feature and all render in CI.
   Cranelift for common builtins incl. length/dot/normalize/
   rotate/hsv/glow/SDF; host fallback only noise family+random+
   palette/field/mod.
+- Animation: `animation { fps 30; frames 90; }` +
+  `export_sequence "frames/frame-{frame:04}.png";`; inputs
+  `time`/`frame`/`fps`, time=frame/fps exact, bit-identical
+  repeat on cpu/gpu/jit. Helpers ease_in/out/in_out/out_back,
+  keyframe(t,start,end,from,to), pulse, loop_time, pingpong.
+  CLI `run --frame N` / `--frames A..B` (half-open) / plain
+  run = declared sequence. .pfc v3 export errors clearly
+  (compile-dir skips+reports); render from .pf. Playground/
+  Studio frame slider. Example `examples/animation.pf`.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.

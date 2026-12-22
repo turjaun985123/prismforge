@@ -9,6 +9,15 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P2 slice 6: deterministic animation (landed)
+animation/export_sequence decls; time/frame/fps inputs exact
+frame/fps on VM/WGSL/JIT; easing/keyframe/pulse/loop_time/
+pingpong helpers lowered to existing IR; CLI --frame/--frames
+(half-open)/declared sequence; .pfc v3 export errors clearly
+(encode_checked, compile-dir skips+reports); playground +
+Studio frame sliders. Example examples/animation.pf, CI
+sequence distinct + repeat-identical.
+
 ### V3 P2 slice 5: JIT 2D parity (landed)
 Inline Cranelift: length/distance/dot/normalize/rotate/hsv/
 luminance/round/glow/SDF shapes/smooth-union. Host fallback

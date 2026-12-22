@@ -1,0 +1,43 @@
+// V3 P2 slice 6: deterministic animation.
+// time = frame / fps exactly on cpu/gpu/jit; same source +
+// seed + frame is bit-identical. Render the sequence with
+// `prismforge run examples/animation.pf --overwrite`
+// (declared export_sequence) or one frame with --frame N.
+scene "animation" {
+    resolution 320 x 180;
+    seed 60606;
+    background #0B1026;
+    animation { fps 30; frames 12; }
+    export_sequence "frames/animation-{frame:04}.png";
+    palette dawn { #0B1026, #274060, #C86B4A, #F2C57C, #FFF3E0 }
+    layer sky {
+        let drift = loop_time(time, 4.0) * 0.25;
+        let n = fbm(centered_uv * 2.0 + vec2(drift, 0.0), octaves: 5);
+        color = gradient(dawn, clamp(n * 0.75 + pulse(time * 0.5) * 0.2, 0.0, 1.0));
+    }
+    layer orb {
+        blend screen;
+        let travel = keyframe(time, 0.0, 0.4, -0.9, 0.9);
+        let bounce = pingpong(time, 0.2) * 0.35 - 0.18;
+        let center = vec2(travel, bounce);
+        let d = length(centered_uv - center);
+        let glow_sum = glow(d, 0.16 + ease_out_back(clamp(time * 2.5, 0.0, 1.0)) * 0.05);
+        color = rgb(glow_sum, glow_sum * 0.72, glow_sum * 0.4);
+        alpha = clamp(glow_sum, 0.0, 1.0);
+    }
+    layer ticks {
+        blend overlay;
+        opacity 0.5;
+        let cell = frame % 6;
+        var tint = #33415E;
+        match cell {
+            0 => { tint = #7C5CFF; }
+            1 | 2 => { tint = #2EE6A8; }
+            _ => { tint = #FFC857; }
+        }
+        let band = step(0.92, uv.y) * ease_in_out(clamp(time * 3.0, 0.0, 1.0));
+        color = tint;
+        alpha = band * (0.4 + 0.6 * float(cell) / float(fps) * 6.0);
+    }
+    effects { vignette(0.25); }
+}

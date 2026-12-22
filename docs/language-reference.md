@@ -164,6 +164,28 @@ the earlier math set); host fallback (exact VM code) only for
 noise/fbm/ridged/worley/curl/domain_warp/random, palette and
 field sampling, and `mod`.
 
+Animation (deterministic): declare
+`animation { fps 30; frames 90; }` and optionally
+`export_sequence "frames/frame-{frame:04}.png";` in the scene.
+Inside layers/functions, `time` (float seconds), `frame` (int)
+and `fps` (float) are builtin inputs; `time = frame / fps`
+exactly in f32 on cpu/gpu/jit, so the same source + seed +
+frame is bit-identical. Without a declaration, frame 0 at the
+default 30 fps applies. Helpers (also `animation.*`):
+`ease_in/ease_out/ease_in_out/ease_out_back(t)` (t clamped),
+`keyframe(t, start, end, from, to)` (eased in-out mix, scalar
+or color/vector), `pulse(t)` (0..1, period 1s),
+`loop_time(t, period)` ([0, period)), `pingpong(t, period)`
+(triangle 0..1..0 over 2*period). CLI:
+`run file.pf --frame N`, `run file.pf --frames START..END`
+(half-open; pattern from `-o 'frames/frame-{frame:04}.png'` or
+the declared export_sequence), and plain `run file.pf` renders
+the declared sequence. Animation cannot be exported to `.pfc`
+v3 yet: `compile`/`build` error clearly and `compile-dir`
+reports it skipped (bytecode v4 will carry it); render from
+the `.pf` source. Playground and Studio have a frame slider.
+See `examples/animation.pf`.
+
 ## Standard library (all typed, CPU + most on GPU)
 Every builtin has a centralized signature (parameter names/types,
 optionality, return type) used by the typechecker and the LSP:

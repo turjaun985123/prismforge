@@ -78,7 +78,17 @@ struct HostCtx {
 // row threads is safe.
 unsafe impl Sync for HostCtx {}
 
-type LayerFn = unsafe extern "C" fn(f32, f32, f32, *mut f32, *mut f32, *const HostCtx);
+type LayerFn = unsafe extern "C" fn(
+    f32,
+    f32,
+    f32,
+    *mut f32,
+    *mut f32,
+    *const HostCtx,
+    f32,
+    f32,
+    f32,
+);
 type HostFn = unsafe extern "C" fn(*const HostCtx, *mut f32, i32, i32, i32, i32, i32, i32, i32);
 
 /// Reads register `reg` (4 lanes) from the flat register array.
@@ -317,6 +327,10 @@ fn layer_signature(module: &JITModule) -> cranelift_codegen::ir::Signature {
     }
     for _ in 0..3 {
         sig.params.push(AbiParam::new(pointer));
+    }
+    // Animation inputs: time, frame, fps.
+    for _ in 0..3 {
+        sig.params.push(AbiParam::new(types::F32));
     }
     sig
 }
@@ -607,6 +621,17 @@ impl JitProgram {
     /// batched VM. Background, blending, particles and effects match
     /// `script::render_scaled`.
     pub fn render(&self, program: &Program, width: u32, height: u32) -> Result<Framebuffer> {
+        self.render_frame(program, width, height, 0)
+    }
+
+    /// Render one deterministic animation frame.
+    pub fn render_frame(
+        &self,
+        program: &Program,
+        width: u32,
+        height: u32,
+        frame: u32,
+    ) -> Result<Framebuffer> {
         if self.layers.len() != program.layers.len() || self.seed != program.seed {
             bail!("JIT program was compiled from a different PrismScript program");
         }
@@ -662,6 +687,9 @@ impl JitProgram {
                                 regs.as_mut_ptr(),
                                 out.as_mut_ptr(),
                                 &ctx,
+                                crate::script::frame_time(program, frame),
+                                frame as f32,
+                                crate::script::program_fps(program),
                             );
                         }
                         color = crate::script::blend_pixel(
@@ -697,6 +725,12 @@ pub fn render_jit(program: &Program) -> Result<Framebuffer> {
     jit.render(program, program.width, program.height)
 }
 
+/// Compile (cached) and render one animation frame.
+pub fn render_jit_frame(program: &Program, frame: u32) -> Result<Framebuffer> {
+    let jit = compile_jit_cached(program)?;
+    jit.render_frame(program, program.width, program.height, frame)
+}
+
 struct Emitter<'f, 'h> {
     fb: &'f mut FunctionBuilder<'h>,
     regs: Value,
@@ -706,6 +740,9 @@ struct Emitter<'f, 'h> {
     v: Value,
     aspect: Value,
     seed: f32,
+    time: Value,
+    frame: Value,
+    fps: Value,
     host_refs: &'f HashMap<&'f str, cranelift_codegen::ir::FuncRef>,
 }
 
@@ -838,6 +875,14 @@ impl Emitter<'_, '_> {
             Instr::LoadSeed(reg) => {
                 let seed = self.fconst(self.seed);
                 self.store_splat(reg, seed);
+            }
+            Instr::LoadTime(reg, kind) => {
+                let value = match kind {
+                    1 => self.frame,
+                    2 => self.fps,
+                    _ => self.time,
+                };
+                self.store_splat(reg, value);
             }
             Instr::Move(out, src) => {
                 let value = self.load_reg(src);
@@ -1390,6 +1435,80 @@ impl Emitter<'_, '_> {
                 let result = self.fb.ins().fsub(blend, correction);
                 self.store_splat(out, result);
             }
+
+            67 | 68 | 69 | 70 => {
+                // ease_in/out/in_out/out_back on clamped t.
+                let x = lane0(self, 0);
+                let zero = self.fconst(0.0);
+                let one = self.fconst(1.0);
+                let t = self.clamp_value(x, zero, one);
+                let result = match builtin {
+                    67 => self.fb.ins().fmul(t, t),
+                    68 => {
+                        let u = self.fb.ins().fsub(one, t);
+                        let uu = self.fb.ins().fmul(u, u);
+                        self.fb.ins().fsub(one, uu)
+                    }
+                    69 => {
+                        let two = self.fconst(2.0);
+                        let three = self.fconst(3.0);
+                        let two_t = self.fb.ins().fmul(two, t);
+                        let curve = self.fb.ins().fsub(three, two_t);
+                        let tt = self.fb.ins().fmul(t, t);
+                        self.fb.ins().fmul(tt, curve)
+                    }
+                    _ => {
+                        let u = self.fb.ins().fsub(t, one);
+                        let uu = self.fb.ins().fmul(u, u);
+                        let uuu = self.fb.ins().fmul(uu, u);
+                        let c1 = self.fconst(1.70158);
+                        let c3 = self.fconst(2.70158);
+                        let a = self.fb.ins().fmul(c3, uuu);
+                        let b = self.fb.ins().fmul(c1, uu);
+                        let sum = self.fb.ins().fadd(a, b);
+                        self.fb.ins().fadd(one, sum)
+                    }
+                };
+                self.store_splat(out, result);
+            }
+            72 => {
+                // pulse(t) = 0.5 + 0.5*sin(t * 2pi)
+                let x = lane0(self, 0);
+                let tau = self.fconst(std::f32::consts::TAU);
+                let angle = self.fb.ins().fmul(x, tau);
+                let wave = self.call_scalar("pf_sin", &[angle]);
+                let half = self.fconst(0.5);
+                let scaled = self.fb.ins().fmul(half, wave);
+                let result = self.fb.ins().fadd(half, scaled);
+                self.store_splat(out, result);
+            }
+            73 | 74 => {
+                // loop_time / pingpong
+                let x = lane0(self, 0);
+                let period_in = lane0(self, 1);
+                let epsilon = self.fconst(1e-9);
+                let period = self.max_value(period_in, epsilon);
+                let span = if builtin == 73 {
+                    period
+                } else {
+                    let two = self.fconst(2.0);
+                    self.fb.ins().fmul(two, period)
+                };
+                let ratio = self.fb.ins().fdiv(x, span);
+                let whole = self.fb.ins().floor(ratio);
+                let offset = self.fb.ins().fmul(whole, span);
+                let wrapped = self.fb.ins().fsub(x, offset);
+                let result = if builtin == 73 {
+                    wrapped
+                } else {
+                    let one = self.fconst(1.0);
+                    let x_norm = self.fb.ins().fdiv(wrapped, period);
+                    let delta = self.fb.ins().fsub(one, x_norm);
+                    let abs = self.fb.ins().fabs(delta);
+                    self.fb.ins().fsub(one, abs)
+                };
+                self.store_splat(out, result);
+            }
             _ => {
                 self.call_host(
                     "pf_builtin",
@@ -1499,6 +1618,9 @@ fn emit_layer(
         out: params[4],
         ctx: params[5],
         seed: program.seed as f32,
+        time: params[6],
+        frame: params[7],
+        fps: params[8],
         host_refs,
     };
 
@@ -1625,6 +1747,27 @@ mod tests {
             "galaxy-particles",
         );
         assert_jit_matches_vm(include_str!("../examples/nebula.pf"), "nebula");
+        // Animation frame inputs (slice 6): frame 7 vs VM.
+        let program =
+            crate::script::compile(include_str!("../examples/animation.pf")).unwrap();
+        let vm = crate::script::render_scaled_frame(&program, 128, 72, 7);
+        let native = compile_jit(&program)
+            .unwrap()
+            .render_frame(&program, 128, 72, 7)
+            .unwrap();
+        assert!(
+            max_diff(&vm, &native) <= 1e-4,
+            "animation frame JIT vs VM diff"
+        );
+        let repeat = compile_jit(&program)
+            .unwrap()
+            .render_frame(&program, 128, 72, 7)
+            .unwrap();
+        assert_eq!(
+            crate::script::framebuffer_hash(&native),
+            crate::script::framebuffer_hash(&repeat),
+            "JIT animation frame must repeat bit-identically"
+        );
     }
 
     #[test]
@@ -1841,6 +1984,20 @@ scene "Control" {
                 "transpose",
                 "rgb((transpose(mat3_rotate(x)) * p).x * 0.4 + 0.5, uv.y, 0.25)",
             ),
+            ("ease_in", "rgb(ease_in(uv.x), uv.y, 0.25)"),
+            ("ease_out", "rgb(ease_out(uv.x), uv.y, 0.25)"),
+            ("ease_in_out", "rgb(ease_in_out(uv.x), uv.y, 0.25)"),
+            (
+                "ease_out_back",
+                "rgb(clamp(ease_out_back(uv.x), 0.0, 1.0), uv.y, 0.25)",
+            ),
+            (
+                "keyframe",
+                "keyframe(uv.x, 0.2, 0.8, #102040, #FF8040)",
+            ),
+            ("pulse", "rgb(pulse(x), uv.y, 0.25)"),
+            ("loop_time", "rgb(loop_time(x + 1.0, 1.3), uv.y, 0.25)"),
+            ("pingpong", "rgb(pingpong(x + 1.0, 1.3), uv.y, 0.25)"),
         ];
         // The table must cover the whole builtin table except
         // sample_field, which needs a simulation (checked below).

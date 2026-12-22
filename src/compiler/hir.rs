@@ -120,6 +120,7 @@ fn dest(instr: Instr) -> Option<u16> {
         | LoadSeed(r)
         | LoadSurfacePos(r)
         | LoadSurfaceNormal(r)
+        | LoadTime(r, _)
         | Move(r, _)
         | Neg(r, _)
         | Not(r, _)
@@ -175,6 +176,8 @@ fn infer_type(instr: Instr, types: &[HirType]) -> Option<HirType> {
     };
     Some(match instr {
         ConstFloat(..) | LoadSeed(_) | Member(..) | SampleField(..) => HirType::Float,
+        LoadTime(_, 1) => HirType::Int,
+        LoadTime(..) => HirType::Float,
         ConstColor(..) | PaletteSample(..) => HirType::Color,
         LoadUv(_) | LoadCenteredUv(_) => HirType::Vec2,
         LoadSurfacePos(_) | LoadSurfaceNormal(_) => HirType::Vec3,

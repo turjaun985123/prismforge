@@ -54,6 +54,13 @@ enum Command {
         /// Execution backend: cpu, gpu, jit (native code; trusted local programs only) or auto
         #[arg(long, default_value = "cpu")]
         backend: String,
+        /// Render one animation frame (time = frame / fps)
+        #[arg(long)]
+        frame: Option<u32>,
+        /// Render a frame range START..END (half-open) as a
+        /// sequence; pattern from -o or export_sequence
+        #[arg(long)]
+        frames: Option<String>,
     },
     /// Print typed IR for a PrismScript .pf program
     Ir {
@@ -441,7 +448,17 @@ fn main() -> Result<()> {
             overwrite,
             params,
             backend,
-        } => script_run_backend(&file, output.as_deref(), overwrite, &params, &backend),
+            frame,
+            frames,
+        } => script_run_backend(
+            &file,
+            output.as_deref(),
+            overwrite,
+            &params,
+            &backend,
+            frame,
+            frames.as_deref(),
+        ),
         Command::Ir {
             file,
             optimized,
@@ -481,7 +498,10 @@ fn main() -> Result<()> {
         ),
         Command::EmitWgsl { file } => script_emit_wgsl(&file),
         Command::Capabilities => {
-            println!("{:<46} {:<10} {:<24} jit", "feature", "cpu (VM)", "gpu (WGSL)");
+            println!(
+                "{:<46} {:<10} {:<24} jit",
+                "feature", "cpu (VM)", "gpu (WGSL)"
+            );
             for (feature, vm, gpu, jit) in prismforge::script::backend_capabilities() {
                 println!("{feature:<46} {vm:<10} {gpu:<24} {jit}");
             }
@@ -1569,7 +1589,7 @@ fn script_compile(
     let mut program = compile_script(file, &std::collections::HashMap::new())?;
     let (before, after) = prismforge::script::optimize(&mut program, opt_level.min(3));
     println!("optimizer -O{opt_level}: {before} -> {after} instructions");
-    let bytes = prismforge::script::encode(&program);
+    let bytes = prismforge::script::encode_checked(&program)?;
     let out = output
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| file.with_extension("pfc"));
@@ -1834,15 +1854,83 @@ fn script_run_params(
     overwrite: bool,
     params: &[String],
 ) -> Result<()> {
-    script_run_backend(file, output, overwrite, params, "cpu")
+    script_run_backend(file, output, overwrite, params, "cpu", None, None)
 }
 
+fn render_backend_frame(
+    program: &prismforge::script::Program,
+    backend: &str,
+    frame: u32,
+) -> Result<prismforge::engine::Framebuffer> {
+    Ok(match backend {
+        "cpu" => prismforge::script::render_frame(program, frame),
+        "gpu" => {
+            #[cfg(feature = "gpu")]
+            {
+                prismforge::gpu::render_script_gpu_frame(program, frame)?
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                anyhow::bail!("GPU support not compiled in; rebuild with --features gpu")
+            }
+        }
+        "auto" => {
+            #[cfg(feature = "gpu")]
+            {
+                match prismforge::gpu::render_script_gpu_frame(program, frame) {
+                    Ok(fb) => fb,
+                    Err(error) => {
+                        eprintln!("GPU backend unavailable ({error}); falling back to CPU");
+                        prismforge::script::render_frame(program, frame)
+                    }
+                }
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                prismforge::script::render_frame(program, frame)
+            }
+        }
+        "jit" => {
+            #[cfg(feature = "jit")]
+            {
+                prismforge::jit::render_jit_frame(program, frame)?
+            }
+            #[cfg(not(feature = "jit"))]
+            {
+                anyhow::bail!("JIT support not compiled in; rebuild with --features jit")
+            }
+        }
+        other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|jit|auto)"),
+    })
+}
+
+fn save_framebuffer(
+    fb: &prismforge::engine::Framebuffer,
+    out: &std::path::Path,
+    overwrite: bool,
+) -> Result<u64> {
+    let format = match out.extension().and_then(|e| e.to_str()) {
+        Some("jpg") | Some("jpeg") => export::ImageFormat::Jpeg,
+        Some("webp") => export::ImageFormat::WebP,
+        Some("tiff") | Some("tif") => export::ImageFormat::Tiff,
+        Some("bmp") => export::ImageFormat::Bmp,
+        _ => export::ImageFormat::Png,
+    };
+    if let Some(parent) = out.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    export::save_image(fb, out, format, 95, overwrite)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn script_run_backend(
     file: &std::path::Path,
     output: Option<&std::path::Path>,
     overwrite: bool,
     params: &[String],
     backend: &str,
+    frame: Option<u32>,
+    frames: Option<&str>,
 ) -> Result<()> {
     let overrides = parse_param_overrides(params)?;
     let program = if file.extension().is_some_and(|e| e == "pfc") {
@@ -1855,59 +1943,80 @@ fn script_run_backend(
     } else {
         compile_script(file, &overrides)?
     };
-    let started = Instant::now();
-    let fb = match backend {
-        "cpu" => prismforge::script::render(&program),
-        "gpu" => {
-            #[cfg(feature = "gpu")]
-            {
-                prismforge::gpu::render_script_gpu(&program)?
+    if frame.is_some() && frames.is_some() {
+        anyhow::bail!("--frame and --frames are mutually exclusive");
+    }
+    // Sequence mode: explicit --frames range, or the declared
+    // export_sequence when no single frame/output overrides it.
+    let sequence: Option<(u32, u32, String)> = match frames {
+        Some(range) => {
+            let (start, end) = range
+                .split_once("..")
+                .ok_or_else(|| anyhow::anyhow!("--frames expects START..END, got {range}"))?;
+            let start: u32 = start
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("--frames start is not a frame number: {start}"))?;
+            let end: u32 = end
+                .trim()
+                .parse()
+                .map_err(|_| anyhow::anyhow!("--frames end is not a frame number: {end}"))?;
+            if end <= start || end - start > 100_000 {
+                anyhow::bail!("--frames range must be non-empty and at most 100000 frames");
             }
-            #[cfg(not(feature = "gpu"))]
-            {
-                anyhow::bail!("GPU support not compiled in; rebuild with --features gpu")
-            }
+            let pattern = output
+                .map(|p| p.to_string_lossy().into_owned())
+                .or_else(|| program.export_sequence.clone())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--frames needs a sequence pattern: -o 'frames/frame-{frame:04}.png' \
+                         or an export_sequence declaration"
+                    )
+                })?;
+            prismforge::script::validate_sequence_pattern(&pattern)?;
+            Some((start, end, pattern))
         }
-        "auto" => {
-            #[cfg(feature = "gpu")]
-            {
-                match prismforge::gpu::render_script_gpu(&program) {
-                    Ok(fb) => fb,
-                    Err(error) => {
-                        eprintln!("GPU backend unavailable ({error}); falling back to CPU");
-                        prismforge::script::render(&program)
-                    }
-                }
-            }
-            #[cfg(not(feature = "gpu"))]
-            {
-                prismforge::script::render(&program)
-            }
-        }
-        "jit" => {
-            #[cfg(feature = "jit")]
-            {
-                prismforge::jit::render_jit(&program)?
-            }
-            #[cfg(not(feature = "jit"))]
-            {
-                anyhow::bail!("JIT support not compiled in; rebuild with --features jit")
-            }
-        }
-        other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|jit|auto)"),
+        None if frame.is_none() && output.is_none() => program
+            .export_sequence
+            .as_ref()
+            .map(|pattern| {
+                let count = program.animation.map_or(60, |spec| spec.frames);
+                (0, count, pattern.clone())
+            }),
+        None => None,
     };
+    let started = Instant::now();
+    if let Some((start, end, pattern)) = sequence {
+        for frame in start..end {
+            let fb = render_backend_frame(&program, backend, frame)?;
+            let out = PathBuf::from(prismforge::script::format_sequence_path(&pattern, frame));
+            let bytes = save_framebuffer(&fb, &out, overwrite)?;
+            println!(
+                "rendered {:?} frame {frame} (t={:.4}s) {}x{} -> {} ({} bytes)",
+                program.name,
+                prismforge::script::frame_time(&program, frame),
+                program.width,
+                program.height,
+                out.display(),
+                bytes
+            );
+        }
+        println!(
+            "sequence {}..{} ({} frames) in {} ms",
+            start,
+            end,
+            end - start,
+            started.elapsed().as_millis()
+        );
+        return Ok(());
+    }
+    let frame = frame.unwrap_or(0);
+    let fb = render_backend_frame(&program, backend, frame)?;
     let out = output
         .map(|p| p.to_path_buf())
         .or_else(|| program.export.as_ref().map(PathBuf::from))
         .unwrap_or_else(|| file.with_extension("png"));
-    let format = match out.extension().and_then(|e| e.to_str()) {
-        Some("jpg") | Some("jpeg") => export::ImageFormat::Jpeg,
-        Some("webp") => export::ImageFormat::WebP,
-        Some("tiff") | Some("tif") => export::ImageFormat::Tiff,
-        Some("bmp") => export::ImageFormat::Bmp,
-        _ => export::ImageFormat::Png,
-    };
-    let bytes = export::save_image(&fb, &out, format, 95, overwrite)?;
+    let bytes = save_framebuffer(&fb, &out, overwrite)?;
     if !program.metadata.is_empty() {
         let mut json = String::from("{\n");
         for (key, value) in &program.metadata {
@@ -1922,7 +2031,7 @@ fn script_run_backend(
         println!("metadata: {}", sidecar.display());
     }
     println!(
-        "rendered {:?} {}x{} in {} ms -> {} ({} bytes)",
+        "rendered {:?} frame {frame} {}x{} in {} ms -> {} ({} bytes)",
         program.name,
         program.width,
         program.height,
@@ -2030,7 +2139,7 @@ fn script_build() -> Result<()> {
         let mut program = compile_script(&file, &std::collections::HashMap::new())?;
         prismforge::script::optimize(&mut program, 2);
         let pfc = PathBuf::from("output").join(file.with_extension("pfc").file_name().unwrap());
-        std::fs::write(&pfc, prismforge::script::encode(&program))?;
+        std::fs::write(&pfc, prismforge::script::encode_checked(&program)?)?;
         let fb = prismforge::script::render(&program);
         let image = PathBuf::from("output").join(file.with_extension("png").file_name().unwrap());
         export::save_image(&fb, &image, export::ImageFormat::Png, 95, true)?;
@@ -2129,14 +2238,25 @@ fn script_compile_dir(dir: &std::path::Path, output: &std::path::Path) -> Result
         .filter(|path| path.extension().is_some_and(|e| e == "pf"))
         .collect();
     entries.sort();
+    let mut skipped = 0;
     for file in entries {
         let mut program = compile_script(&file, &std::collections::HashMap::new())?;
         prismforge::script::optimize(&mut program, 2);
         let out = output.join(file.with_extension("pfc").file_name().unwrap());
-        std::fs::write(&out, prismforge::script::encode(&program))?;
-        count += 1;
-        println!("compiled {} -> {}", file.display(), out.display());
+        match prismforge::script::encode_checked(&program) {
+            Ok(bytes) => {
+                std::fs::write(&out, bytes)?;
+                count += 1;
+                println!("compiled {} -> {}", file.display(), out.display());
+            }
+            Err(error) => {
+                // e.g. animation programs: .pfc v3 cannot carry
+                // them yet; report and continue with the rest.
+                skipped += 1;
+                println!("skipped {}: {error}", file.display());
+            }
+        }
     }
-    println!("{count} programs compiled");
+    println!("{count} programs compiled, {skipped} skipped");
     Ok(())
 }

@@ -44,10 +44,12 @@ function readString(ptrFn, lenFn) {
 }
 
 // Render PrismScript source; returns {pixels, params} or {error}.
-function renderSource(source, paramsText, width, height) {
+function renderSource(source, paramsText, width, height, frame = 0) {
   const [srcPtr, srcLen] = writeString(source);
   const [parPtr, parLen] = writeString(paramsText);
-  const status = wasm.pf_render(srcPtr, srcLen, parPtr, parLen, width, height);
+  const status = wasm.pf_render_frame
+    ? wasm.pf_render_frame(srcPtr, srcLen, parPtr, parLen, width, height, frame)
+    : wasm.pf_render(srcPtr, srcLen, parPtr, parLen, width, height);
   wasm.pf_dealloc(srcPtr, srcLen || 1);
   wasm.pf_dealloc(parPtr, parLen || 1);
   if (status !== 0) {
@@ -152,6 +154,8 @@ async function initPlayground() {
   const presetSelect = document.getElementById("preset");
   const resolutionSelect = document.getElementById("resolution");
   const paramsBox = document.getElementById("params");
+  const frameSlider = document.getElementById("frame");
+  const frameValue = document.getElementById("frame-value");
   const paramValues = {};
   let currentParams = [];
 
@@ -220,7 +224,9 @@ async function initPlayground() {
   function run() {
     const [width, height] = resolutionSelect.value.split("x").map(Number);
     const started = performance.now();
-    const result = renderSource(editor.value, paramsText(), width, height);
+    const frame = frameSlider ? Number(frameSlider.value) : 0;
+    if (frameValue) frameValue.textContent = String(frame);
+    const result = renderSource(editor.value, paramsText(), width, height, frame);
     if (result.error) {
       diagnostics.textContent = result.error;
       status.textContent = "Compile error";
@@ -250,6 +256,7 @@ async function initPlayground() {
     run();
   });
   resolutionSelect.addEventListener("change", run);
+  if (frameSlider) frameSlider.addEventListener("input", run);
   document.getElementById("run").addEventListener("click", run);
   document.getElementById("download").addEventListener("click", () => {
     const link = document.createElement("a");

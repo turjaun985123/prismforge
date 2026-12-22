@@ -554,6 +554,21 @@ pub struct ParticleSpec {
     pub flow: f32,
 }
 
+/// `animation { fps 30; frames 90; }` declaration (V3 P2).
+/// Deterministic: frame N renders at time = N / fps exactly,
+/// on every backend; same source + seed + frame is bit-identical.
+#[derive(Clone, Copy, Debug)]
+pub struct AnimationSpec {
+    pub fps: f32,
+    pub frames: u32,
+}
+
+impl Default for AnimationSpec {
+    fn default() -> Self {
+        Self { fps: 30.0, frames: 60 }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SimSpec {
     pub resolution: u32,
@@ -643,6 +658,8 @@ pub(crate) struct SceneAst {
     pub(crate) metadata: Vec<(String, String)>,
     pub(crate) particles: Option<ParticleSpec>,
     pub(crate) simulation: Option<SimSpec>,
+    pub(crate) animation: Option<AnimationSpec>,
+    pub(crate) export_sequence: Option<String>,
     pub(crate) scene3d: Option<Scene3d>,
 }
 
@@ -1271,6 +1288,19 @@ impl<'a> Parser<'a> {
                     let (_name, _) = self.expect_ident()?;
                     scene.simulation = Some(self.parse_simulation(scene.seed)?);
                 }
+                "animation" => {
+                    if scene.animation.is_some() {
+                        return Err(self.error(span, "duplicate animation declaration"));
+                    }
+                    scene.animation = Some(self.parse_animation()?);
+                }
+                "export_sequence" => {
+                    if scene.export_sequence.is_some() {
+                        return Err(self.error(span, "duplicate export_sequence declaration"));
+                    }
+                    scene.export_sequence = Some(self.expect_string()?);
+                    self.expect_symbol(';')?;
+                }
                 "camera" | "environment" | "plane" | "sphere" | "box" | "cylinder" | "torus"
                 | "area_light" | "point_light" | "render" => {
                     self.parse_scene3d_item(&mut scene, &keyword)?;
@@ -1485,6 +1515,35 @@ impl<'a> Parser<'a> {
                 }
                 other => {
                     return Err(self.error(span, &format!("unknown simulation property '{other}'")));
+                }
+            }
+            self.accept_symbol(';');
+        }
+        Ok(spec)
+    }
+
+    fn parse_animation(&mut self) -> Result<AnimationSpec> {
+        let mut spec = AnimationSpec::default();
+        self.expect_symbol('{')?;
+        while !self.accept_symbol('}') {
+            let (key, span) = self.expect_ident()?;
+            self.accept_symbol(':');
+            match key.as_str() {
+                "fps" => {
+                    spec.fps = self.parse_number()?;
+                    if !(spec.fps > 0.0 && spec.fps <= 240.0) {
+                        return Err(self.error(span, "animation fps must be in (0, 240]"));
+                    }
+                }
+                "frames" => {
+                    let frames = self.expect_int()?;
+                    if !(1..=100_000).contains(&frames) {
+                        return Err(self.error(span, "animation frames must be in 1..=100000"));
+                    }
+                    spec.frames = frames as u32;
+                }
+                other => {
+                    return Err(self.error(span, &format!("unknown animation property '{other}'")));
                 }
             }
             self.accept_symbol(';');
@@ -2265,6 +2324,10 @@ pub(crate) enum Instr {
     StoreOutput(u8, u16),
     LoadSurfacePos(u16),
     LoadSurfaceNormal(u16),
+    /// Animation input (V3 P2): kind 0 = time (seconds, float),
+    /// 1 = frame (int), 2 = fps (float). Not encodable in
+    /// `.pfc` v3; `encode_checked` errors clearly (v4 later).
+    LoadTime(u16, u8),
 }
 
 /// Centralized builtin signatures (V3 PR5): parameter names,
@@ -2352,6 +2415,7 @@ enum ReturnType {
     Mat3,
     Mat4,
     SameAsFirst,
+    SameAsFourth,
 }
 
 impl ReturnType {
@@ -2366,6 +2430,7 @@ impl ReturnType {
             ReturnType::Mat3 => "mat3",
             ReturnType::Mat4 => "mat4",
             ReturnType::SameAsFirst => "same as first argument",
+            ReturnType::SameAsFourth => "same as fourth argument",
         }
     }
     fn resolve(self, arg_types: &[Type]) -> Type {
@@ -2379,6 +2444,7 @@ impl ReturnType {
             ReturnType::Mat3 => Type::Mat3,
             ReturnType::Mat4 => Type::Mat4,
             ReturnType::SameAsFirst => arg_types.first().copied().unwrap_or(Type::Float),
+            ReturnType::SameAsFourth => arg_types.get(3).copied().unwrap_or(Type::Float),
         }
     }
 }
@@ -2780,6 +2846,56 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         params: &[bp("m", PT::Any)],
         ret: RT::SameAsFirst,
     },
+    // V3 P2 animation helpers (ids 67+): compiler-lowered to
+    // existing instructions, never emitted as builtin calls;
+    // VM/WGSL/JIT forms exist for completeness. `.pfc` v3
+    // export rejects these ids (see `encode_checked`).
+    BuiltinSig {
+        name: "ease_in",
+        params: &[bp("t", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "ease_out",
+        params: &[bp("t", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "ease_in_out",
+        params: &[bp("t", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "ease_out_back",
+        params: &[bp("t", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "keyframe",
+        params: &[
+            bp("t", PT::Float),
+            bp("start", PT::Float),
+            bp("end", PT::Float),
+            bp("from", PT::Any),
+            bp("to", PT::Any),
+        ],
+        ret: RT::SameAsFourth,
+    },
+    BuiltinSig {
+        name: "pulse",
+        params: &[bp("t", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "loop_time",
+        params: &[bp("t", PT::Float), bp("period", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "pingpong",
+        params: &[bp("t", PT::Float), bp("period", PT::Float)],
+        ret: RT::Float,
+    },
 ];
 
 fn builtin_sig(name: &str) -> Option<(usize, &'static BuiltinSig)> {
@@ -2880,6 +2996,11 @@ pub struct Program {
     pub metadata: Vec<(String, String)>,
     pub particles: Option<ParticleSpec>,
     pub simulation: Option<SimSpec>,
+    /// Declared animation timing; `None` renders frame 0 at the
+    /// default 30 fps (`time`/`frame`/`fps` still work).
+    pub animation: Option<AnimationSpec>,
+    /// `export_sequence "frames/frame-{frame:04}.png"` pattern.
+    pub export_sequence: Option<String>,
     pub scene3d: Option<Scene3d>,
 }
 
@@ -3042,6 +3163,58 @@ impl<'a> Compiler<'a> {
         let out = self.alloc();
         self.instrs.push(Instr::Mul(out, floored, sign));
         out
+    }
+    fn binop_reg(&mut self, op: &str, a: u16, b: u16) -> u16 {
+        let out = self.alloc();
+        self.instrs.push(match op {
+            "+" => Instr::Add(out, a, b),
+            "-" => Instr::Sub(out, a, b),
+            "*" => Instr::Mul(out, a, b),
+            _ => Instr::Div(out, a, b),
+        });
+        out
+    }
+    fn clamp01_reg(&mut self, reg: u16) -> u16 {
+        let zero = self.const_float(0.0);
+        let one = self.const_float(1.0);
+        self.emit_builtin("clamp", &[reg, zero, one])
+    }
+    /// Easing curves on clamped t, lowered to arithmetic so
+    /// every backend (and `.pfc` v3 for the curve itself) sees
+    /// only existing instructions.
+    fn ease_reg(&mut self, name: &str, t_reg: u16) -> u16 {
+        let t = self.clamp01_reg(t_reg);
+        let one = self.const_float(1.0);
+        match name {
+            "ease_in" => self.binop_reg("*", t, t),
+            "ease_out" => {
+                let u = self.binop_reg("-", one, t);
+                let uu = self.binop_reg("*", u, u);
+                self.binop_reg("-", one, uu)
+            }
+            "ease_in_out" => {
+                // t*t*(3-2t) (smoothstep curve).
+                let two = self.const_float(2.0);
+                let three = self.const_float(3.0);
+                let two_t = self.binop_reg("*", two, t);
+                let curve = self.binop_reg("-", three, two_t);
+                let tt = self.binop_reg("*", t, t);
+                self.binop_reg("*", tt, curve)
+            }
+            _ => {
+                // ease_out_back: 1 + c3*(t-1)^3 + c1*(t-1)^2,
+                // c1 = 1.70158, c3 = c1 + 1 (overshoots past 1).
+                let u = self.binop_reg("-", t, one);
+                let uu = self.binop_reg("*", u, u);
+                let uuu = self.binop_reg("*", uu, u);
+                let c1 = self.const_float(1.70158);
+                let c3 = self.const_float(2.70158);
+                let a = self.binop_reg("*", c3, uuu);
+                let b = self.binop_reg("*", c1, uu);
+                let sum = self.binop_reg("+", a, b);
+                self.binop_reg("+", one, sum)
+            }
+        }
     }
     fn resolve_type(&self, span: Span, name: &str) -> Result<Type> {
         resolve_type_name(self.structs, name).map_err(|message| self.error(span, "E0402", &message))
@@ -3531,6 +3704,21 @@ impl<'a> Compiler<'a> {
                 "seed" => {
                     let reg = self.alloc();
                     self.instrs.push(Instr::LoadSeed(reg));
+                    Ok((reg, Type::Float))
+                }
+                "time" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadTime(reg, 0));
+                    Ok((reg, Type::Float))
+                }
+                "frame" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadTime(reg, 1));
+                    Ok((reg, Type::Int))
+                }
+                "fps" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadTime(reg, 2));
                     Ok((reg, Type::Float))
                 }
                 "surface_uv" => {
@@ -5092,6 +5280,108 @@ impl<'a> Compiler<'a> {
                 let out = self.emit_builtin("distance", &[a_reg, b_reg]);
                 Ok((out, Type::Float))
             }
+            "ease_in" | "ease_out" | "ease_in_out" | "ease_out_back" | "pulse" => {
+                let slots = self.reorder_args(span, name, &[("t", false)], args)?;
+                let arg = slots[0].expect("required argument checked");
+                let value = self.compile_expr(arg)?;
+                let reg = self.scalar_lane(arg.span, value, name)?;
+                if name == "pulse" {
+                    // 0.5 + 0.5*sin(t * 2pi): period 1 second.
+                    let two_pi = self.const_float(std::f32::consts::TAU);
+                    let angle = self.binop_reg("*", reg, two_pi);
+                    let wave = self.emit_builtin("sin", &[angle]);
+                    let half = self.const_float(0.5);
+                    let scaled = self.binop_reg("*", half, wave);
+                    let out = self.binop_reg("+", half, scaled);
+                    return Ok((out, Type::Float));
+                }
+                let out = self.ease_reg(name, reg);
+                Ok((out, Type::Float))
+            }
+            "loop_time" | "pingpong" => {
+                let slots =
+                    self.reorder_args(span, name, &[("t", false), ("period", false)], args)?;
+                let t_arg = slots[0].expect("required argument checked");
+                let p_arg = slots[1].expect("required argument checked");
+                let t_value = self.compile_expr(t_arg)?;
+                let t_reg = self.scalar_lane(t_arg.span, t_value, name)?;
+                let p_value = self.compile_expr(p_arg)?;
+                let p_reg = self.scalar_lane(p_arg.span, p_value, name)?;
+                let epsilon = self.const_float(1e-9);
+                let period = self.emit_builtin("max", &[p_reg, epsilon]);
+                if name == "loop_time" {
+                    // t - floor(t/period)*period, in [0, period).
+                    let ratio = self.binop_reg("/", t_reg, period);
+                    let whole = self.emit_builtin("floor", &[ratio]);
+                    let offset = self.binop_reg("*", whole, period);
+                    let out = self.binop_reg("-", t_reg, offset);
+                    return Ok((out, Type::Float));
+                }
+                // pingpong: triangle 0 -> 1 -> 0 over 2*period.
+                let two = self.const_float(2.0);
+                let span_reg = self.binop_reg("*", two, period);
+                let ratio = self.binop_reg("/", t_reg, span_reg);
+                let whole = self.emit_builtin("floor", &[ratio]);
+                let offset = self.binop_reg("*", whole, span_reg);
+                let wrapped = self.binop_reg("-", t_reg, offset);
+                let x = self.binop_reg("/", wrapped, period);
+                let one = self.const_float(1.0);
+                let delta = self.binop_reg("-", one, x);
+                let abs = self.emit_builtin("abs", &[delta]);
+                let out = self.binop_reg("-", one, abs);
+                Ok((out, Type::Float))
+            }
+            "keyframe" => {
+                let slots = self.reorder_args(
+                    span,
+                    name,
+                    &[
+                        ("t", false),
+                        ("start", false),
+                        ("end", false),
+                        ("from", false),
+                        ("to", false),
+                    ],
+                    args,
+                )?;
+                let mut scalar_regs = [0u16; 3];
+                for (index, slot) in slots[..3].iter().enumerate() {
+                    let arg = slot.expect("required argument checked");
+                    let value = self.compile_expr(arg)?;
+                    scalar_regs[index] = self.scalar_lane(arg.span, value, name)?;
+                }
+                let from_arg = slots[3].expect("required argument checked");
+                let to_arg = slots[4].expect("required argument checked");
+                let (from_reg, from_ty) = self.compile_expr(from_arg)?;
+                let (to_reg, to_ty) = self.compile_expr(to_arg)?;
+                let result_ty = if from_ty == to_ty && from_ty != Type::Int {
+                    from_ty
+                } else if matches!(from_ty, Type::Float | Type::Bool) {
+                    to_ty
+                } else if matches!(to_ty, Type::Float | Type::Bool) {
+                    from_ty
+                } else {
+                    return Err(self.error(
+                        span,
+                        "E0402",
+                        &format!(
+                            "keyframe arguments 'from' and 'to' must have compatible types, got {} and {}",
+                            from_ty.name(),
+                            to_ty.name()
+                        ),
+                    ));
+                };
+                // u = clamp((t-start)/max(end-start,1e-9),0,1),
+                // eased in-out, then mix(from, to, eased).
+                let span_raw = self.binop_reg("-", scalar_regs[2], scalar_regs[1]);
+                let epsilon = self.const_float(1e-9);
+                let span_reg = self.emit_builtin("max", &[span_raw, epsilon]);
+                let offset = self.binop_reg("-", scalar_regs[0], scalar_regs[1]);
+                let ratio = self.binop_reg("/", offset, span_reg);
+                let eased = self.ease_reg("ease_in_out", ratio);
+                let out = self.emit_builtin("mix", &[from_reg, to_reg, eased]);
+                Ok((out, result_ty))
+            }
             _ => unreachable!("special call dispatch"),
         }
     }
@@ -5257,6 +5547,14 @@ impl<'a> Compiler<'a> {
                 | "length"
                 | "distance"
                 | "normalize"
+                | "ease_in"
+                | "ease_out"
+                | "ease_in_out"
+                | "ease_out_back"
+                | "keyframe"
+                | "pulse"
+                | "loop_time"
+                | "pingpong"
         ) {
             return self.compile_special_call(span, name, args);
         }
@@ -5967,6 +6265,66 @@ fn compile_prelude(
     Ok(())
 }
 
+/// Sequence pattern: must contain `{frame}` or `{frame:0N}`
+/// (zero-padded width N, 1..=10); no other braces.
+pub fn validate_sequence_pattern(pattern: &str) -> Result<()> {
+    let mut rest = pattern;
+    let mut found = false;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            bail!("error[E0901]: unclosed '{{' in export_sequence pattern {pattern:?}");
+        };
+        let inner = &rest[open + 1..open + close];
+        let valid = inner == "frame"
+            || inner
+                .strip_prefix("frame:0")
+                .is_some_and(|width| {
+                    !width.is_empty()
+                        && width.bytes().all(|b| b.is_ascii_digit())
+                        && width.parse::<usize>().is_ok_and(|w| (1..=10).contains(&w))
+                });
+        if !valid {
+            bail!(
+                "error[E0901]: unsupported placeholder '{{{inner}}}' in \
+                 export_sequence pattern (use {{frame}} or {{frame:04}})"
+            );
+        }
+        found = true;
+        rest = &rest[open + close + 1..];
+    }
+    if rest.contains('}') {
+        bail!("error[E0901]: unmatched '}}' in export_sequence pattern {pattern:?}");
+    }
+    if !found {
+        bail!(
+            "error[E0901]: export_sequence pattern {pattern:?} needs a \
+             {{frame}} or {{frame:04}} placeholder"
+        );
+    }
+    Ok(())
+}
+
+/// Expand a validated sequence pattern for one frame.
+pub fn format_sequence_path(pattern: &str, frame: u32) -> String {
+    let mut out = String::new();
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}').expect("validated pattern");
+        let inner = &rest[open + 1..open + close];
+        match inner.strip_prefix("frame:0") {
+            Some(width) => {
+                let width: usize = width.parse().expect("validated width");
+                out.push_str(&format!("{frame:0width$}"));
+            }
+            None => out.push_str(&frame.to_string()),
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub(crate) fn compile_ast(
     source: &str,
     ast: &ProgramAst,
@@ -5982,6 +6340,15 @@ pub(crate) fn compile_ast(
     }
     if scene.layers.len() > 64 {
         bail!("error[E0801]: too many layers (max 64)");
+    }
+    if scene.export_sequence.is_some() && scene.animation.is_none() {
+        bail!(
+            "error[E0901]: export_sequence needs an animation declaration \
+             (animation {{ fps 30; frames 90; }})"
+        );
+    }
+    if let Some(pattern) = &scene.export_sequence {
+        validate_sequence_pattern(pattern)?;
     }
     let map = SourceMap::new(source);
     let function_index = build_function_index(ast)?;
@@ -6116,6 +6483,8 @@ pub(crate) fn compile_ast(
         metadata: scene.metadata.clone(),
         particles: scene.particles.clone(),
         simulation: scene.simulation.clone(),
+        animation: scene.animation,
+        export_sequence: scene.export_sequence.clone(),
         scene3d,
     })
 }
@@ -6284,6 +6653,7 @@ fn instr_dest(instr: Instr) -> Option<u16> {
         | Instr::LoadSeed(r)
         | Instr::LoadSurfacePos(r)
         | Instr::LoadSurfaceNormal(r)
+        | Instr::LoadTime(r, _)
         | Instr::Move(r, _)
         | Instr::Neg(r, _)
         | Instr::Not(r, _)
@@ -6316,6 +6686,7 @@ fn instr_sources(instr: Instr) -> Vec<u16> {
         | Instr::LoadSeed(_)
         | Instr::LoadSurfacePos(_)
         | Instr::LoadSurfaceNormal(_)
+        | Instr::LoadTime(..)
         | Instr::Jump(_) => Vec::new(),
         Instr::Move(_, a)
         | Instr::Neg(_, a)
@@ -6380,6 +6751,7 @@ fn rewrite_dest(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
         | Instr::LoadSeed(r)
         | Instr::LoadSurfacePos(r)
         | Instr::LoadSurfaceNormal(r)
+        | Instr::LoadTime(r, _)
         | Instr::Move(r, _)
         | Instr::Neg(r, _)
         | Instr::Not(r, _)
@@ -6698,6 +7070,7 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
                         | Instr::LoadCenteredUv(_)
                         | Instr::LoadSurfacePos(_)
                         | Instr::LoadSurfaceNormal(_)
+                        | Instr::LoadTime(..)
                         | Instr::PaletteSample(..)
                         | Instr::SampleField(..)
                 )
@@ -7753,9 +8126,67 @@ pub fn encode(program: &Program) -> Vec<u8> {
             encode_instr(&mut out, instr);
         }
     }
+    // Animation section (V3 P2): present only when declared, so
+    // non-animated programs keep byte-identical .pfc v3 output.
+    // This form is for the IR hash / internal identity;
+    // `encode_checked` refuses to export it as .pfc v3.
+    if program.animation.is_some() || program.export_sequence.is_some() {
+        out.extend_from_slice(b"ANIM");
+        match program.animation {
+            Some(spec) => {
+                out.push(1);
+                put_f32s(&mut out, &[spec.fps]);
+                out.extend_from_slice(&spec.frames.to_le_bytes());
+            }
+            None => out.push(0),
+        }
+        put_str(&mut out, program.export_sequence.as_deref().unwrap_or(""));
+    }
     let checksum = blake3::hash(&out);
     out.extend_from_slice(checksum.as_bytes());
     out
+}
+
+/// Export `.pfc` v3 bytes, or a clear error when the program
+/// uses features v3 cannot represent (animation declaration,
+/// export_sequence, time/frame/fps inputs, animation helper
+/// builtin ids). Those arrive with bytecode v4; nothing is
+/// silently dropped.
+pub fn encode_checked(program: &Program) -> Result<Vec<u8>> {
+    if program.animation.is_some() || program.export_sequence.is_some() {
+        bail!(
+            "error[E0801]: animation/export_sequence cannot be exported to \
+             .pfc v3 (bytecode v4 will carry it); render from the .pf source \
+             with `run --frame N` / `run --frames A..B`"
+        );
+    }
+    let mut check_instrs = |instrs: &[Instr]| -> Result<()> {
+        for instr in instrs {
+            match instr {
+                Instr::LoadTime(..) => bail!(
+                    "error[E0801]: time/frame/fps inputs cannot be exported to \
+                     .pfc v3 (bytecode v4 will carry them); render from the .pf source"
+                ),
+                Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 67 => bail!(
+                    "error[E0801]: animation helper builtin {builtin} cannot be \
+                     exported to .pfc v3 (bytecode v4 will carry it)"
+                ),
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    for layer in &program.layers {
+        check_instrs(&layer.instrs)?;
+    }
+    if let Some(scene) = &program.scene3d {
+        for material in &scene.materials {
+            if let Some(texture) = &material.texture {
+                check_instrs(&texture.instrs)?;
+            }
+        }
+    }
+    Ok(encode(program))
 }
 
 fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
@@ -7867,6 +8298,11 @@ fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
         Instr::LoadSurfaceNormal(r) => {
             out.push(28);
             reg(out, r);
+        }
+        Instr::LoadTime(r, kind) => {
+            out.push(29);
+            reg(out, r);
+            out.push(kind);
         }
     }
 }
@@ -8191,6 +8627,8 @@ pub fn decode(data: &[u8]) -> Result<Program> {
         metadata,
         particles,
         simulation,
+        animation: None,
+        export_sequence: None,
         scene3d,
     };
     verify(&program)?;
@@ -8249,6 +8687,10 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
         }
         27 => Instr::LoadSurfacePos(r.u16()?),
         28 => Instr::LoadSurfaceNormal(r.u16()?),
+        29 => bail!(
+            "animation time/frame/fps opcode in .pfc v3 file \
+             (requires bytecode v4); render from the .pf source"
+        ),
         other => bail!("invalid opcode in .pfc: {other}"),
     })
 }
@@ -8315,6 +8757,12 @@ fn verify_instrs(
             | Instr::LoadSurfacePos(r)
             | Instr::LoadSurfaceNormal(r)
             | Instr::LoadSeed(r) => check(r)?,
+            Instr::LoadTime(r, kind) => {
+                check(r)?;
+                if kind > 2 {
+                    bail!("invalid animation input kind {kind} (0=time, 1=frame, 2=fps)");
+                }
+            }
             Instr::Move(a, b)
             | Instr::Neg(a, b)
             | Instr::Not(a, b)
@@ -8456,15 +8904,41 @@ struct ExecContext<'a> {
     seed: u64,
     field: Option<&'a [f32]>,
     field_res: u32,
+    /// Animation inputs: time = frame / fps exactly (f32).
+    time: f32,
+    frame: f32,
+    fps: f32,
+}
+
+/// Declared fps, or the documented default 30 without an
+/// `animation` declaration.
+pub fn program_fps(program: &Program) -> f32 {
+    program.animation.map_or(30.0, |spec| spec.fps)
+}
+
+/// Exact animation time for a frame: `frame / fps` in f32.
+pub fn frame_time(program: &Program, frame: u32) -> f32 {
+    frame as f32 / program_fps(program)
 }
 
 impl<'a> ExecContext<'a> {
     fn new(program: &'a Program, field: Option<&'a [f32]>, field_res: u32) -> Self {
+        Self::with_frame(program, field, field_res, 0)
+    }
+    fn with_frame(
+        program: &'a Program,
+        field: Option<&'a [f32]>,
+        field_res: u32,
+        frame: u32,
+    ) -> Self {
         Self {
             program,
             seed: program.seed,
             field,
             field_res,
+            time: frame_time(program, frame),
+            frame: frame as f32,
+            fps: program_fps(program),
         }
     }
 }
@@ -8622,6 +9096,13 @@ fn execute_instrs(
                 }
             }
             Instr::LoadSeed(r) => regs[r as usize] = Value::scalar(ctx.seed as f32),
+            Instr::LoadTime(r, kind) => {
+                regs[r as usize] = Value::scalar(match kind {
+                    1 => ctx.frame,
+                    2 => ctx.fps,
+                    _ => ctx.time,
+                })
+            }
             Instr::Move(a, b) => regs[a as usize] = regs[b as usize],
             Instr::Neg(a, b) => {
                 let x = regs[b as usize].v;
@@ -8968,6 +9449,35 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
             },
         },
         54 /* int */ | 55 /* trunc */ => Value::scalar(a[0].trunc()),
+        // Animation helpers (compiler-lowered; forms for .pfc
+        // robustness). keyframe (71) has 5 args and is
+        // compile-time lowering only, like the matrix helpers.
+        67 /* ease_in */ => Value::scalar(a[0].clamp(0.0, 1.0).powi(2)),
+        68 /* ease_out */ => {
+            let u = 1.0 - a[0].clamp(0.0, 1.0);
+            Value::scalar(1.0 - u * u)
+        }
+        69 /* ease_in_out */ => {
+            let t = a[0].clamp(0.0, 1.0);
+            Value::scalar(t * t * (3.0 - 2.0 * t))
+        }
+        70 /* ease_out_back */ => {
+            let u = a[0].clamp(0.0, 1.0) - 1.0;
+            Value::scalar(1.0 + 2.70158 * u * u * u + 1.70158 * u * u)
+        }
+        72 /* pulse */ => {
+            Value::scalar(0.5 + 0.5 * (a[0] * std::f32::consts::TAU).sin())
+        }
+        73 /* loop_time */ => {
+            let period = b[0].max(1e-9);
+            Value::scalar(a[0] - (a[0] / period).floor() * period)
+        }
+        74 /* pingpong */ => {
+            let period = b[0].max(1e-9);
+            let span = 2.0 * period;
+            let wrapped = a[0] - (a[0] / span).floor() * span;
+            Value::scalar(1.0 - (1.0 - wrapped / period).abs())
+        }
         _ => Value::default(),
     }
 }
@@ -9593,6 +10103,12 @@ pub fn render(program: &Program) -> Framebuffer {
     render_scaled(program, program.width, program.height)
 }
 
+/// Render one animation frame at the program resolution.
+/// Deterministic: same program + seed + frame is bit-identical.
+pub fn render_frame(program: &Program, frame: u32) -> Framebuffer {
+    render_scaled_frame(program, program.width, program.height, frame)
+}
+
 /// Per-layer metadata resolved once per render (blend enum,
 /// opacity), hoisted out of the pixel loop.
 struct LayerPlan<'a> {
@@ -9649,7 +10165,16 @@ fn render_row(
 }
 
 pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer {
-    render_scaled_inner(program, width, height)
+    render_scaled_inner(program, width, height, 0)
+}
+
+pub fn render_scaled_frame(
+    program: &Program,
+    width: u32,
+    height: u32,
+    frame: u32,
+) -> Framebuffer {
+    render_scaled_inner(program, width, height, frame)
 }
 
 /// Render inside a dedicated rayon pool of `threads` workers.
@@ -9668,22 +10193,22 @@ pub fn render_with_threads(
             .num_threads(threads.max(1))
             .build()
         {
-            Ok(pool) => pool.install(|| render_scaled_inner(program, width, height)),
-            Err(_) => render_scaled_inner(program, width, height),
+            Ok(pool) => pool.install(|| render_scaled_inner(program, width, height, 0)),
+            Err(_) => render_scaled_inner(program, width, height, 0),
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = threads;
-        render_scaled_inner(program, width, height)
+        render_scaled_inner(program, width, height, 0)
     }
 }
 
-fn render_scaled_inner(program: &Program, width: u32, height: u32) -> Framebuffer {
+fn render_scaled_inner(program: &Program, width: u32, height: u32, frame: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
     let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
-    let ctx = ExecContext::new(program, field.as_deref(), field_res);
+    let ctx = ExecContext::with_frame(program, field.as_deref(), field_res, frame);
     let plans = layer_plans(program);
     let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
     #[cfg(not(target_arch = "wasm32"))]
@@ -9919,7 +10444,7 @@ pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static
             "yes (host post)",
             "yes (host post)",
         ),
-        ("animation time/frame/fps", "planned", "planned", "planned"),
+        ("animation time/frame/fps", "yes", "yes", "yes"),
         (
             "3D scenes (objects/materials)",
             "yes",
@@ -10217,6 +10742,17 @@ fn emit_wgsl_layer(body: &mut String, program: &Program, layer: &Layer) -> Resul
                 "{} = vec4<f32>(0.0, 0.0, 1.0, 0.0);\npc = {next}u;\n",
                 reg(r)
             )),
+            Instr::LoadTime(r, kind) => {
+                let field = match kind {
+                    1 => "frame",
+                    2 => "fps",
+                    _ => "time",
+                };
+                body.push_str(&format!(
+                    "{} = vec4<f32>(uniforms.{field});\npc = {next}u;\n",
+                    reg(r)
+                ));
+            }
         }
         body.push_str("}\n");
     }
@@ -10331,6 +10867,23 @@ fn wgsl_builtin_expr(
         "sdf_difference" => format!("vec4<f32>(max({a}.x, -{b}.x))"),
         "sdf_smooth_union" => format!(
             "{{ let k = max({c}.x, 0.000001); let h = clamp(0.5 + 0.5 * ({b}.x - {a}.x) / k, 0.0, 1.0); vec4<f32>({b}.x * (1.0 - h) + {a}.x * h - k * h * (1.0 - h)) }}"
+        ),
+        "ease_in" => format!("{{ let t = clamp({a}.x, 0.0, 1.0); vec4<f32>(t * t) }}"),
+        "ease_out" => {
+            format!("{{ let u = 1.0 - clamp({a}.x, 0.0, 1.0); vec4<f32>(1.0 - u * u) }}")
+        }
+        "ease_in_out" => format!(
+            "{{ let t = clamp({a}.x, 0.0, 1.0); vec4<f32>(t * t * (3.0 - 2.0 * t)) }}"
+        ),
+        "ease_out_back" => format!(
+            "{{ let u = clamp({a}.x, 0.0, 1.0) - 1.0; vec4<f32>(1.0 + 2.70158 * u * u * u + 1.70158 * u * u) }}"
+        ),
+        "pulse" => format!("vec4<f32>(0.5 + 0.5 * sin({a}.x * 6.2831855))"),
+        "loop_time" => format!(
+            "{{ let p = max({b}.x, 0.000000001); vec4<f32>({a}.x - floor({a}.x / p) * p) }}"
+        ),
+        "pingpong" => format!(
+            "{{ let p = max({b}.x, 0.000000001); let s = 2.0 * p; let w = {a}.x - floor({a}.x / s) * s; vec4<f32>(1.0 - abs(1.0 - w / p)) }}"
         ),
         other => bail!("WGSL backend does not support builtin '{other}'"),
     };
@@ -11264,6 +11817,14 @@ scene "LoopPalette" {
             ("mat4_rotate_z", "mat4_rotate_z(0.5)"),
             ("mat4_scale", "mat4_scale(vec3(1.0))"),
             ("transpose", "transpose(mat3())"),
+            ("ease_in", "ease_in(0.5)"),
+            ("ease_out", "ease_out(0.5)"),
+            ("ease_in_out", "ease_in_out(0.5)"),
+            ("ease_out_back", "ease_out_back(0.5)"),
+            ("keyframe", "keyframe(0.5, 0.0, 1.0, #000000, #FFFFFF)"),
+            ("pulse", "pulse(0.25)"),
+            ("loop_time", "loop_time(2.5, 2.0)"),
+            ("pingpong", "pingpong(2.5, 2.0)"),
         ];
         let invalid: &[(&str, &str)] = &[
             ("sin", "sin(uv)"),
@@ -11333,6 +11894,14 @@ scene "LoopPalette" {
             ("mat4_rotate_z", "mat4_rotate_z(uv)"),
             ("mat4_scale", "mat4_scale(uv)"),
             ("transpose", "transpose(0.5)"),
+            ("ease_in", "ease_in(uv)"),
+            ("ease_out", "ease_out(uv)"),
+            ("ease_in_out", "ease_in_out(uv)"),
+            ("ease_out_back", "ease_out_back(uv)"),
+            ("keyframe", "keyframe(uv, 0.0, 1.0, 0.0, 1.0)"),
+            ("pulse", "pulse(uv)"),
+            ("loop_time", "loop_time(uv, 2.0)"),
+            ("pingpong", "pingpong(2.5, uv)"),
         ];
         let table_names = builtin_names();
         assert_eq!(
@@ -11989,5 +12558,98 @@ scene "LoopPalette" {
             hashes.windows(2).all(|pair| pair[0] == pair[1]),
             "O0-O3 must agree on control-flow program: {hashes:?}"
         );
+    }
+
+    #[test]
+    fn animation_deterministic_time_frame_fps() {
+        let source = include_str!("../examples/animation.pf");
+        let program = compile(source).expect("animation example compiles");
+        let spec = program.animation.expect("animation declared");
+        assert_eq!((spec.fps, spec.frames), (30.0, 12));
+        assert_eq!(
+            program.export_sequence.as_deref(),
+            Some("frames/animation-{frame:04}.png")
+        );
+        // Exact time encoding: time = frame / fps in f32.
+        assert_eq!(frame_time(&program, 0), 0.0);
+        assert_eq!(frame_time(&program, 15), 0.5);
+        assert_eq!(frame_time(&program, 1), 1.0f32 / 30.0);
+        // Same source + seed + frame: bit-identical, twice.
+        let a = framebuffer_hash(&render_frame(&program, 7));
+        let b = framebuffer_hash(&render_frame(&program, 7));
+        assert_eq!(a, b, "repeat frame render must be bit-identical");
+        // Distinct frames differ; frame 0 is the plain render.
+        let hashes: Vec<String> = (0..12)
+            .map(|frame| framebuffer_hash(&render_scaled_frame(&program, 64, 36, frame)))
+            .collect();
+        let unique: std::collections::HashSet<&String> = hashes.iter().collect();
+        assert_eq!(unique.len(), 12, "animation frames must all differ");
+        assert_eq!(
+            framebuffer_hash(&render_scaled(&program, 64, 36)),
+            hashes[0]
+        );
+        // O0-O3 equivalence at a nonzero frame.
+        for level in 0..=3 {
+            let mut optimized = compile(source).unwrap();
+            optimize(&mut optimized, level);
+            assert_eq!(
+                framebuffer_hash(&render_scaled_frame(&optimized, 64, 36, 7)),
+                hashes[7],
+                "O{level} changed animation frame"
+            );
+        }
+        // .pfc v3 export errors clearly; nothing silently dropped.
+        let error = encode_checked(&program).expect_err("v3 must reject animation");
+        assert!(error.to_string().contains(".pfc v3"), "{error}");
+        // time/frame/fps without a declaration: frame 0, fps 30.
+        let plain = compile(
+            "scene \"t\" { resolution 4 x 4; layer m { \
+             color = rgb(time, float(frame), fps / 30.0); } }",
+        )
+        .unwrap();
+        assert_eq!(program_fps(&plain), 30.0);
+        assert_eq!(frame_time(&plain, 30), 1.0);
+        let error = encode_checked(&plain).expect_err("v3 must reject time inputs");
+        assert!(error.to_string().contains("time/frame/fps"), "{error}");
+        // Helpers: exact curve values at known points.
+        assert_pixel_source(
+            "scene \"t\" { resolution 1 x 1; layer m { \
+             color = rgb(ease_in(0.5), ease_out(0.5), ease_in_out(0.5)); } }",
+            (0.25, 0.75, 0.5),
+        );
+        assert_pixel_source(
+            "scene \"t\" { resolution 1 x 1; layer m { \
+             color = rgb(pulse(0.25), loop_time(2.5, 2.0), pingpong(3.0, 2.0)); } }",
+            (1.0, 0.5, 0.5),
+        );
+        assert_pixel_source(
+            "scene \"t\" { resolution 1 x 1; layer m { \
+             color = keyframe(0.5, 0.0, 1.0, #000000, #FFFFFF); } }",
+            (0.5, 0.5, 0.5),
+        );
+        // Pattern validation + formatting.
+        assert_eq!(
+            format_sequence_path("frames/frame-{frame:04}.png", 7),
+            "frames/frame-0007.png"
+        );
+        assert_eq!(format_sequence_path("f-{frame}.png", 12), "f-12.png");
+        for bad in ["frames/frame.png", "f-{time}.png", "f-{frame:}.png", "f-{frame.png"] {
+            assert!(validate_sequence_pattern(bad).is_err(), "{bad}");
+        }
+        // Invalid declarations.
+        for source in [
+            "scene \"t\" { animation { fps 0; } layer m { color = #FF0000; } }",
+            "scene \"t\" { animation { frames 0; } layer m { color = #FF0000; } }",
+            "scene \"t\" { animation { speed 2; } layer m { color = #FF0000; } }",
+            "scene \"t\" { export_sequence \"f-{frame}.png\"; layer m { color = #FF0000; } }",
+            "scene \"t\" { animation { fps 30; } export_sequence \"f.png\"; \
+             layer m { color = #FF0000; } }",
+        ] {
+            assert!(compile(source).is_err(), "should reject: {source}");
+        }
+        // WGSL emission carries the animation uniforms.
+        let wgsl = emit_wgsl(&program).expect("WGSL animation");
+        assert!(wgsl.contains("uniforms.time"), "WGSL time uniform");
+        assert!(wgsl.contains("uniforms.frame"), "WGSL frame uniform");
     }
 }

@@ -199,6 +199,28 @@ Cranelift (including length/dot/normalize/rotate, hsv, glow and
 the SDF shapes); only the noise family and random call the
 shared VM host code so hash semantics stay exact.
 
+Animation (deterministic): declare
+`animation { fps 30; frames 90; }` and optionally
+`export_sequence "frames/frame-{frame:04}.png";` in the scene.
+Inside layers/functions, `time` (float seconds), `frame` (int)
+and `fps` (float) are builtin inputs; `time = frame / fps`
+exactly in f32 on cpu/gpu/jit, so the same source + seed +
+frame is bit-identical. Without a declaration, frame 0 at the
+default 30 fps applies. Helpers (also `animation.*`):
+`ease_in/ease_out/ease_in_out/ease_out_back(t)` (t clamped),
+`keyframe(t, start, end, from, to)` (eased in-out mix, scalar
+or color/vector), `pulse(t)` (0..1, period 1s),
+`loop_time(t, period)` ([0, period)), `pingpong(t, period)`
+(triangle 0..1..0 over 2*period). CLI:
+`run file.pf --frame N`, `run file.pf --frames START..END`
+(half-open; pattern from `-o 'frames/frame-{frame:04}.png'` or
+the declared export_sequence), and plain `run file.pf` renders
+the declared sequence. Animation cannot be exported to `.pfc`
+v3 yet: `compile`/`build` error clearly and `compile-dir`
+reports it skipped (bytecode v4 will carry it); render from
+the `.pf` source. Playground and Studio have a frame slider.
+See `examples/animation.pf`.
+
 Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (`sin(uv)` and `clamp(x: 0.5, min: 0.0)` are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — `clamp(max: 1.0, x: v, min: 0.0)`, `gradient(t: 0.5, palette: ramp)` — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI `--param`, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take `#RRGGBB`, vec2/vec3 take `x,y` / `x,y,z`, bool takes `true`/`false`. `--param` with a `.pfc` file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.
 
 ### 6. Layers, blending, effects

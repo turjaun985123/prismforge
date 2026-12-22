@@ -460,6 +460,16 @@ impl GpuContext {
         &self,
         program: &crate::script::Program,
     ) -> Result<Framebuffer> {
+        self.render_script_frame_async(program, 0).await
+    }
+
+    /// Render one deterministic animation frame (time/frame/fps
+    /// uniforms: time = frame / fps exactly).
+    pub async fn render_script_frame_async(
+        &self,
+        program: &crate::script::Program,
+        frame: u32,
+    ) -> Result<Framebuffer> {
         let wgsl = match crate::script::emit_wgsl(program) {
             Ok(wgsl) => wgsl,
             Err(error) => {
@@ -477,9 +487,9 @@ impl GpuContext {
             seed_lo: program.seed as u32,
             seed_hi: (program.seed >> 32) as u32,
             field_res: program.simulation.as_ref().map_or(0, |s| s.resolution),
-            time: 0.0,
-            frame: 0.0,
-            fps: 0.0,
+            time: crate::script::frame_time(program, frame),
+            frame: frame as f32,
+            fps: crate::script::program_fps(program),
             background: [
                 program.background[0],
                 program.background[1],
@@ -516,6 +526,14 @@ impl GpuContext {
 
     pub fn render_script_blocking(&self, program: &crate::script::Program) -> Result<Framebuffer> {
         pollster::block_on(self.render_script_async(program))
+    }
+
+    pub fn render_script_frame_blocking(
+        &self,
+        program: &crate::script::Program,
+        frame: u32,
+    ) -> Result<Framebuffer> {
+        pollster::block_on(self.render_script_frame_async(program, frame))
     }
 
     /// Shared dispatch: cached pipeline + per-render buffers.
@@ -807,6 +825,21 @@ pub fn render_script_gpu(program: &crate::script::Program) -> Result<Framebuffer
     pollster::block_on(render_script_gpu_async(program))
 }
 
+/// Blocking animation-frame render on the shared context.
+pub fn render_script_gpu_frame(
+    program: &crate::script::Program,
+    frame: u32,
+) -> Result<Framebuffer> {
+    pollster::block_on(async {
+        let context = shared_context().await?;
+        let result = context.render_script_frame_async(program, frame).await;
+        if context.is_lost() {
+            reset_shared_context();
+        }
+        result
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -913,22 +946,27 @@ mod tests {
             eprintln!("skipping GPU diff test: no adapter available");
             return;
         };
-        let sources: Vec<(&str, String)> = vec![
+        // (name, source, animation frame)
+        let sources: Vec<(&str, String, u32)> = vec![
             (
                 "vec4-matrices",
                 include_str!("../examples/vec4-matrices.pf").to_string(),
+                0,
             ),
             (
                 "structs-arrays",
                 include_str!("../examples/structs-arrays.pf").to_string(),
+                0,
             ),
             (
                 "control-flow",
                 include_str!("../examples/control-flow.pf").to_string(),
+                0,
             ),
             (
                 "nebula-multilayer-palette-effects",
                 include_str!("../examples/nebula.pf").to_string(),
+                0,
             ),
             (
                 "noise-family",
@@ -938,6 +976,7 @@ mod tests {
                  let c = curl(p); \
                  color = hsv(fract(n * 0.5 + c.x * 0.1), 0.7, clamp(n, 0.0, 1.0)); } }"
                     .to_string(),
+                0,
             ),
             (
                 "simulation-field",
@@ -946,6 +985,7 @@ mod tests {
                  layer m { let f = sample_field(uv); \
                  color = mix(#0A1030, #FFC857, clamp(f * 2.0, 0.0, 1.0)); } }"
                     .to_string(),
+                0,
             ),
             (
                 "blend-modes",
@@ -954,16 +994,22 @@ mod tests {
                  layer b { blend overlay; opacity 0.6; color = hsv(uv.y, 0.6, 0.8); } \
                  layer c { blend difference; color = rgb(uv.x * 0.4, 0.2, uv.y * 0.4); } }"
                     .to_string(),
+                0,
+            ),
+            (
+                "animation-frame-7",
+                include_str!("../examples/animation.pf").to_string(),
+                7,
             ),
         ];
-        for (name, source) in sources {
+        for (name, source, frame) in sources {
             let mut program = crate::script::compile(&source)
                 .unwrap_or_else(|error| panic!("{name} compiles: {error}"));
             program.width = 128;
             program.height = 72;
-            let cpu = crate::script::render_scaled(&program, 128, 72);
+            let cpu = crate::script::render_scaled_frame(&program, 128, 72, frame);
             let gpu = context
-                .render_script_blocking(&program)
+                .render_script_frame_blocking(&program, frame)
                 .unwrap_or_else(|error| panic!("{name} GPU render: {error}"));
             assert_eq!(cpu.pixels.len(), gpu.pixels.len(), "{name}");
             let mut max_diff = 0.0f32;

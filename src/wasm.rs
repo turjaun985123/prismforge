@@ -51,6 +51,21 @@ pub unsafe extern "C" fn pf_render(
     width: u32,
     height: u32,
 ) -> i32 {
+    unsafe { pf_render_frame(source_ptr, source_len, params_ptr, params_len, width, height, 0) }
+}
+
+/// Like `pf_render`, at one deterministic animation frame
+/// (time = frame / fps; playground time control).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pf_render_frame(
+    source_ptr: *const u8,
+    source_len: usize,
+    params_ptr: *const u8,
+    params_len: usize,
+    width: u32,
+    height: u32,
+    frame: u32,
+) -> i32 {
     let source = unsafe { std::slice::from_raw_parts(source_ptr, source_len) };
     let params_text = if params_len > 0 && !params_ptr.is_null() {
         unsafe { std::slice::from_raw_parts(params_ptr, params_len) }
@@ -74,7 +89,7 @@ pub unsafe extern "C" fn pf_render(
                 params.clear();
                 params.extend_from_slice(crate::script::params_json(&program).as_bytes());
             }
-            let fb = crate::script::render_scaled(&program, width, height);
+            let fb = crate::script::render_scaled_frame(&program, width, height, frame);
             let mut pixels = PIXELS.lock().unwrap_or_else(|e| e.into_inner());
             pixels.clear();
             pixels.reserve(fb.pixels.len() * 4);

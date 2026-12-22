@@ -95,6 +95,12 @@ JIT: same 2D surface, differential <=1e-4 vs VM; inline
 Cranelift builtins except noise family/random/palette/field/mod
 (exact VM host code).
 
+Animation: `animation { fps 30; frames 90; }`,
+`export_sequence "frames/frame-{frame:04}.png";`, inputs
+time/frame/fps (time=frame/fps exact), helpers ease_*/keyframe/
+pulse/loop_time/pingpong. CLI --frame/--frames A..B. .pfc v3
+export errors clearly.
+
 ## Standard library
 
 - Math: sin cos tan atan2 abs exp log sqrt pow min max clamp

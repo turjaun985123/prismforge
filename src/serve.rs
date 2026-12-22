@@ -61,7 +61,9 @@ img{width:100%;border-radius:10px;background:#222}
 label{display:block;margin:6px 0}
 </style></head><body>
 <h1>PrismForge Studio — PrismScript</h1>
-<p><select id="examples"></select> <button id="run">Compile &amp; Render</button></p>
+<p><select id="examples"></select> <button id="run">Compile &amp; Render</button>
+<label>frame <input id="frame" type="range" min="0" max="119" step="1" value="0">
+<span id="frame-value">0</span></label></p>
 <div class="layout">
 <div><textarea id="code" spellcheck="false"></textarea>
 <div id="params"></div><div id="diag"></div></div>
@@ -96,12 +98,16 @@ async function refreshParams(){
   }
 }
 async function render(){
-  const query=Object.entries(paramValues).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');
+  const frame=document.getElementById('frame').value;
+  document.getElementById('frame-value').textContent=frame;
+  const query=Object.entries(paramValues).map(([k,v])=>k+'='+encodeURIComponent(v))
+    .concat(['frame='+frame]).join('&');
   const res=await fetch('/api/run'+(query?'?'+query:''),{method:'POST',body:code.value});
   if(res.ok){diag.textContent='';preview.src=URL.createObjectURL(await res.blob());}
   else{const data=await res.json();diag.textContent=data.error||'compile error';}
 }
 document.getElementById('run').onclick=()=>{refreshParams();render();};
+document.getElementById('frame').oninput=()=>render();
 loadExamples();
 </script></body></html>"#;
 
@@ -112,6 +118,7 @@ const STUDIO_EXAMPLES: &[(&str, &str)] = &[
     ("aurora", include_str!("../examples/aurora.pf")),
     ("liquid", include_str!("../examples/liquid.pf")),
     ("studio-gold", include_str!("../examples/studio-gold.pf")),
+    ("animation", include_str!("../examples/animation.pf")),
 ];
 
 fn json_escape(text: &str) -> String {
@@ -246,14 +253,19 @@ fn handle(mut stream: std::net::TcpStream) {
         }
     } else if route == "/api/run" && method == "POST" {
         let mut overrides = std::collections::HashMap::new();
+        let mut frame = 0u32;
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             if let Some((key, value)) = pair.split_once('=') {
-                overrides.insert(key.to_string(), value.to_string());
+                if key == "frame" {
+                    frame = value.parse().unwrap_or(0);
+                } else {
+                    overrides.insert(key.to_string(), value.to_string());
+                }
             }
         }
         match crate::script::compile_with(&body, &overrides) {
             Ok(program) => {
-                let fb = crate::script::render_scaled(&program, 960, 540);
+                let fb = crate::script::render_scaled_frame(&program, 960, 540, frame);
                 match encode_bytes(&fb, ImageFormat::Png, 95) {
                     Ok(bytes) => respond(&mut stream, "200 OK", "image/png", &bytes),
                     Err(error) => respond(
