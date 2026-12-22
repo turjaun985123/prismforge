@@ -779,9 +779,7 @@ impl<'a> Parser<'a> {
                 "metallic" => material.metallic = self.parse_number()?,
                 "roughness" => material.roughness = self.parse_number()?,
                 "ior" => material.ior = self.parse_number()?.clamp(1.0, 3.0),
-                "transmission" => {
-                    material.transmission = self.parse_number()?.clamp(0.0, 1.0)
-                }
+                "transmission" => material.transmission = self.parse_number()?.clamp(0.0, 1.0),
                 "texture" => material.texture_stmts = self.parse_block()?,
                 other => {
                     return Err(self.error(span, &format!("unknown material property '{other}'")));
@@ -1200,16 +1198,9 @@ impl<'a> Parser<'a> {
                         "position" => scene3d.camera_pos = self.parse_vec3_value()?,
                         "target" => scene3d.camera_target = self.parse_vec3_value()?,
                         "focal_length" => scene3d.focal = self.parse_number()?,
-                        "aperture" => {
-                            scene3d.aperture = self.parse_number()?.clamp(0.0, 2.0)
-                        }
-                        "focus_distance" => {
-                            scene3d.focus_distance = self.parse_number()?.max(0.0)
-                        }
-                        "samples" => {
-                            scene3d.samples =
-                                self.parse_number()?.clamp(0.0, 64.0) as u32
-                        }
+                        "aperture" => scene3d.aperture = self.parse_number()?.clamp(0.0, 2.0),
+                        "focus_distance" => scene3d.focus_distance = self.parse_number()?.max(0.0),
+                        "samples" => scene3d.samples = self.parse_number()?.clamp(0.0, 64.0) as u32,
                         "color" => scene3d.env_color = self.parse_color_value()?,
                         "intensity" => scene3d.env_intensity = self.parse_number()?,
                         _ => {
@@ -1836,9 +1827,7 @@ impl<'a> Compiler<'a> {
                     return Err(self.error(
                         expr.span,
                         "E0901",
-                        &format!(
-                            "'{output} =' is only valid inside a material texture block"
-                        ),
+                        &format!("'{output} =' is only valid inside a material texture block"),
                     ));
                 }
                 let (reg, ty) = self.compile_expr(expr)?;
@@ -2418,10 +2407,7 @@ fn compile_ast(
                         (reg, Type::Color)
                     } else {
                         let parsed: f32 = value.parse().map_err(|_| {
-                            anyhow::anyhow!(
-                                "invalid --param value for {}: {value}",
-                                info.name
-                            )
+                            anyhow::anyhow!("invalid --param value for {}: {value}", info.name)
                         })?;
                         let reg = compiler.alloc();
                         compiler.instrs.push(Instr::ConstFloat(reg, parsed));
@@ -2433,9 +2419,10 @@ fn compile_ast(
                 compiler.vars.insert(info.name.clone(), (reg, ty, false));
             }
             compiler.compile_stmts(&material.texture_stmts)?;
-            let has_output = compiler.instrs.iter().any(|i| {
-                matches!(i, Instr::StoreColor(_) | Instr::StoreOutput(..))
-            });
+            let has_output = compiler
+                .instrs
+                .iter()
+                .any(|i| matches!(i, Instr::StoreColor(_) | Instr::StoreOutput(..)));
             if !has_output {
                 bail!(
                     "error[E0901]: texture of material '{}' never assigns \
@@ -2791,7 +2778,9 @@ pub fn encode(program: &Program) -> Vec<u8> {
                     Some(texture) => {
                         out.push(1);
                         out.extend_from_slice(&texture.registers.to_le_bytes());
-                        out.push(u8::from(texture.has_height) | (u8::from(texture.has_albedo) << 1));
+                        out.push(
+                            u8::from(texture.has_height) | (u8::from(texture.has_albedo) << 1),
+                        );
                         out.extend_from_slice(&(texture.instrs.len() as u32).to_le_bytes());
                         for instr in &texture.instrs {
                             encode_instr(&mut out, instr);
@@ -3147,11 +3136,9 @@ pub fn decode(data: &[u8]) -> Result<Program> {
                         instrs.push(decode_instr(&mut r)?);
                     }
                     // The flags must agree with the program they describe.
-                    let actual_height = instrs
-                        .iter()
-                        .any(|i| matches!(i, Instr::StoreOutput(0, _)));
-                    let actual_albedo =
-                        instrs.iter().any(|i| matches!(i, Instr::StoreColor(_)));
+                    let actual_height =
+                        instrs.iter().any(|i| matches!(i, Instr::StoreOutput(0, _)));
+                    let actual_albedo = instrs.iter().any(|i| matches!(i, Instr::StoreColor(_)));
                     if actual_height != has_height || actual_albedo != has_albedo {
                         bail!("texture flags disagree with program in .pfc");
                     }
@@ -3351,9 +3338,11 @@ fn verify(program: &Program) -> Result<()> {
                     program.palettes.len(),
                     true,
                 )?;
-                if !texture.instrs.iter().any(|i| {
-                    matches!(i, Instr::StoreColor(_) | Instr::StoreOutput(..))
-                }) {
+                if !texture
+                    .instrs
+                    .iter()
+                    .any(|i| matches!(i, Instr::StoreColor(_) | Instr::StoreOutput(..)))
+                {
                     bail!(
                         "texture of material '{}' never stores an output",
                         material.name
@@ -3559,14 +3548,7 @@ fn execute_layer(
         pos: [u, v, 0.0],
         normal: [0.0, 0.0, 1.0],
     };
-    let out = execute_instrs(
-        ctx,
-        &layer.instrs,
-        layer.registers,
-        surface,
-        aspect,
-        trace,
-    );
+    let out = execute_instrs(ctx, &layer.instrs, layer.registers, surface, aspect, trace);
     (out.color, out.alpha)
 }
 
@@ -3708,12 +3690,7 @@ fn execute_instrs(
             }
             Instr::LoadSurfaceNormal(r) => {
                 regs[r as usize] = Value {
-                    v: [
-                        surface.normal[0],
-                        surface.normal[1],
-                        surface.normal[2],
-                        0.0,
-                    ],
+                    v: [surface.normal[0], surface.normal[1], surface.normal[2], 0.0],
                 }
             }
         }
@@ -4226,24 +4203,12 @@ fn shade_hit(
         if texture.has_height {
             if let Some(height) = out.height {
                 let eps = 0.01;
-                let hx = eval_texture(
-                    ctx,
-                    texture,
-                    point,
-                    normal,
-                    [uv[0] + eps, uv[1]],
-                )
-                .height
-                .unwrap_or(height);
-                let hy = eval_texture(
-                    ctx,
-                    texture,
-                    point,
-                    normal,
-                    [uv[0], uv[1] + eps],
-                )
-                .height
-                .unwrap_or(height);
+                let hx = eval_texture(ctx, texture, point, normal, [uv[0] + eps, uv[1]])
+                    .height
+                    .unwrap_or(height);
+                let hy = eval_texture(ctx, texture, point, normal, [uv[0], uv[1] + eps])
+                    .height
+                    .unwrap_or(height);
                 let dh_du = ((hx - height) / eps).clamp(-4.0, 4.0);
                 let dh_dv = ((hy - height) / eps).clamp(-4.0, 4.0);
                 let helper = if normal[1].abs() < 0.9 {
@@ -4279,8 +4244,8 @@ fn shade_hit(
             let p = vadd(point, vscale(light_dir, st));
             let (d, hit_index) = scene_distance(scene, p);
             if d < 0.001 {
-                let hit_transmission = material_of(scene, &scene.objects[hit_index])
-                    .map_or(0.0, |m| m.transmission);
+                let hit_transmission =
+                    material_of(scene, &scene.objects[hit_index]).map_or(0.0, |m| m.transmission);
                 if hit_transmission > 0.5 && hit_index != index {
                     shadow = shadow.min(0.6);
                     st += 0.05;
@@ -4419,12 +4384,13 @@ fn render_scene3d_pixel(
     let focus = if scene.focus_distance > 0.0 {
         scene.focus_distance
     } else {
-        vdot(vsub(scene.camera_target, origin), vsub(scene.camera_target, origin)).sqrt()
+        vdot(
+            vsub(scene.camera_target, origin),
+            vsub(scene.camera_target, origin),
+        )
+        .sqrt()
     };
-    let focal_point = vadd(
-        origin,
-        vscale(dir, focus / vdot(dir, forward).max(0.1)),
-    );
+    let focal_point = vadd(origin, vscale(dir, focus / vdot(dir, forward).max(0.1)));
     let mut sum = [0.0f32; 3];
     for sample in 0..samples {
         let h1 = crate::noise::hash01(
@@ -5171,7 +5137,8 @@ scene "Textured" {
             "texture should change many pixels"
         );
         // Surface outputs outside a texture block are rejected.
-        let bad = "scene \"s\" { resolution 16 x 16; layer m { albedo = #FF0000; color = #00FF00; } }";
+        let bad =
+            "scene \"s\" { resolution 16 x 16; layer m { albedo = #FF0000; color = #00FF00; } }";
         assert!(compile(bad).is_err());
     }
 
@@ -5189,7 +5156,7 @@ material checker {
 }
 material glass { base_color #DFF2FF; roughness 0.05; ior 1.5; transmission 0.95; }
 scene "Glass" {
-    resolution 64 x 36;
+    resolution 96 x 54;
     camera { position vec3(0.0, 1.5, 5.0); target vec3(0.0, 0.7, 0.0); focal_length 50.0; }
     environment { color #DCE9F2; intensity 0.55; }
     plane floor { position vec3(0.0, 0.0, 0.0); material checker; }
@@ -5199,11 +5166,7 @@ scene "Glass" {
 "#;
         let program = compile(glass).expect("compile glass");
         let scene = program.scene3d.as_ref().unwrap();
-        let glass_mat = scene
-            .materials
-            .iter()
-            .find(|m| m.name == "glass")
-            .unwrap();
+        let glass_mat = scene.materials.iter().find(|m| m.name == "glass").unwrap();
         assert!((glass_mat.ior - 1.5).abs() < 1e-6);
         assert!((glass_mat.transmission - 0.95).abs() < 1e-6);
         let glass_fb = render(&program);
@@ -5222,7 +5185,7 @@ material ivory { base_color #EEE5D6; roughness 0.35; }
 material gold { base_color #D9A84A; metallic 1.0; roughness 0.2; }
 material teal { base_color #176B73; roughness 0.3; }
 scene "DOF" {
-    resolution 64 x 36;
+    resolution 96 x 54;
     camera {
         position vec3(0.0, 1.4, 5.5);
         target vec3(0.0, 0.7, 0.0);
@@ -5256,5 +5219,4 @@ scene "DOF" {
         let decoded = decode(&encode(&program)).expect("decode dof");
         assert_eq!(pixels_differ(&dof_fb, &render(&decoded)), 0);
     }
-
 }

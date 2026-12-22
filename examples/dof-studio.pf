@@ -1,4 +1,4 @@
-material ivory { base_color #EEE5D6; roughness 0.35; }
+material ivory { base_color #CBBFA6; roughness 0.35; }
 material gold { base_color #D9A84A; metallic 1.0; roughness 0.2; }
 material teal { base_color #176B73; roughness 0.3; }
 material coral { base_color #D96C4A; roughness 0.45; }
@@ -9,12 +9,12 @@ scene "Depth Of Field Studio" {
     camera {
         position vec3(0.0, 1.4, 5.5);
         target vec3(0.0, 0.7, 0.0);
-        focal_length 55.0;
+        focal_length 70.0;
         aperture 0.22;
         focus_distance 5.5;
     }
     render { samples 16; }
-    environment { color #F3EBE0; intensity 0.6; }
+    environment { color #F3EBE0; intensity 0.38; }
     plane floor { position vec3(0.0, 0.0, 0.0); material ivory; }
     cylinder podium { position vec3(0.0, 0.3, 0.0); radius 0.85; height 0.6; material ivory; }
     sphere hero { position vec3(0.0, 1.15, 0.0); radius 0.55; material gold; }
@@ -23,6 +23,6 @@ scene "Depth Of Field Studio" {
     sphere back_left { position vec3(-1.7, 0.5, -2.0); radius 0.5; material violet; }
     sphere back_right { position vec3(1.8, 0.65, -2.4); radius 0.65; material teal; }
     box backdrop { position vec3(0.0, 1.4, -3.6); size vec3(4.5, 1.4, 0.2); material ivory; }
-    area_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 14.0; }
+    area_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 8.0; }
     export "dof-studio.png";
 }

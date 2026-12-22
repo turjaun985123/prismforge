@@ -28,10 +28,10 @@ material ruby {
 scene "Glass Sphere" {
     resolution 800 x 450;
     seed 4242;
-    camera { position vec3(0.0, 1.7, 5.4); target vec3(0.0, 0.8, 0.0); focal_length 55.0; }
+    camera { position vec3(0.0, 1.7, 5.4); target vec3(0.0, 0.8, 0.0); focal_length 72.0; }
     environment { color #DCE9F2; intensity 0.55; }
     plane floor { position vec3(0.0, 0.0, 0.0); material checker_floor; }
-    box wall { position vec3(0.0, 1.6, -3.0); size vec3(4.5, 1.6, 0.2); material striped_wall; }
+    box wall { position vec3(0.0, 2.0, -3.0); size vec3(5.5, 2.0, 0.2); material striped_wall; }
     sphere orb { position vec3(-0.35, 0.9, 0.0); radius 0.9; material glass; }
     sphere marble { position vec3(1.35, 0.42, 0.55); radius 0.42; material ruby; }
     area_light key { position vec3(-3.0, 5.0, 3.5); color #FFF2DB; intensity 14.0; }
