@@ -3798,7 +3798,8 @@ impl<'a> Compiler<'a> {
                         ty,
                         &lane.to_string(),
                         op,
-                        value,
+                        value.0,
+                        value.1,
                     );
                 }
                 let clamped = self.clamp_index(*index_reg, lanes);
