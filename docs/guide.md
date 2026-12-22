@@ -340,7 +340,7 @@ scene "Aurora" {
 
 Expected: Green-violet aurora curtains over a star field, with bloom and vignette.
 
-### 7. Shapes and signed distance fields
+### 10. Shapes and signed distance fields
 
 Declarative shapes (circle, rectangle, ring, line) compile to SDF layers. In code, sd_circle/sd_box/sd_ring/sd_segment return signed distances you combine with sdf_union/intersection/difference/smooth_union and turn into glow or masks.
 
@@ -367,7 +367,7 @@ scene "Liquid" {
 
 Expected: An amber disc plus two cyan blobs melting into each other (smooth union).
 
-### 8. Materials and procedural textures
+### 11. Materials and procedural textures
 
 A material has base_color, metallic, roughness, emissive, ior and transmission. A `texture {}` block is a small PrismScript program evaluated per surface point: write albedo, height (bump), roughness, metallic from surface_uv.
 
@@ -396,7 +396,7 @@ scene "Textured Orb" {
 
 Expected: A marble sphere on a marble floor; veins wrap the sphere and bump the light.
 
-### 9. 3D scenes: camera, lights, glass
+### 12. 3D scenes: camera, lights, glass
 
 Declare a camera, environment, SDF objects (plane, sphere, box, cylinder, torus) and lights; the renderer ray-marches them with soft shadows. transmission + ior refracts through closed objects (Snell + Fresnel). aperture/focus_distance give depth of field.
 
@@ -418,7 +418,7 @@ scene "Glass Sphere" {
 
 Expected: A refracting glass sphere beside a ruby one. Note: 3D renders on CPU; JIT/GPU reject 3D scenes clearly.
 
-### 10. Particles and simulation
+### 13. Particles and simulation
 
 `particles` advects deterministic points through curl noise and splats them additively. `simulation` runs Gray-Scott reaction-diffusion; layers read it with sample_field(uv).
 
@@ -446,7 +446,7 @@ scene "Reaction Diffusion" {
 
 Expected: Teal coral-like reaction-diffusion with drifting dust particles.
 
-### 11. Modules and projects
+### 14. Modules and projects
 
 `import "lib/helpers.pf";` shares exported functions/consts/params/
 materials; `import "lib/helpers.pf" as helpers;` namespaces them

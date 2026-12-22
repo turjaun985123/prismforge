@@ -9,14 +9,31 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
-### V3 P3 slice 6: tooling (in progress)
+### V3 P3 complete; perf remainder + 3D deferred honestly
+Slices 1-6 landed: bytecode v4, fuzzing, textures, render
+graph, geometry, tooling. Slice 7 (predecoded instructions /
+superinstructions / register-liveness allocation / portable
+SIMD) is deferred: same-CPU before/after measurement is not
+available in this sprint and the VM hot loop already uses
+stack registers, id dispatch and backward-branch budget
+accounting; measured state remains PR2 geomean 1.22x +
+optimizer ~1.0-1.19x same-runner O0->O3 (ci-script
+51085309872: stress 1.01x, aurora 1.19x, marble 1.06x) —
+short of the 2x goal, not claimed otherwise. 3D GPU/JIT/mesh
+remains V3.x per plan: CPU 3D yes, GPU/JIT explicit errors.
+
+### V3 P3 slice 6: tooling (done, CI green)
+All 8 workflows green on 0dec60a (core 51086129558, script
+51086129545, fuzz 51086129427, gpu 51086129569, jit
+51086129563, render 51086129454, desktop 51086129806, pages
+51086129852).
 Token formatter (idempotent/comment-preserving), LSP context
 completion + texture/target/pass symbols, Studio backend
 selector + stage timings + optimize-report (web+desktop),
 last-good preview. Fuzz lexer OOM root-caused/fixed; CI fuzz
 20,000 iterations green (seed 42).
 
-### V3 P3 slice 5: expanded 2D geometry (in progress)
+### V3 P3 slice 5: expanded 2D geometry (done, CI green)
 Builtins 75-84: sd_bezier/bezier_point/stroke/fill/
 linear+radial gradients/repeat_uv+repeat_id instancing/
 sd_triangle/sd_rounded_box; CPU/JIT/WGSL; v4 geometry

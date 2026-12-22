@@ -1,5 +1,14 @@
 # Changelog
 
+## V3 P3 complete (slices 1-6)
+
+Bytecode v4, deterministic fuzzing, texture resources, render
+graph/passes, expanded 2D geometry and tooling are landed and
+CI-green. Perf remainder (predecoded/superinstructions/SIMD)
+and 3D GPU/JIT/mesh are deferred (V3.x); the 2x VM goal is
+not claimed — measured PR2 1.22x geomean + optimizer
+~1.0-1.19x same-runner.
+
 ## Unreleased — V3 P3 slice 6: tooling
 
 - Formatter is token-based (replaces line trimming): canonical
