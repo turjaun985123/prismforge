@@ -377,11 +377,8 @@ fn remap_parse_error(path: &Path, rendered: &str) -> String {
 fn module_exports(ast: &ProgramAst, path: &Path) -> Result<Vec<Export>> {
     let mut exports = Vec::new();
     let mut seen: HashMap<String, &'static str> = HashMap::new();
-    let mut add = |exports: &mut Vec<Export>,
-                   name: &str,
-                                  public: bool|
-     -> Result<()> {
-        let kind_name = kind;
+    let mut add =
+        |exports: &mut Vec<Export>, name: &str, kind_name: &'static str, public: bool| -> Result<()> {
         if let Some(previous) = seen.insert(name.to_string(), kind_name) {
             bail!(
                 "error[E1001]: duplicate export '{name}' in {} ({previous} and {kind_name} with the same name)",
@@ -879,7 +876,7 @@ fn compile_inner(
     }
     loader.load(entry, source_override, &mut Vec::new(), 0)?;
     let modules = loader.modules;
-    if !modules[0].ast.has_scene {
+    if !modules[0].ast.scene.has_scene {
         bail!(
             "error[E0901]: {} has no scene (the entry module must declare one)",
             modules[0].path.display()
@@ -944,7 +941,6 @@ fn compile_inner(
         for (info, _) in &module.ast.params {
             if module.is_exported(&Export {
                 name: info.name.clone(),
-                kind: &'static str::Param,
                 public: info.public,
             }) {
                 param_display_names.insert(mangle(id, &info.name), info.name.clone());

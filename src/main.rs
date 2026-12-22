@@ -1578,7 +1578,10 @@ fn script_lint(file: &std::path::Path) -> Result<()> {
     // entry file (imported names are resolved by the graph).
     compile_script(file, &std::collections::HashMap::new())?;
     let source = std::fs::read_to_string(file)?;
-    let warnings = if source.lines().any(|line| line.trim_start().starts_with("import ")) {
+    let warnings = if source
+        .lines()
+        .any(|line| line.trim_start().starts_with("import "))
+    {
         Vec::new()
     } else {
         prismforge::script::lint(&source)?
