@@ -1,6 +1,6 @@
 ---
 name: prismforge
-description: PrismForge — procedural image engine + PrismScript compiler. Use when generating procedural backgrounds/stock-style images, writing/compiling/rendering PrismScript (.pf) programs, using the 100 built-in generators, batch/metadata/contact-sheet workflows, GPU/JIT backends, Studio/LSP, or developing the PrismForge repo itself.
+description: PrismForge — procedural image engine + PrismScript compiler. Use when generating procedural backgrounds/stock-style images, writing/compiling/rendering PrismScript (.pf) programs, using the 100 generator examples (editable PrismScript in examples/generators/), batch/metadata/contact-sheet workflows, GPU/JIT backends, Studio/LSP, or developing the PrismForge repo itself.
 ---
 
 # PrismForge Skill for AI Agents
@@ -68,16 +68,26 @@ ogulo-i jitbe.
 
 ## Two ways to make images
 
-### A. Built-in generators (100 designs, 9 categories)
+### A. Generator examples (100 designs, 9 categories)
 Luxury, cosmic, technology, nature, abstract, geometric, optical,
 particles, architecture. IDs are kebab-case
 (`obsidian-gold`, `emerald-aurora`, `julia-sapphire`, `crystal-cluster`…).
+Each design is an editable PrismScript program in
+`examples/generators/<category>/<id>.pf` (metadata block + `palette
+main` + `shade` function) — no hardcoded designs in the binary. The
+sources are embedded as text so the CLI works anywhere; an
+`examples/generators/` directory on disk overrides/adds designs.
+`prismforge run examples/generators/luxury/obsidian-gold.pf` renders
+the same design as `generate obsidian-gold` (scene seed = master
+seed; `--palette` swaps the `palette main` stops). To customize a
+design, edit its `.pf`; to add one, copy an example and keep the
+metadata block.
 
 ```bash
 prismforge list [--category luxury]
 prismforge palettes                 # 50 named palettes
 prismforge info obsidian-gold
-prismforge render --design obsidian-gold --resolution 3840x2160 \
+prismforge generate obsidian-gold --resolution 3840x2160 \
   --quality standard --seed 82931 --format jpg --output out --overwrite
 prismforge preview --output out/previews --resolution 1280x720 --overwrite
 prismforge batch --all --resolution 640x360 --output out/batch --overwrite
@@ -267,9 +277,9 @@ programs; they cover every feature and all render in CI.
   examples; rejects 3D scenes clearly. Measured marble 640×360:
   scalar VM 62.8ms, batched 27.0ms, JIT 25.4ms (CI numbers, remeasure
   before quoting elsewhere).
-- **GPU** (`--features gpu`): wgpu 31 compute. Built-in designs: 6 ports
-  (`obsidian-gold emerald-aurora julia-sapphire mandelbrot-gold
-  golden-guilloche liquid-chrome`) via `render --design X --gpu`.
+- **GPU** (`--features gpu`): wgpu 31 compute. Generator examples
+  render via `generate <id> --gpu` (any design: its `.pf` is compiled
+  and WGSL is generated from the IR; single-sample + host bloom/grade).
   PrismScript: WGSL generated from IR (`emit-wgsl`, `--backend gpu|auto`);
   unsupported features error explicitly in gpu mode, fall back in auto.
   Long-lived shared `GpuContext` + bounded pipeline cache (IR hash +

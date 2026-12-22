@@ -9,9 +9,9 @@
 **Download:** https://github.com/turjaun985123/prismforge/releases/latest
 
 A deterministic procedural image creation engine written in Rust. PrismForge
-creates original, high-resolution artwork from mathematical formulas,
-procedural noise, domain warping, layered composition and linear-RGB
-lighting. Every pixel is calculated by Rust rendering algorithms.
+is a compiler + VM/JIT/GPU engine for PrismScript; the 100 designs are
+editable PrismScript examples under `examples/generators/` — open one,
+change a formula, re-render. No hardcoded designs in the binary.
 
 No image-generation models, no external APIs, no downloaded textures, no
 network access during rendering. The same seed and settings always produce
@@ -45,7 +45,7 @@ scene "First Image" {
     prismforge compile first.pf -o first.pfc && prismforge render first.pfc
     prismforge serve   # gallery at /, Studio editor at /studio
 
-Phases 1-7 are implemented (100 generators, SDF 3D, web GUI):
+Phases 1-7 are implemented (100 generator examples, SDF 3D, web GUI):
 
 - CPU tile renderer with Rayon parallelism and deterministic seed hierarchy
 - Linear-RGB framebuffer, multisampling, multi-scale bloom, tone mapping
@@ -59,7 +59,8 @@ Phases 1-7 are implemented (100 generators, SDF 3D, web GUI):
 - Contact sheet generation
 - TOML configuration with CLI override precedence
 
-Implemented generators (only working designs are listed by the CLI):
+Generator examples (only working designs are listed by the CLI; each
+is a readable `.pf` program in `examples/generators/<category>/`):
 
 | ID | Name | Category |
 | --- | --- | --- |
@@ -74,10 +75,14 @@ Implemented generators (only working designs are listed by the CLI):
 | `golden-guilloche` | Golden Guilloche | geometric |
 | `julia-sapphire` | Julia Sapphire | optical |
 
-The full program targets 100 distinct generators across luxury, cosmic,
-technology, nature, fluid, geometric, particle, optical/fractal,
-architecture and experimental-material categories. See
-`DEVELOPMENT_STATUS.md` for the phase plan and honest limits.
+100 distinct generator examples across 9 categories (abstract,
+architecture, cosmic, geometric, luxury, nature, optical, particles,
+technology); see `examples/generators/index.toml`. Render one by id
+with `prismforge generate obsidian-gold`, or run its source directly
+with `prismforge run examples/generators/luxury/obsidian-gold.pf` —
+same seed, same design. Edit the `.pf` in place (or drop your own
+into `examples/generators/<category>/`) and the catalog picks it up;
+the embedded copy keeps a single binary working anywhere.
 
 ## Quick start
 
@@ -87,6 +92,7 @@ cargo build --release
 ./target/release/prismforge list
 ./target/release/prismforge palettes
 ./target/release/prismforge info obsidian-gold
+./target/release/prismforge generate obsidian-gold --resolution 1280x720
 
 # Phase 1 acceptance render
 ./target/release/prismforge render \
@@ -191,12 +197,20 @@ effective settings and the estimate without rendering.
 
 ## Adding a generator
 
-Implement `Generator` (metadata + `prepare`) and `PreparedScene`
-(`shade(ctx, u, v) -> LinearRgb`, with `u, v` in 0..1, v downward), then
-register it in `src/generators.rs::registry`. Use `ctx.gradient(t)` for the
-active palette, `ctx.complexity(u, v)` for copy-space awareness, and the
-seeded fields in `src/noise.rs`. Add title/keywords that describe the actual
-image. Every generator automatically gets the small-render test.
+Copy an example in `examples/generators/<category>/` to a new
+`<id>.pf`, edit its `metadata {}` block (id, name, category,
+description, default palette, title, keywords that describe the
+actual image) and its `shade(u, v)` function (`u, v` in 0..1, v
+downward). Use `gradient(main, t)` for the active palette; the host
+swaps the `palette main` stops when `--palette` is given. Designs
+that react to copy space declare `param copy_mode` / `param
+copy_ratio` and a `complexity_at(p)` helper (see e.g.
+`luxury/obsidian-gold.pf`). Add the id to
+`examples/generators/index.toml`. A design on disk is picked up by
+`list`/`generate`/`batch` immediately; shipping it in the binary
+means adding its `include_str!` entry to `EMBEDDED_GENERATORS` in
+`src/catalog.rs`. Every generator automatically gets the
+compile + meaningful-image tests.
 
 ## Provenance and stock use
 

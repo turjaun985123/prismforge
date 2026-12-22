@@ -11,7 +11,8 @@ installed version — flags evolve.
 | `list [--category X]` | 100 generator IDs by category |
 | `palettes` | 50 named palettes |
 | `info <design>` | design metadata, default palette |
-| `render --design <id> …` | render one generator |
+| `generate <id> …` | render one generator example (`.pf` in examples/generators) |
+| `render --design <id> …` | same, legacy spelling |
 | `preview --output DIR` | render all designs as previews |
 | `batch --all\|--category\|--designs` | batch render + `batch.json` + metadata.csv |
 | `resume --manifest batch.json` | resume interrupted batch (BLAKE3-verified skip) |

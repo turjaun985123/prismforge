@@ -1,7 +1,8 @@
 //! Batch generation with a durable manifest, per-item failure isolation,
 //! checksum-verified resume and optional similarity rejection.
 
-use crate::engine::{RenderSettings, generator_infos, render_design};
+use crate::catalog::{generator_infos, render_design};
+use crate::engine::RenderSettings;
 use crate::export::{self, ImageFormat};
 use crate::noise::derive_seed;
 use crate::quality;
@@ -95,7 +96,7 @@ pub fn designs_for(category: Option<&str>, explicit: &[String]) -> Vec<String> {
     generator_infos()
         .into_iter()
         .filter(|i| category.is_none_or(|c| i.category == c))
-        .map(|i| i.id.to_string())
+        .map(|i| i.id)
         .collect()
 }
 

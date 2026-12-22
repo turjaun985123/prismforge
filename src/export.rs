@@ -2,7 +2,8 @@
 //! Files are written to a temporary sibling and renamed, so an interrupted
 //! render never leaves a partial file that looks successful.
 
-use crate::engine::{Framebuffer, GeneratorInfo, RenderSettings};
+use crate::catalog::DesignInfo;
+use crate::engine::{Framebuffer, RenderSettings};
 use crate::noise::hash01;
 use crate::quality::QualityReport;
 use anyhow::{Context, Result, bail};
@@ -131,13 +132,13 @@ pub struct Manifest {
     pub software_version: &'static str,
     pub created_unix_seconds: u64,
     pub backend: &'static str,
-    pub generator_id: &'static str,
-    pub generator_name: &'static str,
-    pub category: &'static str,
+    pub generator_id: String,
+    pub generator_name: String,
+    pub category: String,
     pub method: &'static str,
-    pub title: &'static str,
-    pub description: &'static str,
-    pub keywords: Vec<&'static str>,
+    pub title: String,
+    pub description: String,
+    pub keywords: Vec<String>,
     pub output_file: String,
     pub format: &'static str,
     pub width: u32,
@@ -157,7 +158,7 @@ pub fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
 }
 
 pub struct ManifestInput<'a> {
-    pub info: &'a GeneratorInfo,
+    pub info: &'a DesignInfo,
     pub settings: &'a RenderSettings,
     pub palette_id: &'a str,
     pub output: &'a Path,
@@ -188,14 +189,14 @@ pub fn build_manifest(input: ManifestInput<'_>) -> Manifest {
             .map(|d| d.as_secs())
             .unwrap_or(0),
         backend: "cpu",
-        generator_id: info.id,
-        generator_name: info.name,
-        category: info.category,
-        method: "deterministic procedural rendering (noise, domain warping, \
-                 layered composition, linear-RGB lighting)",
-        title: info.title,
-        description: info.description,
-        keywords: info.keywords.to_vec(),
+        generator_id: info.id.clone(),
+        generator_name: info.name.clone(),
+        category: info.category.clone(),
+        method: "deterministic procedural rendering (PrismScript example, \
+                 noise, domain warping, layered composition, linear-RGB lighting)",
+        title: info.title.clone(),
+        description: info.description.clone(),
+        keywords: info.keywords.clone(),
         output_file: output
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -222,7 +223,7 @@ fn csv_escape(field: &str) -> String {
 }
 
 /// Stock-oriented metadata CSV: one row describing the actual image.
-pub fn write_metadata_csv(path: &Path, info: &GeneratorInfo, filename: &str) -> Result<()> {
+pub fn write_metadata_csv(path: &Path, info: &DesignInfo, filename: &str) -> Result<()> {
     let header = "Filename,Title,Description,Keywords,Categories,Editorial,\
                   Mature content,Illustration";
     let row = [

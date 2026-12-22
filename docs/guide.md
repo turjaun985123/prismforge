@@ -6,8 +6,7 @@ prefilled in the playground there).
 
 ## How it works
 
-One Rust binary, two image paths: 100 built-in generators, and
-PrismScript programs compiled lexer -> parser -> typecheck/lowering
+One Rust binary, one image path: PrismScript programs compiled lexer -> parser -> typecheck/lowering
 -> optimizer (-O0 identity, -O1 constant folding, -O2 + DCE on
 jump-free layers, -O3 = O2 today) -> .pfc bytecode v4 (sectioned, BLAKE3 +
 verifier; v3 reader retained) -> CPU VM / Cranelift JIT / WGSL GPU / WASM playground.
@@ -24,6 +23,31 @@ compiler version; `prismforge gpu-bench file.pf` measures cold
 (fresh context per render) vs warm (cached pipeline) medians and
 prints the reuse counters. A failed GPU render never replaces
 the last-good preview.
+
+## The 100 generator examples
+
+The designs are not built into the binary. Each one is a readable,
+commented PrismScript program in `examples/generators/<category>/`
+(9 categories, indexed by `examples/generators/index.toml`), with its
+metadata in a `metadata {}` block and its default palette declared as
+`palette main`. The binary embeds the same sources as text assets so
+`prismforge generate obsidian-gold` works anywhere; an
+`examples/generators/` directory on disk overrides or adds designs.
+
+```sh
+prismforge list                     # every design, by category
+prismforge info obsidian-gold       # metadata + source path
+prismforge generate obsidian-gold --seed 7 --palette royal-amethyst
+prismforge run examples/generators/luxury/obsidian-gold.pf
+```
+
+`generate` and `run` agree: the scene seed is the master seed, noise
+streams salt from it, particle density fields splat on the derived
+particle stream, and `--palette` swaps the `palette main` stops.
+Copy-space profiles drive the `copy_mode`/`copy_ratio` params in the
+designs that use them. To make your own design, copy an example,
+edit the `shade` function, and keep the metadata block — it becomes
+listable, batchable and gallery-renderable with no Rust code.
 
 ## How to code
 

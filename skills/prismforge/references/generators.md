@@ -1,4 +1,10 @@
-# Built-in generators (100)
+# Generator examples (100)
+
+Each design is an editable PrismScript program at
+`examples/generators/<category>/<id>.pf` — read/edit the code, then
+`prismforge run <path>` or `prismforge generate <id>`. Sources are
+embedded as text in the binary; disk copies override. Category index:
+`examples/generators/index.toml`.
 
 Source of truth: `prismforge list` / `prismforge info <id>`. IDs are kebab-case; never invent one.
 

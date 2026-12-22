@@ -785,6 +785,17 @@ pub fn render_design_example(
     Ok((fb, design.info.clone()))
 }
 
+/// Render one design by id (the example-library replacement for
+/// the old built-in generator render).
+pub fn render_design(id: &str, settings: RenderSettings) -> Result<(Framebuffer, DesignInfo)> {
+    render_catalog_design(id, settings)
+}
+
+/// Metadata for every design in the library.
+pub fn generator_infos() -> Vec<DesignInfo> {
+    design_infos().unwrap_or_default()
+}
+
 pub fn render_catalog_design(
     id: &str,
     settings: RenderSettings,

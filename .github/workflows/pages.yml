@@ -63,7 +63,25 @@ jobs:
                                 "image": f"gallery/{image}"})
           assert len(items) >= 100, f"only {len(items)} gallery items"
           json.dump(items, open('site/gallery.json', 'w'))
-          print(f"gallery: {len(items)} generators")
+          print(f"gallery: {len(items)} generator examples")
+          # Playground presets: the generator example sources.
+          import glob
+          presets = []
+          for path in sorted(glob.glob('examples/generators/*/*.pf')):
+              category = path.split('/')[2]
+              gid = os.path.basename(path)[:-3]
+              source = open(path).read()
+              name = gid
+              for line in source.splitlines():
+                  line = line.strip()
+                  if line.startswith('name "'):
+                      name = line[6:-2]
+                      break
+              presets.append({"id": gid, "category": category,
+                              "name": name, "source": source})
+          assert len(presets) == 100, f"only {len(presets)} presets"
+          json.dump(presets, open('site/presets.json', 'w'))
+          print(f"presets: {len(presets)} generator examples")
           PY
           rm -f site/gallery/*.json site/gallery/*.csv
           python3 - <<'PY'

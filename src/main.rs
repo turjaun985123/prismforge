@@ -2,11 +2,11 @@
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
+use prismforge::catalog::{find_design, generator_infos, render_design};
 use prismforge::color::PALETTES;
 use prismforge::config;
 use prismforge::engine::{
-    CopySpace, Profile, Quality, RenderSettings, ToneMapping, find_generator, generator_infos,
-    parse_resolution, render_design,
+    CopySpace, Profile, Quality, RenderSettings, ToneMapping, parse_resolution,
 };
 use prismforge::export::{self, ImageFormat};
 use prismforge::quality;
@@ -19,9 +19,10 @@ use std::time::Instant;
     name = "prismforge",
     version,
     about = "PrismForge: deterministic procedural image creation engine",
-    long_about = "Creates original high-resolution artwork from mathematical \
-                  formulas and procedural algorithms. Every pixel is calculated \
-                  in Rust; no image models, no external assets, works offline."
+    long_about = "Creates original high-resolution artwork from PrismScript \
+                  programs. The 100 designs are editable examples under \
+                  examples/generators/; no image models, no external assets, \
+                  works offline."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -219,7 +220,7 @@ enum Command {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
-    /// List implemented generators
+    /// List generator examples (examples/generators/)
     List {
         /// Only show one category (luxury, cosmic, nature, ...)
         #[arg(long)]
@@ -231,6 +232,31 @@ enum Command {
     Info { design: String },
     /// Render a single design
     Render(Box<RenderArgs>),
+    /// Render one generator example by id (examples/generators/)
+    Generate {
+        /// Design id, e.g. obsidian-gold (see `prismforge list`)
+        design: String,
+        #[arg(long)]
+        resolution: Option<String>,
+        #[arg(long)]
+        quality: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        palette: Option<String>,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        copy_space: Option<String>,
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long)]
+        gpu: bool,
+    },
     /// Render previews of all (or one category of) designs + contact sheet
     Preview {
         #[arg(long)]
@@ -314,7 +340,7 @@ enum Command {
 
 #[derive(Args)]
 struct BatchArgs {
-    /// Render every implemented design
+    /// Render every generator example
     #[arg(long)]
     all: bool,
     /// Only this category
@@ -426,7 +452,7 @@ struct RenderArgs {
     /// Print effective settings and exit without rendering
     #[arg(long)]
     dry_run: bool,
-    /// Render on GPU (requires build with --features gpu; 6 designs ported)
+    /// Render on GPU (requires build with --features gpu)
     #[arg(long)]
     gpu: bool,
 }
@@ -447,6 +473,49 @@ fn main() -> Result<()> {
         }
         Command::Info { design } => info(&design),
         Command::Render(args) => render(*args),
+        Command::Generate {
+            design,
+            resolution,
+            quality,
+            seed,
+            palette,
+            profile,
+            copy_space,
+            format,
+            output,
+            overwrite,
+            gpu,
+        } => render(RenderArgs {
+            file: None,
+            design: Some(design),
+            config: None,
+            resolution,
+            width: None,
+            height: None,
+            quality,
+            samples: None,
+            seed,
+            palette,
+            format,
+            jpeg_quality: None,
+            output,
+            threads: None,
+            tile_size: None,
+            memory_limit_mb: None,
+            exposure: None,
+            contrast: None,
+            saturation: None,
+            bloom: None,
+            vignette: None,
+            tone_mapping: None,
+            copy_space,
+            copy_space_ratio: None,
+            profile,
+            overwrite,
+            quiet: false,
+            dry_run: false,
+            gpu,
+        }),
         Command::Preview {
             category,
             output,
@@ -612,27 +681,32 @@ fn list(category: Option<&str>) -> Result<()> {
         shown += 1;
     }
     if shown == 0 {
-        bail!("no generators in category '{}'", category.unwrap_or(""));
+        bail!("no generator examples in category '{}'", category.unwrap_or(""));
     }
-    println!("\n{shown} implemented generator(s).");
+    println!("\n{shown} generator example(s) in examples/generators/.");
     Ok(())
 }
 
 fn info(design: &str) -> Result<()> {
-    let generator = find_generator(design)?;
-    let info = generator.info();
+    let found = find_design(design)?;
+    let info = &found.info;
     println!("{} ({})", info.name, info.id);
     println!("Category:        {}", info.category);
     println!("Default palette: {}", info.default_palette);
     println!("Title:           {}", info.title);
     println!("Description:     {}", info.description);
     println!("Keywords:        {}", info.keywords.join(", "));
+    println!("Source:          {}", info.source);
+    println!(
+        "Example:         examples/generators/{}/{}.pf",
+        info.category, info.id
+    );
     Ok(())
 }
 
 fn doctor() -> Result<()> {
     println!("PrismForge {}", env!("CARGO_PKG_VERSION"));
-    println!("Generators:      {}", generator_infos().len());
+    println!("Generator examples: {}", generator_infos().len());
     println!("Palettes:        {}", PALETTES.len());
     println!(
         "CPU threads:     {}",
@@ -871,7 +945,7 @@ fn render(args: RenderArgs) -> Result<()> {
     let (fb, info) = if args.gpu {
         #[cfg(feature = "gpu")]
         {
-            let info = prismforge::engine::find_generator(&design)?.info();
+            let info = find_design(&design)?.info;
             (prismforge::gpu::render_gpu(&design, &settings)?, info)
         }
         #[cfg(not(feature = "gpu"))]
@@ -937,7 +1011,7 @@ fn preview(
         .filter(|i| category.is_none_or(|c| i.category == c))
         .collect();
     if infos.is_empty() {
-        bail!("no generators match category '{}'", category.unwrap_or(""));
+        bail!("no generator examples match category '{}'", category.unwrap_or(""));
     }
     std::fs::create_dir_all(output)?;
     let mut thumbs = Vec::new();
@@ -952,7 +1026,7 @@ fn preview(
             ..RenderSettings::default()
         };
         let started = Instant::now();
-        let (fb, _) = render_design(info.id, settings)?;
+        let (fb, _) = render_design(&info.id, settings)?;
         let path = output.join(format!("{}_{seed}.jpg", info.id));
         let bytes = export::save_image(&fb, &path, ImageFormat::Jpeg, 92, overwrite)?;
         let report = quality::validate(&fb);

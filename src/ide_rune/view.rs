@@ -1530,7 +1530,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     let mut categories = col().gap(3.0).padding(10.0);
     categories = categories.child(caption("Catalog source"));
     for source in [
-        super::CatalogSource::BuiltInRegistry,
+        super::CatalogSource::GeneratorExamples,
         super::CatalogSource::ExampleFiles,
     ] {
         let active = gens.catalog.source == source;

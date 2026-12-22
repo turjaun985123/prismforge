@@ -26,7 +26,7 @@
 <aside class="toc">
   <b>How it works</b>
   <a href="#architecture">Architecture</a>
-  <a href="#generators">The 100 generators</a>
+  <a href="#generators">The 100 generator examples</a>
   <a href="#pipeline">PrismScript pipeline</a>
   <a href="#determinism">Determinism &amp; seeds</a>
   <a href="#backends">Choosing a backend</a>
@@ -63,24 +63,28 @@ use the CLI in real workflows. The same guide ships offline as
 <h2>How it <span class="grad">works</span></h2>
 <article id="architecture"><h3>Architecture</h3>
 <p>PrismForge is one Rust binary with two ways to make an image.
-<b>Generators</b> are 100 built-in procedural designs (luxury materials,
-cosmic scenes, SDF 3D, particles, reaction-diffusion), each a Rust
-function of resolution, seed, palette and quality settings.
+<b>Generators</b> are 100 procedural designs (luxury materials,
+cosmic scenes, SDF 3D, particles, reaction-diffusion) shipped as
+editable PrismScript examples in <code>examples/generators/</code> —
+no hardcoded designs in the binary.
 <b>PrismScript</b> is a programming language: you write a <code>.pf</code>
 program, the compiler turns it into bytecode, and a backend executes it
 per pixel. Both paths produce a linear-RGB framebuffer that is
 tone-mapped and encoded to JPEG/PNG/WebP/TIFF/BMP. Everything is
 offline; no image model, no network, no external assets.</p></article>
 
-<article id="generators"><h3>The 100 generators</h3>
-<p><code>prismforge list</code> shows every design with its category;
-<code>prismforge info obsidian-gold</code> details one. Rendering is
+<article id="generators"><h3>The 100 generator examples</h3>
+<p>Every design is a readable <code>.pf</code> program you can open,
+edit and re-render. <code>prismforge list</code> shows every design
+with its category; <code>prismforge info obsidian-gold</code> details
+one and prints its source path. Rendering is
 row-parallel (rayon) with optional supersampling, copy-space for text,
 50 built-in palettes plus custom hex palettes, and creative profiles
 (luxury, cinematic, minimalist, ...). Batch mode renders whole sets
 with a resume manifest, similarity detection and stock metadata.</p>
 <pre>prismforge list
-prismforge render --design obsidian-gold --resolution 3840x2160
+prismforge generate obsidian-gold --resolution 3840x2160
+prismforge run examples/generators/luxury/obsidian-gold.pf
 prismforge preview --resolution 1280x720
 prismforge batch --all --variations 5 --resolution 4800x2700</pre></article>
 

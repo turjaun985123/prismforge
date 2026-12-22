@@ -57,7 +57,7 @@ jobs:
           ./target/release/prismforge-ide --help
           ./target/release/prismforge-ide --smoke | tee smoke.txt
           grep -q "smoke ok: preview 640x360" smoke.txt
-          grep -q "100 generators" smoke.txt
+          grep -q "100 generator examples" smoke.txt
           grep -q "50 palettes" smoke.txt
       - name: Headless scenes to PNG (no display server)
         run: |

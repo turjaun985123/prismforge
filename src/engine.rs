@@ -1,16 +1,11 @@
-//! Core rendering engine: settings, generator interface, tile renderer,
-//! grading and tone mapping. Rendering is linear-RGB and deterministic:
-//! every sample is a pure function of coordinates, seed and settings.
+//! Core rendering engine: settings, framebuffer, bloom, grading
+//! and tone mapping. Designs are PrismScript examples (see
+//! `crate::catalog`); the engine carries no hardcoded designs.
+//! Rendering is linear-RGB and deterministic.
 
-use crate::color::{LinearRgb, resolve_palette, sample_gradient};
-use crate::generators;
-use crate::generators2;
-use crate::generators3;
-use crate::generators4;
-use crate::generators5;
-use crate::noise::{clamp01, derive_seed, hash01, smoothstep};
+use crate::color::LinearRgb;
+use crate::noise::{clamp01, smoothstep};
 use anyhow::{Result, bail};
-use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -407,113 +402,6 @@ impl RenderSettings {
     }
 }
 
-/// Everything a generator needs for one render. Prepared once, shared by
-/// all tiles and threads.
-#[derive(Clone, Debug)]
-pub struct RenderContext {
-    pub settings: RenderSettings,
-    pub palette_id: String,
-    pub palette: Vec<LinearRgb>,
-    pub geometry_seed: u64,
-    pub material_seed: u64,
-    pub lighting_seed: u64,
-    pub particle_seed: u64,
-}
-
-impl RenderContext {
-    pub fn new(settings: RenderSettings, default_palette: &str) -> Result<Self> {
-        settings.validate()?;
-        let spec = if settings.palette.is_empty() {
-            default_palette
-        } else {
-            &settings.palette
-        };
-        let (palette_id, palette) = resolve_palette(spec)?;
-        let master = settings.seed;
-        Ok(Self {
-            geometry_seed: derive_seed(master, "geometry"),
-            material_seed: derive_seed(master, "material"),
-            lighting_seed: derive_seed(master, "lighting"),
-            particle_seed: derive_seed(master, "particle"),
-            settings,
-            palette_id,
-            palette,
-        })
-    }
-
-    pub fn aspect(&self) -> f32 {
-        self.settings.aspect()
-    }
-
-    pub fn gradient(&self, t: f32) -> LinearRgb {
-        sample_gradient(&self.palette, t)
-    }
-
-    /// 1.0 = full detail, lower inside the copy-space region. Generators
-    /// scale local complexity by this instead of painting a rectangle.
-    pub fn complexity(&self, u: f32, v: f32) -> f32 {
-        let ratio = self.settings.copy_space_ratio;
-        let mask = match self.settings.copy_space {
-            CopySpace::None => 0.0,
-            CopySpace::Left => 1.0 - smoothstep(ratio * 0.55, ratio, u),
-            CopySpace::Right => smoothstep(1.0 - ratio, 1.0 - ratio * 0.55, u),
-            CopySpace::Top => 1.0 - smoothstep(ratio * 0.55, ratio, v),
-            CopySpace::Bottom => smoothstep(1.0 - ratio, 1.0 - ratio * 0.55, v),
-            CopySpace::Center => {
-                let d = ((u - 0.5) * self.aspect()).hypot(v - 0.5);
-                1.0 - smoothstep(ratio * 0.45, ratio * 0.85, d)
-            }
-        };
-        1.0 - 0.82 * clamp01(mask)
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct GeneratorInfo {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub category: &'static str,
-    pub description: &'static str,
-    pub default_palette: &'static str,
-    pub title: &'static str,
-    pub keywords: &'static [&'static str],
-}
-
-/// A prepared scene: global preparation done once, then pure per-sample
-/// shading so tiles can render in any order on any thread count.
-pub trait PreparedScene: Send + Sync {
-    fn shade(&self, ctx: &RenderContext, u: f32, v: f32) -> LinearRgb;
-}
-
-pub trait Generator: Send + Sync {
-    fn info(&self) -> GeneratorInfo;
-    fn prepare(&self, ctx: &RenderContext) -> Box<dyn PreparedScene>;
-}
-
-pub fn all_generators() -> Vec<Box<dyn Generator>> {
-    let mut all = generators::registry();
-    all.extend(generators2::registry());
-    all.extend(generators3::registry());
-    all.extend(generators4::registry());
-    all.extend(generators5::registry());
-    all
-}
-
-pub fn generator_infos() -> Vec<GeneratorInfo> {
-    all_generators().iter().map(|g| g.info()).collect()
-}
-
-pub fn find_generator(id: &str) -> Result<Box<dyn Generator>> {
-    let wanted = id.to_ascii_lowercase().replace('_', "-");
-    for g in all_generators() {
-        if g.info().id == wanted {
-            return Ok(g);
-        }
-    }
-    let known: Vec<&str> = generator_infos().iter().map(|i| i.id).collect();
-    bail!("unknown design '{id}'. Available: {}", known.join(", "))
-}
-
 #[derive(Clone, Debug)]
 pub struct Framebuffer {
     pub width: u32,
@@ -529,84 +417,6 @@ impl Framebuffer {
             pixels: vec![LinearRgb::BLACK; width as usize * height as usize],
         }
     }
-}
-
-/// Render one design end to end: prepare, tile-render, bloom, grade.
-pub fn render_design(id: &str, settings: RenderSettings) -> Result<(Framebuffer, GeneratorInfo)> {
-    let generator = find_generator(id)?;
-    let info = generator.info();
-    let ctx = RenderContext::new(settings, info.default_palette)?;
-    let scene = generator.prepare(&ctx);
-    let mut fb = render_scene(scene.as_ref(), &ctx);
-    if ctx.settings.bloom_strength > 0.0 {
-        apply_bloom(&mut fb, ctx.settings.bloom_strength);
-    }
-    apply_grade(&mut fb, &ctx.settings);
-    Ok((fb, info))
-}
-
-fn render_scene(scene: &dyn PreparedScene, ctx: &RenderContext) -> Framebuffer {
-    let w = ctx.settings.width as usize;
-    let h = ctx.settings.height as usize;
-    let mut fb = Framebuffer::new(ctx.settings.width, ctx.settings.height);
-    let samples = ctx.settings.samples.max(1);
-    let grid = (samples as f32).sqrt().ceil() as u32;
-    let band_rows = (ctx.settings.tile_size.max(1) as usize).min(h.max(1));
-    let bar = if ctx.settings.quiet {
-        ProgressBar::hidden()
-    } else {
-        let bar = ProgressBar::new(h as u64);
-        if let Ok(style) = ProgressStyle::with_template("{msg} [{bar:40}] {pos}/{len} rows ({eta})")
-        {
-            bar.set_style(style);
-        }
-        bar.set_message("Rendering");
-        bar
-    };
-
-    let work = |pixels: &mut [LinearRgb]| {
-        pixels
-            .par_chunks_mut(w * band_rows)
-            .enumerate()
-            .for_each(|(band, chunk)| {
-                let y0 = band * band_rows;
-                let rows = chunk.len() / w;
-                for row in 0..rows {
-                    let y = y0 + row;
-                    for x in 0..w {
-                        let mut acc = LinearRgb::BLACK;
-                        for s in 0..samples {
-                            let sx = (s % grid) as f32;
-                            let sy = (s / grid) as f32;
-                            // Deterministic jitter inside each sub-cell.
-                            let jx =
-                                hash01(x as i64 * 131 + i64::from(s), y as i64, ctx.geometry_seed);
-                            let jy =
-                                hash01(x as i64, y as i64 * 137 + i64::from(s), ctx.material_seed);
-                            let u = (x as f32 + (sx + 0.15 + 0.7 * jx) / grid as f32) / w as f32;
-                            let v = (y as f32 + (sy + 0.15 + 0.7 * jy) / grid as f32) / h as f32;
-                            acc = acc + scene.shade(ctx, u, v).sanitized();
-                        }
-                        chunk[row * w + x] = acc * (1.0 / samples as f32);
-                    }
-                }
-                bar.inc(rows as u64);
-            });
-    };
-
-    if ctx.settings.threads > 0 {
-        match rayon::ThreadPoolBuilder::new()
-            .num_threads(ctx.settings.threads)
-            .build()
-        {
-            Ok(pool) => pool.install(|| work(&mut fb.pixels)),
-            Err(_) => work(&mut fb.pixels),
-        }
-    } else {
-        work(&mut fb.pixels);
-    }
-    bar.finish_and_clear();
-    fb
 }
 
 /// Multi-scale bloom: bright-pass, quarter-res separable blur, additive.

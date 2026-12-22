@@ -57,11 +57,11 @@ jobs:
           assert r['errors'] == 0, r
           print('warm reuse counters OK: adapter/device/pipeline reused')
           PYEOF
-      - name: Render six GPU ports
+      - name: Render generator examples on GPU (compiled .pf)
         run: |
           mkdir -p output/gpu
           for design in obsidian-gold emerald-aurora julia-sapphire mandelbrot-gold golden-guilloche liquid-chrome; do
-            ./target/release/prismforge render --design $design --gpu \
+            ./target/release/prismforge generate $design --gpu \
               --resolution 1280x720 --format jpg \
               --output output/gpu --overwrite
           done

@@ -1,7 +1,8 @@
 //! Local web GUI: an offline gallery server on 127.0.0.1.
 //! No external assets; previews render on demand in Rust.
 
-use crate::engine::{Quality, RenderSettings, generator_infos, render_design};
+use crate::catalog::{generator_infos, render_design};
+use crate::engine::{Quality, RenderSettings};
 use crate::export::{ImageFormat, encode_bytes};
 use anyhow::Result;
 use std::io::{Read, Write};

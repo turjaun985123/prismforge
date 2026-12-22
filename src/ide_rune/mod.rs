@@ -22,13 +22,11 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, Latest, Pixels, Span, TextEdit, Tx, Waker};
 
+use crate::catalog::{DesignInfo, generator_infos, render_design};
 use crate::color::PALETTES;
 use crate::compiler::types;
 use crate::compiler::{Analysis, analyze};
-use crate::engine::{
-    Framebuffer, GeneratorInfo, Profile, Quality, RenderSettings, ToneMapping, generator_infos,
-    render_design,
-};
+use crate::engine::{Framebuffer, Profile, Quality, RenderSettings, ToneMapping};
 use crate::export::{ImageFormat, ManifestInput, build_manifest, file_checksum, save_image};
 use crate::script::{self, ParamInfo, Program};
 
@@ -269,20 +267,20 @@ struct RenderOutcome {
 }
 
 /// Where a design-catalog entry comes from. The browser UI only
-/// knows `CatalogEntry`; switching the catalog source (built-in
-/// registry today, `examples/*.pf` discovery after the generator
-/// migration) needs no UI rewrite.
+/// knows `CatalogEntry`; the default source is the generator
+/// example library (`examples/generators/`, embedded as text with
+/// disk override), the other is `examples/*.pf` discovery.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CatalogSource {
     #[default]
-    BuiltInRegistry,
+    GeneratorExamples,
     ExampleFiles,
 }
 
 impl CatalogSource {
     pub fn label(self) -> &'static str {
         match self {
-            CatalogSource::BuiltInRegistry => "Built-in",
+            CatalogSource::GeneratorExamples => "Generators",
             CatalogSource::ExampleFiles => "Examples .pf",
         }
     }
@@ -291,8 +289,9 @@ impl CatalogSource {
 /// How one catalog entry renders.
 #[derive(Clone, Debug)]
 pub enum EntrySource {
-    /// One of the engine's built-in generators (`render_design`).
-    BuiltIn,
+    /// A generator example (`examples/generators/<category>/<id>.pf`,
+    /// rendered through the catalog).
+    GeneratorExample,
     /// A PrismScript example embedded in the binary.
     EmbeddedExample(&'static str),
     /// A PrismScript file discovered on disk (`examples/*.pf`).
@@ -313,23 +312,25 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    fn from_generator(info: &GeneratorInfo) -> Self {
+    fn from_design_info(info: &DesignInfo) -> Self {
         Self {
-            id: info.id.to_string(),
-            name: info.name.to_string(),
-            category: info.category.to_string(),
-            description: info.description.to_string(),
-            default_palette: info.default_palette.to_string(),
-            title: info.title.to_string(),
-            keywords: info.keywords.iter().map(|k| k.to_string()).collect(),
-            source: EntrySource::BuiltIn,
+            id: info.id.clone(),
+            name: info.name.clone(),
+            category: info.category.clone(),
+            description: info.description.clone(),
+            default_palette: info.default_palette.clone(),
+            title: info.title.clone(),
+            keywords: info.keywords.clone(),
+            source: EntrySource::GeneratorExample,
         }
     }
 
     /// PrismScript source for example entries.
     fn script_source(&self) -> Option<String> {
         match &self.source {
-            EntrySource::BuiltIn => None,
+            EntrySource::GeneratorExample => crate::catalog::find_design(&self.id)
+                .ok()
+                .map(|design| design.source_text),
             EntrySource::EmbeddedExample(name) => EMBEDDED_EXAMPLES
                 .iter()
                 .find(|(n, _)| n == name)
@@ -348,11 +349,11 @@ pub struct DesignCatalog {
 impl DesignCatalog {
     pub fn load(source: CatalogSource) -> Self {
         match source {
-            CatalogSource::BuiltInRegistry => Self {
+            CatalogSource::GeneratorExamples => Self {
                 source,
                 entries: generator_infos()
                     .iter()
-                    .map(CatalogEntry::from_generator)
+                    .map(CatalogEntry::from_design_info)
                     .collect(),
             },
             CatalogSource::ExampleFiles => Self {
@@ -440,7 +441,7 @@ pub struct GeneratorState {
 
 impl GeneratorState {
     fn new() -> Self {
-        let catalog = DesignCatalog::load(CatalogSource::BuiltInRegistry);
+        let catalog = DesignCatalog::load(CatalogSource::GeneratorExamples);
         let selected = catalog
             .entries
             .first()
@@ -1410,10 +1411,10 @@ impl IdeState {
         );
     }
 
-    /// Render one catalog entry at a size. Built-in entries go
-    /// through `render_design` with the grade settings; example
-    /// entries compile their PrismScript and render scaled (seed /
-    /// palette / profile grade does not apply to scripts).
+    /// Render one catalog entry at a size. Generator examples go
+    /// through the catalog render with the grade settings; plain
+    /// example entries compile their PrismScript and render scaled
+    /// (seed / palette / profile grade does not apply to scripts).
     fn render_entry(
         &self,
         entry: &CatalogEntry,
@@ -1422,7 +1423,7 @@ impl IdeState {
         graded: bool,
     ) -> Result<Framebuffer> {
         match &entry.source {
-            EntrySource::BuiltIn => {
+            EntrySource::GeneratorExample => {
                 let settings = if graded {
                     self.generators.settings(width, height)
                 } else {
@@ -1600,7 +1601,7 @@ impl IdeState {
             let Some(entry) = entry else {
                 anyhow::bail!("no design selected");
             };
-            if !matches!(entry.source, EntrySource::BuiltIn) {
+            if !matches!(entry.source, EntrySource::GeneratorExample) {
                 let source = entry
                     .script_source()
                     .ok_or_else(|| anyhow::anyhow!("example source unavailable"))?;
@@ -2261,7 +2262,7 @@ pub fn smoke() -> Result<String> {
     // Generator browser: full registry, one detail render, thumbs.
     anyhow::ensure!(
         state.generators.catalog.entries.len() == 100,
-        "100 generators, got {}",
+        "100 generator examples, got {}",
         state.generators.catalog.entries.len()
     );
     anyhow::ensure!(PALETTES.len() == 50, "50 palettes");
@@ -2292,10 +2293,10 @@ pub fn smoke() -> Result<String> {
         !state.generators.catalog.entries.is_empty(),
         "example catalog entries"
     );
-    state.set_catalog_source(CatalogSource::BuiltInRegistry);
+    state.set_catalog_source(CatalogSource::GeneratorExamples);
     anyhow::ensure!(
         state.generators.catalog.entries.len() == 100,
-        "built-in catalog restored"
+        "generator catalog restored"
     );
     // Non-uniform preview proof via frame hash stability.
     let info = state
@@ -2304,7 +2305,7 @@ pub fn smoke() -> Result<String> {
         .expect("program info");
     anyhow::ensure!(!info.frame_hash.is_empty(), "frame hash");
     Ok(format!(
-        "smoke ok: preview {}x{}, {} params, {} generators, {} palettes, {} thumbs, hash {}",
+        "smoke ok: preview {}x{}, {} params, {} generator examples, {} palettes, {} thumbs, hash {}",
         state.preview_size.0,
         state.preview_size.1,
         state.active_tab().map(|t| t.params.len()).unwrap_or(0),

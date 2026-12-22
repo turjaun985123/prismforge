@@ -1,4 +1,5 @@
-use prismforge::engine::{Quality, RenderSettings, generator_infos, render_design};
+use prismforge::catalog::{generator_infos, render_design};
+use prismforge::engine::{Quality, RenderSettings};
 use prismforge::export::{ImageFormat, save_image};
 use prismforge::quality::validate;
 
@@ -17,7 +18,7 @@ fn small(seed: u64) -> RenderSettings {
 #[test]
 fn every_generator_renders_meaningful_finite_image() {
     for info in generator_infos() {
-        let (fb, _) = render_design(info.id, small(82_931)).unwrap();
+        let (fb, _) = render_design(&info.id, small(82_931)).unwrap();
         assert_eq!(fb.width, 320);
         assert_eq!(fb.height, 180);
         assert_eq!(fb.pixels.len(), 320 * 180);
@@ -89,7 +90,7 @@ fn aspect_ratios_render_without_panicking() {
             ..small(99)
         };
         for info in generator_infos() {
-            let (fb, _) = render_design(info.id, settings.clone()).unwrap();
+            let (fb, _) = render_design(&info.id, settings.clone()).unwrap();
             assert_eq!(fb.pixels.len(), (w * h) as usize);
         }
     }

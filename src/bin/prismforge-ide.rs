@@ -16,7 +16,7 @@ Usage: prismforge-ide [--smoke | --version | --help | <rune tooling flags>]
 With no arguments, opens the IDE window: PrismScript editor with
 syntax highlighting, completion, hover and inline diagnostics,
 multi-tab editing, live preview with parameter sliders, animation
-timeline, the 100-generator browser with engine-rendered
+timeline, the 100 generator-example browser with engine-rendered
 thumbnails, problems/IR/profile/export panels and a command
 palette (Ctrl+P).
 
@@ -24,7 +24,7 @@ The lightweight egui editor remains available as prismforge-studio
 (feature studio-desktop); this is the flagship IDE.
 
   --smoke     headless check: load an example, edit, compile and
-              render, browse generators, print a report, exit 0
+              render, browse generator examples, print a report, exit 0
   --version   print version and exit
   --help      print this help and exit
 

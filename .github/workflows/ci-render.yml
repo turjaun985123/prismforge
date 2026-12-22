@@ -37,6 +37,14 @@ jobs:
           ./target/release/prismforge list | tail -3
           ./target/release/prismforge info obsidian-gold
           ./target/release/prismforge doctor
+          ./target/release/prismforge generate obsidian-gold \
+            --resolution 640x360 --seed 82931 \
+            --output output/generate --overwrite
+          ls output/generate/*.jpg
+          ./target/release/prismforge run examples/generators/luxury/obsidian-gold.pf \
+            -o output/generate/obsidian-from-source.png --overwrite
+          file output/generate/obsidian-from-source.png
+          stat -c 'binary bytes: %s' target/release/prismforge
       - name: Render previews (1280x720)
         run: |
           ./target/release/prismforge preview \
@@ -49,9 +57,9 @@ jobs:
             --resolution 3840x2160 --quality standard --seed 82931 \
             --format jpg --output output/stock --overwrite
           file output/stock/*.jpg
-      - name: Generator migration fidelity (before built-in vs after .pf)
+      - name: Generator example contact sheets + stats
         run: |
-          PF_FIDELITY_DIR=output/fidelity cargo test --release --test catalog_fidelity -- --nocapture
+          PF_FIDELITY_DIR=output/fidelity cargo test --release --test catalog_sheets -- --nocapture
           ls output/fidelity/
       - uses: actions/upload-artifact@v4
         with:

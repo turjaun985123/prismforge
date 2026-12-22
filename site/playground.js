@@ -249,6 +249,21 @@ async function initPlayground() {
     clearTimeout(timer);
     timer = setTimeout(run, 350);
   });
+  // Generator examples ship as presets.json (generated in CI from
+  // examples/generators/); loading is best-effort so the built-in
+  // lesson presets always work.
+  fetch("presets.json")
+    .then((r) => (r.ok ? r.json() : []))
+    .then((presets) => {
+      for (const preset of presets) {
+        PRESETS[`gen:${preset.id}`] = preset.source;
+        const option = document.createElement("option");
+        option.value = `gen:${preset.id}`;
+        option.textContent = `${preset.name} (${preset.category})`;
+        presetSelect.appendChild(option);
+      }
+    })
+    .catch(() => {});
   presetSelect.addEventListener("change", () => {
     editor.value = PRESETS[presetSelect.value];
     for (const key of Object.keys(paramValues)) delete paramValues[key];
