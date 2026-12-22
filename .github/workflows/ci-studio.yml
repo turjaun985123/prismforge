@@ -8,6 +8,7 @@ on:
       - "src/bin/**"
       - "src/serve.rs"
       - "src/script.rs"
+      - "src/compiler/**"
       - "src/bench.rs"
       - "src/lib.rs"
       - "examples/**"

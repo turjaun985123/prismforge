@@ -7,6 +7,7 @@
 pub mod batch;
 pub mod bench;
 pub mod color;
+pub mod compiler;
 pub mod config;
 pub mod engine;
 pub mod export;

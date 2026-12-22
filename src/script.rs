@@ -124,7 +124,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
 // Lexer
 // ---------------------------------------------------------------------------
 #[derive(Clone, Debug, PartialEq)]
-enum TokenKind {
+pub(crate) enum TokenKind {
     Ident(String),
     Int(i64),
     Float(f64),
@@ -137,14 +137,30 @@ enum TokenKind {
 }
 
 #[derive(Clone, Debug)]
-struct Token {
-    kind: TokenKind,
-    span: Span,
+pub(crate) struct Token {
+    pub(crate) kind: TokenKind,
+    pub(crate) span: Span,
 }
 
-fn lex(source: &str) -> Result<Vec<Token>> {
+pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
+    let (tokens, errors) = lex_recovering(source);
+    if errors.is_empty() {
+        Ok(tokens)
+    } else {
+        Err(join_diagnostics(errors))
+    }
+}
+
+/// Lexer with recovery for tooling (V3 P1 shared frontend): always
+/// returns the token stream plus every lexical diagnostic, so the
+/// LSP keeps working mid-edit. The compiler path (`lex`) rejects
+/// the same source with the same diagnostics joined.
+pub(crate) fn lex_recovering(source: &str) -> (Vec<Token>, Vec<String>) {
     if source.len() > 1_000_000 {
-        bail!("error[E0801]: source file exceeds 1 MB limit");
+        return (
+            Vec::new(),
+            vec!["error[E0801]: source file exceeds 1 MB limit".to_string()],
+        );
     }
     let bytes = source.as_bytes();
     let map = SourceMap::new(source);
@@ -413,9 +429,6 @@ fn lex(source: &str) -> Result<Vec<Token>> {
         );
         i += c.len_utf8().max(1);
     }
-    if !errors.is_empty() {
-        return Err(join_diagnostics(errors));
-    }
     tokens.push(Token {
         kind: TokenKind::Eof,
         span: Span {
@@ -423,7 +436,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
             end: source.len(),
         },
     });
-    Ok(tokens)
+    (tokens, errors)
 }
 
 pub fn token_dump(source: &str) -> Result<String> {
@@ -441,7 +454,7 @@ pub fn token_dump(source: &str) -> Result<String> {
 // AST
 // ---------------------------------------------------------------------------
 #[derive(Clone, Debug)]
-enum ExprKind {
+pub(crate) enum ExprKind {
     Float(f64),
     Int(i64),
     Bool(bool),
@@ -454,13 +467,13 @@ enum ExprKind {
 }
 
 #[derive(Clone, Debug)]
-struct Expr {
-    kind: ExprKind,
-    span: Span,
+pub(crate) struct Expr {
+    pub(crate) kind: ExprKind,
+    pub(crate) span: Span,
 }
 
 #[derive(Clone, Debug)]
-enum Stmt {
+pub(crate) enum Stmt {
     Let(String, bool, Expr, Span), // name, mutable, init
     Assign(String, &'static str, Expr, Span),
     AssignColor(Expr),
@@ -474,11 +487,11 @@ enum Stmt {
 }
 
 #[derive(Clone, Debug)]
-struct Function {
-    name: String,
-    params: Vec<(String, String)>,
-    return_type: String,
-    body: Vec<Stmt>,
+pub(crate) struct Function {
+    pub(crate) name: String,
+    pub(crate) params: Vec<(String, String)>,
+    pub(crate) return_type: String,
+    pub(crate) body: Vec<Stmt>,
 }
 
 #[derive(Clone, Debug)]
@@ -491,11 +504,11 @@ pub struct ParamInfo {
 }
 
 #[derive(Clone, Debug, Default)]
-struct LayerAst {
-    name: String,
-    blend: String,
-    opacity: f32,
-    statements: Vec<Stmt>,
+pub(crate) struct LayerAst {
+    pub(crate) name: String,
+    pub(crate) blend: String,
+    pub(crate) opacity: f32,
+    pub(crate) statements: Vec<Stmt>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -582,29 +595,29 @@ pub struct Scene3d {
 }
 
 #[derive(Clone, Debug, Default)]
-struct SceneAst {
-    name: String,
-    width: u32,
-    height: u32,
-    seed: u64,
-    export: Option<String>,
-    background: [f32; 3],
-    layers: Vec<LayerAst>,
-    palettes: Vec<(String, Vec<[f32; 3]>)>,
-    effects: Vec<(String, f32)>,
-    metadata: Vec<(String, String)>,
-    particles: Option<ParticleSpec>,
-    simulation: Option<SimSpec>,
-    scene3d: Option<Scene3d>,
+pub(crate) struct SceneAst {
+    pub(crate) name: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) seed: u64,
+    pub(crate) export: Option<String>,
+    pub(crate) background: [f32; 3],
+    pub(crate) layers: Vec<LayerAst>,
+    pub(crate) palettes: Vec<(String, Vec<[f32; 3]>)>,
+    pub(crate) effects: Vec<(String, f32)>,
+    pub(crate) metadata: Vec<(String, String)>,
+    pub(crate) particles: Option<ParticleSpec>,
+    pub(crate) simulation: Option<SimSpec>,
+    pub(crate) scene3d: Option<Scene3d>,
 }
 
 #[derive(Clone, Debug, Default)]
-struct ProgramAst {
-    functions: Vec<Function>,
-    params: Vec<(ParamInfo, Expr)>,
-    consts: Vec<(String, Expr)>,
-    imports: Vec<String>,
-    scene: SceneAst,
+pub(crate) struct ProgramAst {
+    pub(crate) functions: Vec<Function>,
+    pub(crate) params: Vec<(ParamInfo, Expr)>,
+    pub(crate) consts: Vec<(String, Expr)>,
+    pub(crate) imports: Vec<String>,
+    pub(crate) scene: SceneAst,
 }
 
 // ---------------------------------------------------------------------------
@@ -1660,7 +1673,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn parse(source: &str) -> Result<ProgramAst> {
+pub(crate) fn parse(source: &str) -> Result<ProgramAst> {
     parse_tokens(source, lex(source)?)
 }
 

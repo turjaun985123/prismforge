@@ -8,6 +8,17 @@ PrismScript lessons opening prefilled in the playground
 Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
+
+### V3 P1 slice 1: shared frontend (landed)
+`src/compiler/` (source/lexer/diagnostics/symbols/types/frontend)
+is the one semantic frontend for compiler + LSP; the LSP's private
+scanner is deleted. Resolved-symbol definition/references/rename
+(shadowing-aware), multi-diagnostics with codes + quick fixes,
+semantic tokens, document links, import-path completion and
+incremental sync. Limits: LSP resolution is still single-document
+(imported symbols are not followed into other files yet — module
+graph is P1 slice 2); positions are character-based (ASCII
+assumption documented in `src/lsp.rs`).
 PR1 (baselines and correctness locks) landed first: `prismforge
 bench` corpus + JSON stage timings, determinism hash locks across
 runs/thread counts/bytecode roundtrip, and documented+tested

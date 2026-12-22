@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "src/script.rs"
+      - "tests/**"
+      - "src/compiler/**"
       - "src/bench.rs"
       - "src/lib.rs"
       - "src/serve.rs"
@@ -140,6 +142,14 @@ jobs:
               req(9, "textDocument/hover",
                   {**doc, "position": pos("fbm(uv", 1)}),
               req(10, "textDocument/codeAction", doc),
+              req(12, "textDocument/semanticTokens/full", doc),
+              req(13, "textDocument/documentLink", doc),
+              note("textDocument/didChange", {
+                  "textDocument": {"uri": uri, "version": 2},
+                  "contentChanges": [{
+                      "range": {"start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 0}},
+                      "text": "// incremental edit\n"}]}),
               req(11, "shutdown", {}),
               note("exit", {}),
           ]
@@ -166,7 +176,9 @@ jobs:
           for key in ["textDocumentSync", "hoverProvider", "completionProvider",
                       "definitionProvider", "documentSymbolProvider",
                       "referencesProvider", "renameProvider",
-                      "documentFormattingProvider", "signatureHelpProvider"]:
+                      "documentFormattingProvider", "signatureHelpProvider",
+                      "codeActionProvider", "semanticTokensProvider",
+                      "documentLinkProvider"]:
               assert key in caps, f"missing capability {key}"
           diags = [n for n in notifications
                    if n["method"] == "textDocument/publishDiagnostics"]
@@ -191,11 +203,19 @@ jobs:
           assert help_["activeParameter"] == 1, help_
           hover = responses[9]["result"]["contents"]["value"]
           assert "fbm(p, [octaves])" in hover, hover
-          assert responses[10]["error"]["code"] == -32601, responses[10]
+          assert responses[10]["result"] == [], responses[10]
+          data = responses[12]["result"]["data"]
+          assert data and len(data) % 5 == 0, data[:10]
+          assert responses[13]["result"] == [], responses[13]
+          assert caps["textDocumentSync"]["change"] == 2, caps
+          diags = [n for n in notifications
+                   if n["method"] == "textDocument/publishDiagnostics"]
+          assert len(diags) == 2 and diags[1]["params"]["diagnostics"] == [], diags
           assert responses[11]["result"] is None, responses[11]
           print("LSP smoke OK: capabilities, diagnostics, completion, "
                 "definition, symbols, references, rename, formatting, "
-                "signatureHelp, hover, -32601, shutdown")
+                "signatureHelp, hover, codeAction, semanticTokens, "
+                "documentLink, incremental didChange, shutdown")
           PY
       - name: Benchmark corpus (V3 PR1 baselines, report-only)
         run: |

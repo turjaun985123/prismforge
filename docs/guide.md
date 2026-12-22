@@ -270,7 +270,11 @@ Expected: Teal coral-like reaction-diffusion with drifting dust particles.
 depth > 16 rejected). `prismforge init demo` creates Prism.toml +
 main.pf; build/package/clean manage outputs; compile-dir, watch and
 sweep cover folders, live preview and parameter combinations. The LSP
-(`prismforge lsp`) provides completion/hover/definition/rename/format.
+(`prismforge lsp`) runs on the shared compiler frontend (same lexer,
+parser, symbols and diagnostics as the CLI): completion (including
+import paths), hover, definition, references, rename on resolved
+symbols, formatting, signature help, quick-fix code actions,
+semantic tokens, document links for imports and incremental sync.
 
 ## How to use
 

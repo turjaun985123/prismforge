@@ -52,11 +52,15 @@ version bump when milestone-worthy.
   `src/generators*.rs` 100 designs, `src/batch.rs`,
   `src/similarity.rs`, `src/export.rs`, `src/serve.rs` gallery/Studio,
   `src/gpu.rs` wgpu ports, `src/script.rs` PrismScript compiler+VM
-  (+ JIT/WGSL/LSP modules), `examples/*.pf`, `docs/`, `editors/`
+  facade, `src/compiler/` shared frontend (source/lexer/
+  diagnostics/symbols/types) used by compiler + `src/lsp.rs`,
+  `examples/*.pf`, `docs/`, `editors/`
   VS Code grammar, `skills/prismforge/` this skill (repo copy).
 
 ## Honest-limit ledger (keep current in DEVELOPMENT_STATUS.md)
 Real-GPU (Vega 7) and desktop-window verdicts are the user's;
 refraction single-bounce; bump ≠ displacement; JIT builtins are
-host callbacks; LSP single-document resolution. Never claim past
+host callbacks; LSP resolution is single-document (shared
+frontend, resolved symbols; imported files not followed yet).
+Never claim past
 the evidence.

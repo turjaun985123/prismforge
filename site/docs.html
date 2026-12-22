@@ -387,8 +387,12 @@ in the project, <code>package</code> lists sources + compiled programs,
 <code>clean</code> removes outputs. <code>compile-dir</code> batch-compiles
 a folder; <code>watch</code> re-renders a preview on save;
 <code>sweep --param strength=1.0,2.0,3.0</code> renders parameter
-combinations. The LSP (<code>prismforge lsp</code>) gives editors
-completion, hover, definition, rename, formatting and signature help;
+combinations. The LSP (<code>prismforge lsp</code>) runs on the shared
+compiler frontend — same lexer, parser, symbols and diagnostics as
+the CLI — and gives editors completion (including import paths),
+hover, definition, references, rename on resolved symbols,
+formatting, signature help, quick-fix code actions, semantic
+tokens, document links for imports and incremental sync;
 VS Code files ship in <code>editors/vscode</code>.</p></article>
 </section>
 

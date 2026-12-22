@@ -127,5 +127,8 @@ render (.pf/.pfc), ir [--optimized] [-O0..-O3], optimize-report
 O2 + SCCP/unreachable/CSE/CFG-DCE incl. texture programs, O3 + small
 loop unroll/register compaction; O0 identity/validation), tokens, ast, disassemble,
 inspect, params, explain, fmt, lint, debug --pixel, profile,
-emit-wgsl, watch, init/build/clean/package, sweep, compile-dir, lsp,
+emit-wgsl, watch, init/build/clean/package, sweep, compile-dir, lsp
+(shared compiler frontend: resolved-symbol definition/references/
+rename, multi-diagnostics with codes + quick fixes, semantic
+tokens, document links, import-path completion, incremental sync),
 serve (gallery at /, Studio at /studio)

@@ -8,6 +8,7 @@ on:
       - "src/bench.rs"
       - "src/lib.rs"
       - "src/script.rs"
+      - "src/compiler/**"
       - "examples/**"
       - "src/main.rs"
       - "Cargo.toml"

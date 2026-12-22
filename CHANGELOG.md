@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — V3 P1 slice 1: shared compiler/LSP frontend
+
+- New `src/compiler/` shared frontend: `source` (SourceFile/
+  SourceManager over the compiler SourceMap), `lexer` (the exact
+  compiler token stream, with a recovering variant for tooling),
+  `diagnostics` (structured multi-diagnostics with codes, spans
+  and did-you-mean quick fixes parsed from the compiler's own
+  rendering), `symbols` (scope-resolved symbol table: shadowing
+  locals/parameters resolve to the innermost declaration),
+  `types` (keywords/type names/builtin variables + the centralized
+  builtin signature table) and `frontend::analyze` (one analysis
+  pipeline for CLI and LSP). `script.rs` remains the public
+  compile facade; `.pfc` v3 unchanged.
+- LSP rewritten on the shared frontend (its private scanner is
+  deleted): definition/references/rename operate on resolved
+  symbol ids, diagnostics publish the compiler's full
+  multi-diagnostic list with error codes, and new capabilities
+  land: quick-fix code actions, semantic tokens, document links
+  for imports, import-path completion (sibling `.pf` files),
+  swizzle completion after `.`, and incremental document sync
+  (change = 2, full-document changes still accepted).
+- LSP JSON-RPC integration tests (`tests/lsp_integration.rs`,
+  in-memory `serve_lsp_io` sessions) plus unit tests for symbol
+  resolution/shadowing, diagnostics and quick fixes; the CI LSP
+  smoke now also covers code actions, semantic tokens, document
+  links and an incremental edit.
+
 ## Unreleased — V3 sprint PR5: typed frontend contracts
 
 - Centralized builtin signatures (parameter names/types/optionality/
