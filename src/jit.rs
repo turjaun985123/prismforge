@@ -78,17 +78,8 @@ struct HostCtx {
 // row threads is safe.
 unsafe impl Sync for HostCtx {}
 
-type LayerFn = unsafe extern "C" fn(
-    f32,
-    f32,
-    f32,
-    *mut f32,
-    *mut f32,
-    *const HostCtx,
-    f32,
-    f32,
-    f32,
-);
+type LayerFn =
+    unsafe extern "C" fn(f32, f32, f32, *mut f32, *mut f32, *const HostCtx, f32, f32, f32);
 type HostFn = unsafe extern "C" fn(*const HostCtx, *mut f32, i32, i32, i32, i32, i32, i32, i32);
 
 /// Reads register `reg` (4 lanes) from the flat register array.
@@ -1748,8 +1739,7 @@ mod tests {
         );
         assert_jit_matches_vm(include_str!("../examples/nebula.pf"), "nebula");
         // Animation frame inputs (slice 6): frame 7 vs VM.
-        let program =
-            crate::script::compile(include_str!("../examples/animation.pf")).unwrap();
+        let program = crate::script::compile(include_str!("../examples/animation.pf")).unwrap();
         let vm = crate::script::render_scaled_frame(&program, 128, 72, 7);
         let native = compile_jit(&program)
             .unwrap()
@@ -1991,10 +1981,7 @@ scene "Control" {
                 "ease_out_back",
                 "rgb(clamp(ease_out_back(uv.x), 0.0, 1.0), uv.y, 0.25)",
             ),
-            (
-                "keyframe",
-                "keyframe(uv.x, 0.2, 0.8, #102040, #FF8040)",
-            ),
+            ("keyframe", "keyframe(uv.x, 0.2, 0.8, #102040, #FF8040)"),
             ("pulse", "rgb(pulse(x), uv.y, 0.25)"),
             ("loop_time", "rgb(loop_time(x + 1.0, 1.3), uv.y, 0.25)"),
             ("pingpong", "rgb(pingpong(x + 1.0, 1.3), uv.y, 0.25)"),

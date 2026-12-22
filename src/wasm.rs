@@ -51,7 +51,11 @@ pub unsafe extern "C" fn pf_render(
     width: u32,
     height: u32,
 ) -> i32 {
-    unsafe { pf_render_frame(source_ptr, source_len, params_ptr, params_len, width, height, 0) }
+    unsafe {
+        pf_render_frame(
+            source_ptr, source_len, params_ptr, params_len, width, height, 0,
+        )
+    }
 }
 
 /// Like `pf_render`, at one deterministic animation frame

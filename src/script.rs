@@ -565,7 +565,10 @@ pub struct AnimationSpec {
 
 impl Default for AnimationSpec {
     fn default() -> Self {
-        Self { fps: 30.0, frames: 60 }
+        Self {
+            fps: 30.0,
+            frames: 60,
+        }
     }
 }
 
@@ -6276,13 +6279,11 @@ pub fn validate_sequence_pattern(pattern: &str) -> Result<()> {
         };
         let inner = &rest[open + 1..open + close];
         let valid = inner == "frame"
-            || inner
-                .strip_prefix("frame:0")
-                .is_some_and(|width| {
-                    !width.is_empty()
-                        && width.bytes().all(|b| b.is_ascii_digit())
-                        && width.parse::<usize>().is_ok_and(|w| (1..=10).contains(&w))
-                });
+            || inner.strip_prefix("frame:0").is_some_and(|width| {
+                !width.is_empty()
+                    && width.bytes().all(|b| b.is_ascii_digit())
+                    && width.parse::<usize>().is_ok_and(|w| (1..=10).contains(&w))
+            });
         if !valid {
             bail!(
                 "error[E0901]: unsupported placeholder '{{{inner}}}' in \
@@ -8160,7 +8161,7 @@ pub fn encode_checked(program: &Program) -> Result<Vec<u8>> {
              with `run --frame N` / `run --frames A..B`"
         );
     }
-    let mut check_instrs = |instrs: &[Instr]| -> Result<()> {
+    let check_instrs = |instrs: &[Instr]| -> Result<()> {
         for instr in instrs {
             match instr {
                 Instr::LoadTime(..) => bail!(
@@ -10168,12 +10169,7 @@ pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer 
     render_scaled_inner(program, width, height, 0)
 }
 
-pub fn render_scaled_frame(
-    program: &Program,
-    width: u32,
-    height: u32,
-    frame: u32,
-) -> Framebuffer {
+pub fn render_scaled_frame(program: &Program, width: u32, height: u32, frame: u32) -> Framebuffer {
     render_scaled_inner(program, width, height, frame)
 }
 
@@ -10872,9 +10868,9 @@ fn wgsl_builtin_expr(
         "ease_out" => {
             format!("{{ let u = 1.0 - clamp({a}.x, 0.0, 1.0); vec4<f32>(1.0 - u * u) }}")
         }
-        "ease_in_out" => format!(
-            "{{ let t = clamp({a}.x, 0.0, 1.0); vec4<f32>(t * t * (3.0 - 2.0 * t)) }}"
-        ),
+        "ease_in_out" => {
+            format!("{{ let t = clamp({a}.x, 0.0, 1.0); vec4<f32>(t * t * (3.0 - 2.0 * t)) }}")
+        }
         "ease_out_back" => format!(
             "{{ let u = clamp({a}.x, 0.0, 1.0) - 1.0; vec4<f32>(1.0 + 2.70158 * u * u * u + 1.70158 * u * u) }}"
         ),
@@ -12633,7 +12629,12 @@ scene "LoopPalette" {
             "frames/frame-0007.png"
         );
         assert_eq!(format_sequence_path("f-{frame}.png", 12), "f-12.png");
-        for bad in ["frames/frame.png", "f-{time}.png", "f-{frame:}.png", "f-{frame.png"] {
+        for bad in [
+            "frames/frame.png",
+            "f-{time}.png",
+            "f-{frame:}.png",
+            "f-{frame.png",
+        ] {
             assert!(validate_sequence_pattern(bad).is_err(), "{bad}");
         }
         // Invalid declarations.

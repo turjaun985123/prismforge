@@ -1969,20 +1969,19 @@ fn script_run_backend(
                 .or_else(|| program.export_sequence.clone())
                 .ok_or_else(|| {
                     anyhow::anyhow!(
-                        "--frames needs a sequence pattern: -o 'frames/frame-{frame:04}.png' \
+                        "--frames needs a sequence pattern: -o 'frames/frame-{{frame:04}}.png' \
                          or an export_sequence declaration"
                     )
                 })?;
             prismforge::script::validate_sequence_pattern(&pattern)?;
             Some((start, end, pattern))
         }
-        None if frame.is_none() && output.is_none() => program
-            .export_sequence
-            .as_ref()
-            .map(|pattern| {
+        None if frame.is_none() && output.is_none() => {
+            program.export_sequence.as_ref().map(|pattern| {
                 let count = program.animation.map_or(60, |spec| spec.frames);
                 (0, count, pattern.clone())
-            }),
+            })
+        }
         None => None,
     };
     let started = Instant::now();
