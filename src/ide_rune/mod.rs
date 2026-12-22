@@ -268,9 +268,156 @@ struct RenderOutcome {
     error: bool,
 }
 
+
+/// Where a design-catalog entry comes from. The browser UI only
+/// knows `CatalogEntry`; switching the catalog source (built-in
+/// registry today, `examples/*.pf` discovery after the generator
+/// migration) needs no UI rewrite.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CatalogSource {
+    #[default]
+    BuiltInRegistry,
+    ExampleFiles,
+}
+
+impl CatalogSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            CatalogSource::BuiltInRegistry => "Built-in",
+            CatalogSource::ExampleFiles => "Examples .pf",
+        }
+    }
+}
+
+/// How one catalog entry renders.
+#[derive(Clone, Debug)]
+pub enum EntrySource {
+    /// One of the engine's built-in generators (`render_design`).
+    BuiltIn,
+    /// A PrismScript example embedded in the binary.
+    EmbeddedExample(&'static str),
+    /// A PrismScript file discovered on disk (`examples/*.pf`).
+    ExampleFile(PathBuf),
+}
+
+/// One browsable design, independent of its data source.
+#[derive(Clone, Debug)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub description: String,
+    pub default_palette: String,
+    pub title: String,
+    pub keywords: Vec<String>,
+    pub source: EntrySource,
+}
+
+impl CatalogEntry {
+    fn from_generator(info: &GeneratorInfo) -> Self {
+        Self {
+            id: info.id.to_string(),
+            name: info.name.to_string(),
+            category: info.category.to_string(),
+            description: info.description.to_string(),
+            default_palette: info.default_palette.to_string(),
+            title: info.title.to_string(),
+            keywords: info.keywords.iter().map(|k| k.to_string()).collect(),
+            source: EntrySource::BuiltIn,
+        }
+    }
+
+    /// PrismScript source for example entries.
+    fn script_source(&self) -> Option<String> {
+        match &self.source {
+            EntrySource::BuiltIn => None,
+            EntrySource::EmbeddedExample(name) => EMBEDDED_EXAMPLES
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, source)| source.to_string()),
+            EntrySource::ExampleFile(path) => std::fs::read_to_string(path).ok(),
+        }
+    }
+}
+
+/// The design catalog behind the generator browser.
+pub struct DesignCatalog {
+    pub source: CatalogSource,
+    pub entries: Vec<CatalogEntry>,
+}
+
+impl DesignCatalog {
+    pub fn load(source: CatalogSource) -> Self {
+        match source {
+            CatalogSource::BuiltInRegistry => Self {
+                source,
+                entries: generator_infos()
+                    .iter()
+                    .map(CatalogEntry::from_generator)
+                    .collect(),
+            },
+            CatalogSource::ExampleFiles => Self {
+                source,
+                entries: discover_example_entries(),
+            },
+        }
+    }
+}
+
+/// Example `.pf` discovery: `examples/*.pf` beside the working
+/// directory first, then the embedded examples not already on disk.
+fn discover_example_entries() -> Vec<CatalogEntry> {
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let dir = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("examples");
+    if let Ok(read) = std::fs::read_dir(&dir) {
+        let mut paths: Vec<PathBuf> = read
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "pf"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let stem = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            seen.insert(stem.clone());
+            entries.push(CatalogEntry {
+                id: format!("example:{stem}"),
+                name: stem.clone(),
+                category: "examples".to_string(),
+                description: format!("PrismScript example {}", path.display()),
+                default_palette: String::new(),
+                title: stem,
+                keywords: vec!["example".to_string(), "prismscript".to_string()],
+                source: EntrySource::ExampleFile(path),
+            });
+        }
+    }
+    for (name, _) in EMBEDDED_EXAMPLES {
+        if seen.contains(*name) {
+            continue;
+        }
+        entries.push(CatalogEntry {
+            id: format!("example:{name}"),
+            name: name.to_string(),
+            category: "examples".to_string(),
+            description: "Embedded PrismScript example".to_string(),
+            default_palette: String::new(),
+            title: name.to_string(),
+            keywords: vec!["example".to_string(), "prismscript".to_string()],
+            source: EntrySource::EmbeddedExample(name),
+        });
+    }
+    entries
+}
+
 /// Generator-browser state.
 pub struct GeneratorState {
-    pub infos: Vec<GeneratorInfo>,
+    pub catalog: DesignCatalog,
     pub category: String,
     pub search: TextEdit,
     pub selected: String,
@@ -294,13 +441,14 @@ pub struct GeneratorState {
 
 impl GeneratorState {
     fn new() -> Self {
-        let infos = generator_infos();
-        let selected = infos
+        let catalog = DesignCatalog::load(CatalogSource::BuiltInRegistry);
+        let selected = catalog
+            .entries
             .first()
-            .map(|i| i.id.to_string())
+            .map(|entry| entry.id.clone())
             .unwrap_or_default();
         Self {
-            infos,
+            catalog,
             category: "All".to_string(),
             search: TextEdit::new(""),
             selected,
@@ -325,19 +473,20 @@ impl GeneratorState {
 
     pub fn categories(&self) -> Vec<(String, usize)> {
         let mut cats: Vec<(String, usize)> = Vec::new();
-        for info in &self.infos {
+        for info in &self.catalog.entries {
             match cats.iter_mut().find(|(c, _)| c == info.category) {
                 Some((_, n)) => *n += 1,
-                None => cats.push((info.category.to_string(), 1)),
+                None => cats.push((info.category.clone(), 1)),
             }
         }
         cats.sort();
         cats
     }
 
-    pub fn visible(&self) -> Vec<&GeneratorInfo> {
+    pub fn visible(&self) -> Vec<&CatalogEntry> {
         let query = self.search.text.trim().to_ascii_lowercase();
-        self.infos
+        self.catalog
+            .entries
             .iter()
             .filter(|i| self.category == "All" || i.category == self.category)
             .filter(|i| {
@@ -349,8 +498,11 @@ impl GeneratorState {
             .collect()
     }
 
-    pub fn selected_info(&self) -> Option<&GeneratorInfo> {
-        self.infos.iter().find(|i| i.id == self.selected)
+    pub fn selected_info(&self) -> Option<&CatalogEntry> {
+        self.catalog
+            .entries
+            .iter()
+            .find(|entry| entry.id == self.selected)
     }
 
     fn settings(&self, width: u32, height: u32) -> RenderSettings {
@@ -385,26 +537,106 @@ pub struct Command {
 }
 
 pub const COMMANDS: &[Command] = &[
-    Command { id: "render", title: "Compile & Render Preview", hint: "Ctrl+Enter" },
-    Command { id: "new", title: "New Scene", hint: "Ctrl+N" },
-    Command { id: "open", title: "Open File…", hint: "Ctrl+O" },
-    Command { id: "save", title: "Save", hint: "Ctrl+S" },
-    Command { id: "save-as", title: "Save As…", hint: "Ctrl+Shift+S" },
-    Command { id: "format", title: "Format Document", hint: "Shift+Alt+F" },
-    Command { id: "find", title: "Find & Replace", hint: "Ctrl+F" },
-    Command { id: "generators", title: "Go to Generator Browser", hint: "Ctrl+2" },
-    Command { id: "script", title: "Go to Script Workspace", hint: "Ctrl+1" },
-    Command { id: "problems", title: "Show Problems Panel", hint: "" },
-    Command { id: "ir", title: "Show IR & Bytecode Panel", hint: "" },
-    Command { id: "profile", title: "Show Profile Panel", hint: "" },
-    Command { id: "export-panel", title: "Show Export Panel", hint: "Ctrl+E" },
-    Command { id: "export-png", title: "Export Image Now", hint: "" },
-    Command { id: "export-sequence", title: "Export Animation Sequence", hint: "" },
-    Command { id: "play", title: "Play / Pause Animation", hint: "Ctrl+Space in timeline" },
-    Command { id: "settings", title: "Settings…", hint: "" },
-    Command { id: "example-warp", title: "Open Example: Warped Marble", hint: "" },
-    Command { id: "example-animation", title: "Open Example: Animation", hint: "" },
-    Command { id: "example-nebula", title: "Open Example: Nebula", hint: "" },
+    Command {
+        id: "render",
+        title: "Compile & Render Preview",
+        hint: "Ctrl+Enter",
+    },
+    Command {
+        id: "new",
+        title: "New Scene",
+        hint: "Ctrl+N",
+    },
+    Command {
+        id: "open",
+        title: "Open File…",
+        hint: "Ctrl+O",
+    },
+    Command {
+        id: "save",
+        title: "Save",
+        hint: "Ctrl+S",
+    },
+    Command {
+        id: "save-as",
+        title: "Save As…",
+        hint: "Ctrl+Shift+S",
+    },
+    Command {
+        id: "format",
+        title: "Format Document",
+        hint: "Shift+Alt+F",
+    },
+    Command {
+        id: "find",
+        title: "Find & Replace",
+        hint: "Ctrl+F",
+    },
+    Command {
+        id: "generators",
+        title: "Go to Generator Browser",
+        hint: "Ctrl+2",
+    },
+    Command {
+        id: "script",
+        title: "Go to Script Workspace",
+        hint: "Ctrl+1",
+    },
+    Command {
+        id: "problems",
+        title: "Show Problems Panel",
+        hint: "",
+    },
+    Command {
+        id: "ir",
+        title: "Show IR & Bytecode Panel",
+        hint: "",
+    },
+    Command {
+        id: "profile",
+        title: "Show Profile Panel",
+        hint: "",
+    },
+    Command {
+        id: "export-panel",
+        title: "Show Export Panel",
+        hint: "Ctrl+E",
+    },
+    Command {
+        id: "export-png",
+        title: "Export Image Now",
+        hint: "",
+    },
+    Command {
+        id: "export-sequence",
+        title: "Export Animation Sequence",
+        hint: "",
+    },
+    Command {
+        id: "play",
+        title: "Play / Pause Animation",
+        hint: "Ctrl+Space in timeline",
+    },
+    Command {
+        id: "settings",
+        title: "Settings…",
+        hint: "",
+    },
+    Command {
+        id: "example-warp",
+        title: "Open Example: Warped Marble",
+        hint: "",
+    },
+    Command {
+        id: "example-animation",
+        title: "Open Example: Animation",
+        hint: "",
+    },
+    Command {
+        id: "example-nebula",
+        title: "Open Example: Nebula",
+        hint: "",
+    },
 ];
 
 /// Whole IDE state.
@@ -529,8 +761,13 @@ fn run_render_job(job: RenderJob) -> RenderOutcome {
         .unwrap_or(0);
 
     let render_started = Instant::now();
-    let (fb, backend_used) = match render_with_backend(&program, job.backend, job.preview_w, job.preview_h, job.frame)
-    {
+    let (fb, backend_used) = match render_with_backend(
+        &program,
+        job.backend,
+        job.preview_w,
+        job.preview_h,
+        job.frame,
+    ) {
         Ok(pair) => pair,
         Err(error) => {
             return RenderOutcome {
@@ -729,13 +966,15 @@ impl IdeState {
     }
 
     pub fn open_source(&mut self, title: String, path: Option<PathBuf>, source: String) {
-        if let Some(path) = &path {
-            if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(path)) {
-                self.active = index;
-                self.workspace = Workspace::Script;
-                self.render_now();
-                return;
-            }
+        let existing = self.tabs.iter().position(|t| match &path {
+            Some(path) => t.path.as_ref() == Some(path),
+            None => t.path.is_none() && t.title == title,
+        });
+        if let Some(index) = existing {
+            self.active = index;
+            self.workspace = Workspace::Script;
+            self.render_now();
+            return;
         }
         let id = self.next_tab_id;
         self.next_tab_id += 1;
@@ -1152,11 +1391,58 @@ impl IdeState {
 
     // -- generators ------------------------------------------------------
 
+
+    /// Switch the browser catalog source (built-in registry vs
+    /// `examples/*.pf` discovery). The UI reads only `CatalogEntry`,
+    /// so this is the whole switch.
+    pub fn set_catalog_source(&mut self, source: CatalogSource) {
+        self.generators.catalog = DesignCatalog::load(source);
+        self.generators.category = "All".to_string();
+        self.generators.thumbs.clear();
+        self.generators.thumb_queue.clear();
+        if let Some(first) = self.generators.catalog.entries.first() {
+            let id = first.id.clone();
+            self.select_generator(&id);
+        }
+        self.queue_thumbs();
+        self.status = format!(
+            "catalog: {} ({} entries)",
+            source.label(),
+            self.generators.catalog.entries.len()
+        );
+    }
+
+    /// Render one catalog entry at a size. Built-in entries go
+    /// through `render_design` with the grade settings; example
+    /// entries compile their PrismScript and render scaled (seed /
+    /// palette / profile grade does not apply to scripts).
+    fn render_entry(
+        &self,
+        entry: &CatalogEntry,
+        width: u32,
+        height: u32,
+    ) -> Result<Framebuffer> {
+        match &entry.source {
+            EntrySource::BuiltIn => {
+                let settings = self.generators.settings(width, height);
+                let (fb, _) = render_design(&entry.id, settings)?;
+                Ok(fb)
+            }
+            _ => {
+                let source = entry
+                    .script_source()
+                    .ok_or_else(|| anyhow::anyhow!("example source unavailable"))?;
+                let program = script::compile(&source)?;
+                Ok(script::render_scaled_frame(&program, width, height, 0))
+            }
+        }
+    }
+
     pub fn select_generator(&mut self, id: &str) {
         self.generators.selected = id.to_string();
         if let Some(info) = self.generators.selected_info() {
             if self.generators.palette.is_empty() {
-                self.generators.palette = info.default_palette.to_string();
+                self.generators.palette = info.default_palette.clone();
             }
         }
         self.render_generator_now();
@@ -1187,16 +1473,17 @@ impl IdeState {
             if self.generators.thumbs.contains_key(&id) {
                 continue;
             }
-            let settings = RenderSettings {
-                width: 192,
-                height: 108,
-                seed: 82_931,
-                quality: Quality::Preview,
-                samples: 1,
-                quiet: true,
-                ..RenderSettings::default()
+            let Some(entry) = self
+                .generators
+                .catalog
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .cloned()
+            else {
+                continue;
             };
-            if let Ok((fb, _)) = render_design(&id, settings.clone()) {
+            if let Ok(fb) = self.render_entry(&entry, 192, 108) {
                 let pixels = Pixels::new();
                 pixels.set(fb.width, fb.height, fb_to_rgba(&fb));
                 self.generators.thumbs.insert(id, pixels);
@@ -1217,16 +1504,20 @@ impl IdeState {
         if id.is_empty() {
             return;
         }
-        let settings = self.generators.settings(640, 360);
+        let Some(entry) = self.generators.selected_info().cloned() else {
+            return;
+        };
         let started = Instant::now();
-        match render_design(&id, settings.clone()) {
-            Ok((fb, info)) => {
-                self.generators.preview.set(fb.width, fb.height, fb_to_rgba(&fb));
+        match self.render_entry(&entry, 640, 360) {
+            Ok(fb) => {
+                self.generators
+                    .preview
+                    .set(fb.width, fb.height, fb_to_rgba(&fb));
                 self.generators.preview_size = (fb.width, fb.height);
                 self.generators.render_ms = started.elapsed().as_secs_f64() * 1000.0;
                 self.generators.status = format!(
                     "{} · {} · {:.0} ms",
-                    info.name, info.category, self.generators.render_ms
+                    entry.name, entry.category, self.generators.render_ms
                 );
             }
             Err(error) => {
@@ -1293,7 +1584,19 @@ impl IdeState {
         let settings = self.generators.settings(1920, 1080);
         let palette = self.generators.palette.clone();
         let started = Instant::now();
+        let entry = self.generators.selected_info().cloned();
         let result = (|| -> Result<u64> {
+            let Some(entry) = entry else {
+                anyhow::bail!("no design selected");
+            };
+            if !matches!(entry.source, EntrySource::BuiltIn) {
+                let source = entry
+                    .script_source()
+                    .ok_or_else(|| anyhow::anyhow!("example source unavailable"))?;
+                let program = script::compile(&source)?;
+                let fb = script::render_frame(&program, 0);
+                return save_image(&fb, &path, format, quality, true);
+            }
             let (fb, info) = render_design(&id, settings.clone())?;
             let bytes = save_image(&fb, &path, format, quality, true)?;
             let checksum = file_checksum(&path)?;
@@ -1391,7 +1694,9 @@ fn merge_params(existing: &mut Vec<ParamState>, reflected: &[ParamInfo]) {
     for info in reflected {
         if let Some(old) = existing.iter().find(|p| p.name == info.name) {
             let mut param = ParamState::from_info(info);
-            param.value = old.value.clamp(param.min.min(param.max), param.min.max(param.max));
+            param.value = old
+                .value
+                .clamp(param.min.min(param.max), param.min.max(param.max));
             merged.push(param);
         } else {
             merged.push(ParamState::from_info(info));
@@ -1554,7 +1859,11 @@ pub fn completion_items(name: &str, source: &str, prefix: &str) -> Vec<Completio
     let mut items: Vec<CompletionItem> = Vec::new();
     let mut push = |label: String, detail: String, kind: &'static str| {
         if label.starts_with(prefix) && label != prefix {
-            items.push(CompletionItem { label, detail, kind });
+            items.push(CompletionItem {
+                label,
+                detail,
+                kind,
+            });
         }
     };
     let analysis = analyze(name, source);
@@ -1626,11 +1935,7 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
-            spans.push(
-                Span::new(start, i)
-                    .color(theme::faint())
-                    .italic(),
-            );
+            spans.push(Span::new(start, i).color(theme::faint()).italic());
         } else if byte == b'"' {
             let start = i;
             i += 1;
@@ -1648,9 +1953,13 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
             let hex = &source[start + 1..i];
             let color = u32::from_str_radix(hex, 16)
                 .ok()
-                .filter(|_| hex.len() == 6)
+                .filter(|value| {
+                    hex.len() == 6
+                        && (((value >> 16) & 0xff) + ((value >> 8) & 0xff) + (value & 0xff))
+                            > 140
+                })
                 .map(rune::Color::srgb)
-                .unwrap_or_else(theme::pink);
+                .unwrap_or_else(theme::amber);
             spans.push(Span::new(start, i).color(color));
         } else if byte.is_ascii_digit() {
             let start = i;
@@ -1671,7 +1980,10 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
                 spans.push(span.color(theme::pink()).bold());
             } else if types::TYPE_NAMES.contains(&word) {
                 spans.push(span.color(theme::cyan()));
-            } else if types::BUILTIN_VARIABLES.iter().any(|(name, _)| *name == word) {
+            } else if types::BUILTIN_VARIABLES
+                .iter()
+                .any(|(name, _)| *name == word)
+            {
                 spans.push(span.color(theme::violet()).italic());
             } else if script::builtin_names().contains(&word)
                 || types::STDLIB_NAMESPACES.contains(&word)
@@ -1889,9 +2201,12 @@ pub fn app_spec() -> AppSpec<IdeState> {
         }),
         poll: Some(|state: &mut IdeState, clock: f64, tx: &mut Tx| state.poll(clock, tx)),
         on_key: Some(on_key),
-        ..AppSpec::new("PrismForge IDE", (1600.0, 1000.0), IdeState::new, |state, cx| {
-            view::view(state, cx)
-        })
+        ..AppSpec::new(
+            "PrismForge IDE",
+            (1600.0, 1000.0),
+            IdeState::new,
+            |state, cx| view::view(state, cx),
+        )
     }
 }
 
@@ -1935,9 +2250,9 @@ pub fn smoke() -> Result<String> {
     );
     // Generator browser: full registry, one detail render, thumbs.
     anyhow::ensure!(
-        state.generators.infos.len() == 100,
+        state.generators.catalog.entries.len() == 100,
         "100 generators, got {}",
-        state.generators.infos.len()
+        state.generators.catalog.entries.len()
     );
     anyhow::ensure!(PALETTES.len() == 50, "50 palettes");
     state.workspace = Workspace::Generators;
@@ -1960,6 +2275,17 @@ pub fn smoke() -> Result<String> {
         state.generators.preview_size == (640, 360),
         "generator preview"
     );
+    // Catalog source switch: examples .pf discovery, same browser.
+    state.set_catalog_source(CatalogSource::ExampleFiles);
+    anyhow::ensure!(
+        !state.generators.catalog.entries.is_empty(),
+        "example catalog entries"
+    );
+    state.set_catalog_source(CatalogSource::BuiltInRegistry);
+    anyhow::ensure!(
+        state.generators.catalog.entries.len() == 100,
+        "built-in catalog restored"
+    );
     // Non-uniform preview proof via frame hash stability.
     let info = state
         .active_tab()
@@ -1971,7 +2297,7 @@ pub fn smoke() -> Result<String> {
         state.preview_size.0,
         state.preview_size.1,
         state.active_tab().map(|t| t.params.len()).unwrap_or(0),
-        state.generators.infos.len(),
+        state.generators.catalog.entries.len(),
         PALETTES.len(),
         state.generators.thumbs.len(),
         &info.frame_hash[..info.frame_hash.len().min(12)]
@@ -2011,7 +2337,7 @@ mod tests {
     #[test]
     fn generator_registry_is_complete() {
         let state = GeneratorState::new();
-        assert_eq!(state.infos.len(), 100);
+        assert_eq!(state.catalog.entries.len(), 100);
         let total: usize = state.categories().iter().map(|(_, n)| n).sum();
         assert_eq!(total, 100);
     }

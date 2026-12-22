@@ -11,9 +11,7 @@ use rune::{
 use rune_kit::{CodeEditor, Slider};
 
 use super::theme::{self, Accent};
-use super::{
-    Backend, BottomTab, IdeState, Sidebar, Workspace, highlight_spans,
-};
+use super::{Backend, BottomTab, IdeState, Sidebar, Workspace, highlight_spans};
 use crate::color::PALETTES;
 use crate::engine::Quality;
 use crate::export::ImageFormat;
@@ -39,20 +37,25 @@ fn chip(label: String, active: bool, accent: Accent) -> El {
     } else {
         (theme::panel2(), theme::muted())
     };
-    el()
-        .padding(5.0)
+    el().padding(5.0)
         .px(9.0)
         .radius(999.0)
         .fill(fill)
-        .border(1.0, if active { accent.color().alpha(0.55) } else { theme::line() })
+        .border(
+            1.0,
+            if active {
+                accent.color().alpha(0.55)
+            } else {
+                theme::line()
+            },
+        )
         .hover(Color::WHITE.alpha(0.06))
         .cursor(Cursor::Pointer)
         .child(txt(label, theme::small(), ink))
 }
 
 fn icon_button(icon_ref: &'static Icon, label: &str, active: bool, accent: Accent) -> El {
-    el()
-        .size(34.0, 34.0)
+    el().size(34.0, 34.0)
         .center()
         .radius(9.0)
         .fill(if active {
@@ -64,13 +67,11 @@ fn icon_button(icon_ref: &'static Icon, label: &str, active: bool, accent: Accen
         .cursor(Cursor::Pointer)
         .label(label.to_string())
         .help(label.to_string())
-        .child(
-            icon(icon_ref, 17.0).color(if active {
-                accent.color()
-            } else {
-                theme::muted()
-            }),
-        )
+        .child(icon(icon_ref, 17.0).color(if active {
+            accent.color()
+        } else {
+            theme::muted()
+        }))
 }
 
 fn primary_button(icon_ref: &'static Icon, label: &str, accent: Accent) -> El {
@@ -120,9 +121,7 @@ fn kv(key: &str, value: String) -> El {
         .justify_between()
         .gap(12.0)
         .child(txt(key.to_string(), theme::small(), theme::faint()))
-        .child(
-            txt(value, theme::mono_small(), theme::text()).truncate(),
-        )
+        .child(txt(value, theme::mono_small(), theme::text()).truncate())
 }
 
 fn field(
@@ -206,7 +205,7 @@ pub fn view(state: &IdeState, cx: &mut Cx<IdeState>) -> El {
         )
         .child(status_bar(state));
     if state.palette_open {
-        root = root.child(command_palette(state, win_w));
+        root = root.child(command_palette(state, win_w, win_h));
     }
     if state.settings_open {
         root = root.child(settings_overlay(state, win_w, win_h));
@@ -231,13 +230,16 @@ fn top_bar(state: &IdeState) -> El {
             }
         })
         .unwrap_or_default();
-    let mut backends = row().gap(4.0).padding(3.0).radius(10.0).fill(theme::panel2())
+    let mut backends = row()
+        .gap(4.0)
+        .padding(3.0)
+        .radius(10.0)
+        .fill(theme::panel2())
         .border(1.0, theme::line());
     for backend in [Backend::Cpu, Backend::Gpu, Backend::Jit, Backend::Auto] {
         let active = state.backend == backend;
         backends = backends.child(
-            el()
-                .padding(4.0)
+            el().padding(4.0)
                 .px(10.0)
                 .radius(7.0)
                 .fill(if active {
@@ -248,24 +250,21 @@ fn top_bar(state: &IdeState) -> El {
                 .hover(Color::WHITE.alpha(0.06))
                 .cursor(Cursor::Pointer)
                 .label(format!("Backend {}", backend.label()))
-                .help(format!(
-                    "{} — {}",
-                    backend.label(),
-                    backend.availability()
-                ))
+                .help(format!("{} — {}", backend.label(), backend.availability()))
                 .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
                     state.backend = backend;
-                    state.status = format!(
-                        "backend {} ({})",
-                        backend.label(),
-                        backend.availability()
-                    );
+                    state.status =
+                        format!("backend {} ({})", backend.label(), backend.availability());
                     state.render_now();
                 })
                 .child(txt(
                     backend.label().to_string(),
                     theme::small(),
-                    if active { accent.color() } else { theme::muted() },
+                    if active {
+                        accent.color()
+                    } else {
+                        theme::muted()
+                    },
                 )),
         );
     }
@@ -279,8 +278,7 @@ fn top_bar(state: &IdeState) -> El {
                 .px(14.0)
                 .fill(theme::panel())
                 .child(
-                    el()
-                        .size(32.0, 32.0)
+                    el().size(32.0, 32.0)
                         .center()
                         .radius(9.0)
                         .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops())
@@ -289,12 +287,19 @@ fn top_bar(state: &IdeState) -> El {
                 .child(
                     col()
                         .gap(1.0)
-                        .child(txt("PrismForge IDE".to_string(), theme::title(), theme::text()))
+                        .child(txt(
+                            "PrismForge IDE".to_string(),
+                            theme::title(),
+                            theme::text(),
+                        ))
                         .child(txt(
                             match state.workspace {
                                 Workspace::Script => active_title,
                                 Workspace::Generators => {
-                                    format!("{} designs · 50 palettes", state.generators.infos.len())
+                                    format!(
+                                        "{} designs · 50 palettes",
+                                        state.generators.catalog.entries.len()
+                                    )
                                 }
                             },
                             theme::small(),
@@ -359,8 +364,7 @@ fn top_bar(state: &IdeState) -> El {
                 ),
         )
         .child(
-            el()
-                .h(2.0)
+            el().h(2.0)
                 .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
         )
 }
@@ -378,7 +382,8 @@ fn rail(state: &IdeState) -> El {
             icon_button(
                 &theme::FOLDER,
                 "Explorer",
-                state.sidebar_open && state.sidebar == Sidebar::Explorer
+                state.sidebar_open
+                    && state.sidebar == Sidebar::Explorer
                     && state.workspace == Workspace::Script,
                 accent,
             )
@@ -439,9 +444,8 @@ fn rail(state: &IdeState) -> El {
         )
         .child(el().grow(1.0))
         .child(
-            icon_button(&theme::GEAR, "Settings", state.settings_open, accent).on_press(
-                |state: &mut IdeState, _tx: &mut Tx| state.settings_open = true,
-            ),
+            icon_button(&theme::GEAR, "Settings", state.settings_open, accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.settings_open = true),
         )
 }
 
@@ -471,9 +475,17 @@ fn sidebar_row(
             theme::faint()
         }))
         .child(
-            txt(label, theme::body(), if active { theme::text() } else { theme::muted() })
-                .grow(1.0)
-                .truncate(),
+            txt(
+                label,
+                theme::body(),
+                if active {
+                    theme::text()
+                } else {
+                    theme::muted()
+                },
+            )
+            .grow(1.0)
+            .truncate(),
         )
         .child(txt(detail, theme::small(), theme::faint()))
 }
@@ -505,10 +517,11 @@ fn sidebar(state: &IdeState) -> El {
                     .is_some_and(|t| t.path.as_ref() == Some(path));
                 let path = path.clone();
                 body = body.child(
-                    sidebar_row(&theme::FILE, label, String::new(), active, accent)
-                        .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                    sidebar_row(&theme::FILE, label, String::new(), active, accent).on_press(
+                        move |state: &mut IdeState, _tx: &mut Tx| {
                             state.open_path(path.clone());
-                        }),
+                        },
+                    ),
                 );
             }
             body = body.child(el().h(10.0)).child(caption("Recent"));
@@ -578,24 +591,20 @@ fn sidebar(state: &IdeState) -> El {
                     .grow(1.0),
                 )
                 .child(
-                    icon_button(&theme::PLUS, "New scene", false, accent).on_press(
-                        |state: &mut IdeState, _tx: &mut Tx| state.new_scene(),
-                    ),
+                    icon_button(&theme::PLUS, "New scene", false, accent)
+                        .on_press(|state: &mut IdeState, _tx: &mut Tx| state.new_scene()),
                 )
                 .child(
-                    icon_button(&theme::FOLDER, "Open file", false, accent).on_press(
-                        |state: &mut IdeState, tx: &mut Tx| open_file_dialog(state, tx),
-                    ),
+                    icon_button(&theme::FOLDER, "Open file", false, accent)
+                        .on_press(|state: &mut IdeState, tx: &mut Tx| open_file_dialog(state, tx)),
                 )
-                .child(
-                    icon_button(&theme::SAVE, "Save", false, accent).on_press(
-                        |state: &mut IdeState, tx: &mut Tx| {
-                            if !state.save_active() {
-                                save_file_dialog(state, tx);
-                            }
-                        },
-                    ),
-                ),
+                .child(icon_button(&theme::SAVE, "Save", false, accent).on_press(
+                    |state: &mut IdeState, tx: &mut Tx| {
+                        if !state.save_active() {
+                            save_file_dialog(state, tx);
+                        }
+                    },
+                )),
         )
         .child(
             col()
@@ -651,7 +660,11 @@ fn tab_strip(state: &IdeState) -> El {
                 .child(txt(
                     tab.title.clone(),
                     theme::label(),
-                    if active { theme::text() } else { theme::muted() },
+                    if active {
+                        theme::text()
+                    } else {
+                        theme::muted()
+                    },
                 ))
                 .children(if errors > 0 {
                     vec![
@@ -667,16 +680,13 @@ fn tab_strip(state: &IdeState) -> El {
                     Vec::new()
                 })
                 .child(
-                    el()
-                        .size(18.0, 18.0)
+                    el().size(18.0, 18.0)
                         .center()
                         .radius(5.0)
                         .hover(Color::WHITE.alpha(0.1))
                         .cursor(Cursor::Pointer)
                         .label(format!("Close {}", tab.title))
-                        .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
-                            state.close_tab(index)
-                        })
+                        .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.close_tab(index))
                         .child(icon(&theme::CLOSE, 10.0).color(theme::faint())),
                 ),
         );
@@ -709,12 +719,14 @@ fn find_bar(state: &IdeState) -> El {
             theme::small(),
             theme::faint(),
         ))
-        .child(chip("Prev".to_string(), false, state.accent).on_press(
-            |state: &mut IdeState, _tx: &mut Tx| state.goto_match(-1),
-        ))
-        .child(chip("Next".to_string(), false, state.accent).on_press(
-            |state: &mut IdeState, _tx: &mut Tx| state.goto_match(1),
-        ))
+        .child(
+            chip("Prev".to_string(), false, state.accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.goto_match(-1)),
+        )
+        .child(
+            chip("Next".to_string(), false, state.accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.goto_match(1)),
+        )
         .child(field(
             &state.replace,
             "replace-input",
@@ -722,16 +734,17 @@ fn find_bar(state: &IdeState) -> El {
             "Replace with",
             |state: &mut IdeState| &mut state.replace,
         ))
-        .child(chip("Replace".to_string(), false, state.accent).on_press(
-            |state: &mut IdeState, _tx: &mut Tx| state.replace_current(),
-        ))
-        .child(chip("All".to_string(), false, state.accent).on_press(
-            |state: &mut IdeState, _tx: &mut Tx| state.replace_all(),
-        ))
         .child(
-            icon_button(&theme::CLOSE, "Close find", false, state.accent).on_press(
-                |state: &mut IdeState, _tx: &mut Tx| state.find_open = false,
-            ),
+            chip("Replace".to_string(), false, state.accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.replace_current()),
+        )
+        .child(
+            chip("All".to_string(), false, state.accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.replace_all()),
+        )
+        .child(
+            icon_button(&theme::CLOSE, "Close find", false, state.accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.find_open = false),
         )
 }
 
@@ -741,9 +754,12 @@ fn script_workspace(state: &IdeState, _win_w: f32, win_h: f32) -> El {
     let tab = state.active_tab();
     let bottom_h = if state.bottom_open { BOTTOM_H } else { 36.0 };
     let find_h = if state.find_open { 48.0 } else { 0.0 };
-    let sig_h = if state.signature_text.is_some() { 28.0 } else { 0.0 };
-    let editor_h =
-        (win_h - TOP_H - STATUS_H - 46.0 - find_h - sig_h - bottom_h).max(180.0);
+    let sig_h = if state.signature_text.is_some() {
+        28.0
+    } else {
+        0.0
+    };
+    let editor_h = (win_h - TOP_H - STATUS_H - 46.0 - find_h - sig_h - bottom_h).max(180.0);
     let mut center = col().grow(1.0).min_w(0.0).fill(theme::editor_bg());
     center = center.child(tab_strip(state));
     if state.find_open {
@@ -829,8 +845,7 @@ fn bottom_panel(state: &IdeState) -> El {
     ] {
         let active = state.bottom_tab == tab && state.bottom_open;
         header = header.child(
-            el()
-                .padding(5.0)
+            el().padding(5.0)
                 .px(11.0)
                 .radius(7.0)
                 .fill(if active {
@@ -852,7 +867,11 @@ fn bottom_panel(state: &IdeState) -> El {
                 .child(txt(
                     label,
                     theme::small(),
-                    if active { accent.color() } else { theme::muted() },
+                    if active {
+                        accent.color()
+                    } else {
+                        theme::muted()
+                    },
                 )),
         );
     }
@@ -865,13 +884,15 @@ fn bottom_panel(state: &IdeState) -> El {
         )
         .child(
             chip(
-                if state.bottom_open { "Hide".to_string() } else { "Show".to_string() },
+                if state.bottom_open {
+                    "Hide".to_string()
+                } else {
+                    "Show".to_string()
+                },
                 false,
                 accent,
             )
-            .on_press(|state: &mut IdeState, _tx: &mut Tx| {
-                state.bottom_open = !state.bottom_open
-            }),
+            .on_press(|state: &mut IdeState, _tx: &mut Tx| state.bottom_open = !state.bottom_open),
         );
     let mut panel = col().fill(theme::panel()).child(header);
     if state.bottom_open {
@@ -930,12 +951,7 @@ fn problems_body(state: &IdeState) -> El {
             .child(icon(&theme::WARN, 14.0).color(color))
             .child(
                 txt(
-                    format!(
-                        "{}:{}  {}",
-                        diag.line + 1,
-                        diag.col + 1,
-                        diag.message
-                    ),
+                    format!("{}:{}  {}", diag.line + 1, diag.col + 1, diag.message),
                     theme::body(),
                     theme::text(),
                 )
@@ -946,11 +962,10 @@ fn problems_body(state: &IdeState) -> El {
             row_el = row_el.child(txt(code.clone(), theme::mono_small(), theme::faint()));
         }
         if let Some((title, _)) = &diag.fix {
-            row_el = row_el.child(
-                chip(title.clone(), true, accent).on_press(
+            row_el =
+                row_el.child(chip(title.clone(), true, accent).on_press(
                     move |state: &mut IdeState, _tx: &mut Tx| state.apply_quick_fix(index),
-                ),
-            );
+                ));
         }
         body = body.child(row_el);
     }
@@ -986,8 +1001,14 @@ fn ir_body(state: &IdeState) -> El {
                 .gap(18.0)
                 .child(kv("instructions", info.instructions.to_string()))
                 .child(kv("registers", info.registers.to_string()))
-                .child(kv("bytecode", format!("{} B (.pfc v4)", info.bytecode_bytes)))
-                .child(kv("frame hash", info.frame_hash[..info.frame_hash.len().min(16)].to_string())),
+                .child(kv(
+                    "bytecode",
+                    format!("{} B (.pfc v4)", info.bytecode_bytes),
+                ))
+                .child(kv(
+                    "frame hash",
+                    info.frame_hash[..info.frame_hash.len().min(16)].to_string(),
+                )),
         )
         .child(mono_block(info.ir_text.clone()))
 }
@@ -1034,9 +1055,8 @@ fn format_chips(state: &IdeState) -> El {
     ] {
         let active = state.export_format == format;
         row_el = row_el.child(
-            chip(format.extension().to_uppercase(), active, state.accent).on_press(
-                move |state: &mut IdeState, _tx: &mut Tx| state.export_format = format,
-            ),
+            chip(format.extension().to_uppercase(), active, state.accent)
+                .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.export_format = format),
         );
     }
     row_el
@@ -1150,19 +1170,16 @@ fn preview_canvas(
         });
     if size.0 > 0 {
         canvas = canvas.child(
-            el()
-                .size(image_w, image_h)
+            el().size(image_w, image_h)
                 .absolute(left, top)
                 .pixels(pixels),
         );
     } else {
-        canvas = canvas.child(
-            el().size(width, height).center().child(txt(
-                "No preview yet — press Render".to_string(),
-                theme::body(),
-                theme::faint(),
-            )),
-        );
+        canvas = canvas.child(el().size(width, height).center().child(txt(
+            "No preview yet — press Render".to_string(),
+            theme::body(),
+            theme::faint(),
+        )));
     }
     canvas
 }
@@ -1183,7 +1200,11 @@ fn timeline(state: &IdeState) -> Option<El> {
             .gap(10.0)
             .child(
                 icon_button(
-                    if state.playing { &theme::PAUSE } else { &theme::PLAY },
+                    if state.playing {
+                        &theme::PAUSE
+                    } else {
+                        &theme::PLAY
+                    },
                     if state.playing { "Pause" } else { "Play" },
                     state.playing,
                     state.accent,
@@ -1195,8 +1216,7 @@ fn timeline(state: &IdeState) -> Option<El> {
                 }),
             )
             .child(
-                el()
-                    .w(track_w)
+                el().w(track_w)
                     .h(22.0)
                     .center_y()
                     .cursor(Cursor::Pointer)
@@ -1207,14 +1227,12 @@ fn timeline(state: &IdeState) -> Option<El> {
                         }
                     })
                     .child(
-                        el()
-                            .w(track_w)
+                        el().w(track_w)
                             .h(5.0)
                             .radius(999.0)
                             .fill(theme::panel3())
                             .child(
-                                el()
-                                    .w((track_w * fraction).max(5.0))
+                                el().w((track_w * fraction).max(5.0))
                                     .h(5.0)
                                     .radius(999.0)
                                     .linear_gradient(
@@ -1226,7 +1244,7 @@ fn timeline(state: &IdeState) -> Option<El> {
             )
             .child(txt(
                 format!(
-                    "f {} / {} · {:.2}s · {:.0} fps",
+                    "{}/{} · {:.2}s · {:.0}fps",
                     state.frame,
                     frames,
                     state.frame as f32 / fps.max(1.0),
@@ -1294,21 +1312,26 @@ fn param_controls(state: &IdeState) -> Vec<El> {
                     .justify_between()
                     .items_center()
                     .child(txt(param.name.clone(), theme::label(), theme::text()))
-                    .child(chip(if on { "true".into() } else { "false".into() }, on, state.accent)
-                        .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
-                            if let Some(tab) = state.tabs.get_mut(state.active) {
-                                if let Some(param) = tab.params.get_mut(index) {
-                                    param.value = if param.value > 0.5 { 0.0 } else { 1.0 };
+                    .child(
+                        chip(
+                            if on { "true".into() } else { "false".into() },
+                            on,
+                            state.accent,
+                        )
+                        .on_press(
+                            move |state: &mut IdeState, _tx: &mut Tx| {
+                                if let Some(tab) = state.tabs.get_mut(state.active) {
+                                    if let Some(param) = tab.params.get_mut(index) {
+                                        param.value = if param.value > 0.5 { 0.0 } else { 1.0 };
+                                    }
                                 }
-                            }
-                            state.render_now();
-                        })),
+                                state.render_now();
+                            },
+                        ),
+                    ),
             );
         } else {
-            rows.push(kv(
-                &param.name,
-                format!("{} = {}", param.ty, param.default),
-            ));
+            rows.push(kv(&param.name, format!("{} = {}", param.ty, param.default)));
         }
     }
     rows
@@ -1321,20 +1344,15 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
     let mut resolutions = row().gap(5.0);
     for (w, h) in [(480u32, 270u32), (640, 360), (960, 540)] {
         let active = state.preview_res == (w, h);
-        resolutions = resolutions.child(
-            chip(format!("{w}x{h}"), active, accent).on_press(
-                move |state: &mut IdeState, _tx: &mut Tx| {
-                    state.preview_res = (w, h);
-                    state.render_now();
-                },
-            ),
-        );
+        resolutions = resolutions.child(chip(format!("{w}x{h}"), active, accent).on_press(
+            move |state: &mut IdeState, _tx: &mut Tx| {
+                state.preview_res = (w, h);
+                state.render_now();
+            },
+        ));
     }
     let mut sections: Vec<El> = Vec::new();
-    sections.push(section(
-        "Parameters",
-        param_controls(state),
-    ));
+    sections.push(section("Parameters", param_controls(state)));
     if let Some(hover) = &state.hover_text {
         sections.push(section(
             "Hover",
@@ -1453,7 +1471,7 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
         )
 }
 
-fn generator_card(state: &IdeState, info: &crate::engine::GeneratorInfo) -> El {
+fn generator_card(state: &IdeState, info: &super::CatalogEntry) -> El {
     let accent = state.accent;
     let selected = state.generators.selected == info.id;
     let id = info.id.to_string();
@@ -1476,12 +1494,11 @@ fn generator_card(state: &IdeState, info: &crate::engine::GeneratorInfo) -> El {
         .label(format!("Generator {}", info.name))
         .help(info.description.to_string())
         .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.select_generator(&id));
-    if let Some(thumb) = state.generators.thumbs.get(info.id) {
+    if let Some(thumb) = state.generators.thumbs.get(&info.id) {
         card = card.child(el().size(246.0, 138.0).pixels(thumb));
     } else {
         card = card.child(
-            el()
-                .size(246.0, 138.0)
+            el().size(246.0, 138.0)
                 .center()
                 .fill(theme::panel2())
                 .child(icon(&theme::PRISM, 26.0).color(theme::faint())),
@@ -1495,12 +1512,13 @@ fn generator_card(state: &IdeState, info: &crate::engine::GeneratorInfo) -> El {
                 row()
                     .justify_between()
                     .child(txt(info.name.to_string(), theme::label(), theme::text()).truncate())
-                    .child(txt(info.category.to_string(), theme::small(), accent.color())),
+                    .child(txt(
+                        info.category.to_string(),
+                        theme::small(),
+                        accent.color(),
+                    )),
             )
-            .child(
-                txt(info.description.to_string(), theme::small(), theme::faint())
-                    .truncate(),
-            ),
+            .child(txt(info.description.to_string(), theme::small(), theme::faint()).truncate()),
     )
 }
 
@@ -1510,13 +1528,33 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     let gens = &state.generators;
     // Category column
     let mut categories = col().gap(3.0).padding(10.0);
-    categories = categories.child(caption("Categories"));
+    categories = categories.child(caption("Catalog source"));
+    for source in [
+        super::CatalogSource::BuiltInRegistry,
+        super::CatalogSource::ExampleFiles,
+    ] {
+        let active = gens.catalog.source == source;
+        categories = categories.child(
+            sidebar_row(
+                &theme::PRISM,
+                source.label().to_string(),
+                String::new(),
+                active,
+                accent,
+            )
+            .key(format!("catalog-{}", source.label()))
+            .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                state.set_catalog_source(source);
+            }),
+        );
+    }
+    categories = categories.child(el().h(8.0)).child(caption("Categories"));
     let all_active = gens.category == "All";
     categories = categories.child(
         sidebar_row(
             &theme::GRID,
             "All designs".to_string(),
-            gens.infos.len().to_string(),
+            gens.catalog.entries.len().to_string(),
             all_active,
             accent,
         )
@@ -1526,16 +1564,11 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         let active = gens.category == category;
         let category_clone = category.clone();
         categories = categories.child(
-            sidebar_row(
-                &theme::PALETTE,
-                category,
-                count.to_string(),
-                active,
-                accent,
-            )
-            .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
-                state.set_generator_category(&category_clone);
-            }),
+            sidebar_row(&theme::PALETTE, category, count.to_string(), active, accent).on_press(
+                move |state: &mut IdeState, _tx: &mut Tx| {
+                    state.set_generator_category(&category_clone);
+                },
+            ),
         );
     }
     // Grid
@@ -1588,7 +1621,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                 kv("id", info.id.to_string()),
                 kv("category", info.category.to_string()),
                 kv("title", info.title.to_string()),
-                txt(info.description.to_string(), theme::small(), theme::muted()),
+                txt(info.description.clone(), theme::small(), theme::muted()).wrap(),
                 kv("keywords", info.keywords.join(", ")),
             ],
         ));
@@ -1601,8 +1634,8 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
             .iter()
             .enumerate()
             .map(|(i, hex)| {
-                let value = u32::from_str_radix(hex.trim_start_matches('#'), 16)
-                    .unwrap_or(0x888888);
+                let value =
+                    u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x888888);
                 (
                     i as f32 / (palette.hex.len().max(2) - 1) as f32,
                     Color::srgb(value),
@@ -1611,14 +1644,17 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
             .collect();
         let palette_id = palette.id.to_string();
         palette_grid = palette_grid.child(
-            el()
-                .w(76.0)
+            el().w(76.0)
                 .h(26.0)
                 .radius(7.0)
                 .linear_gradient(std::f32::consts::FRAC_PI_2, &stops)
                 .border(
                     if active { 2.0 } else { 1.0 },
-                    if active { accent.color() } else { theme::line() },
+                    if active {
+                        accent.color()
+                    } else {
+                        theme::line()
+                    },
                 )
                 .cursor(Cursor::Pointer)
                 .label(format!("Palette {}", palette.name))
@@ -1634,9 +1670,23 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         vec![palette_grid],
     ));
     let profiles = [
-        "luxury", "cinematic", "minimalist", "corporate", "futuristic", "nature",
-        "editorial", "elegant", "pastel", "vibrant", "dark-premium", "high-key",
-        "low-key", "scientific", "abstract-math", "product-display", "organic",
+        "luxury",
+        "cinematic",
+        "minimalist",
+        "corporate",
+        "futuristic",
+        "nature",
+        "editorial",
+        "elegant",
+        "pastel",
+        "vibrant",
+        "dark-premium",
+        "high-key",
+        "low-key",
+        "scientific",
+        "abstract-math",
+        "product-display",
+        "organic",
         "experimental",
     ];
     let mut profile_chips = row().gap(5.0).flex_wrap();
@@ -1650,14 +1700,12 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     );
     for profile in profiles {
         let active = gens.profile.as_deref() == Some(profile);
-        profile_chips = profile_chips.child(
-            chip(profile.to_string(), active, accent).on_press(
-                move |state: &mut IdeState, _tx: &mut Tx| {
-                    state.generators.profile = Some(profile.to_string());
-                    state.render_generator_now();
-                },
-            ),
-        );
+        profile_chips = profile_chips.child(chip(profile.to_string(), active, accent).on_press(
+            move |state: &mut IdeState, _tx: &mut Tx| {
+                state.generators.profile = Some(profile.to_string());
+                state.render_generator_now();
+            },
+        ));
     }
     detail_sections.push(section("Profile", vec![profile_chips]));
     let sliders: Vec<El> = [
@@ -1711,14 +1759,12 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         Quality::Ultra,
     ] {
         let active = gens.quality == quality;
-        quality_chips = quality_chips.child(
-            chip(format!("{quality:?}"), active, accent).on_press(
-                move |state: &mut IdeState, _tx: &mut Tx| {
-                    state.generators.quality = quality;
-                    state.render_generator_now();
-                },
-            ),
-        );
+        quality_chips = quality_chips.child(chip(format!("{quality:?}"), active, accent).on_press(
+            move |state: &mut IdeState, _tx: &mut Tx| {
+                state.generators.quality = quality;
+                state.render_generator_now();
+            },
+        ));
     }
     detail_sections.push(section("Quality", vec![quality_chips]));
 
@@ -1773,11 +1819,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                                             state.render_generator_now();
                                         }),
                                 )
-                                .child(chip(
-                                    format!("seed {}", gens.seed),
-                                    false,
-                                    accent,
-                                )),
+                                .child(chip(format!("seed {}", gens.seed), false, accent)),
                         )
                         .child(preview_canvas(
                             &gens.preview,
@@ -1790,11 +1832,11 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                             row()
                                 .items_center()
                                 .gap(8.0)
-                                .child(txt(
-                                    gens.status.clone(),
-                                    theme::small(),
-                                    theme::faint(),
-                                ).grow(1.0).truncate())
+                                .child(
+                                    txt(gens.status.clone(), theme::small(), theme::faint())
+                                        .grow(1.0)
+                                        .truncate(),
+                                )
                                 .child(
                                     primary_button(&theme::EXPORT, "Export 1920x1080", accent)
                                         .on_press(|state: &mut IdeState, _tx: &mut Tx| {
@@ -1844,10 +1886,21 @@ fn status_bar(state: &IdeState) -> El {
             row()
                 .items_center()
                 .gap(6.0)
-                .child(icon(
-                    if errors > 0 { &theme::WARN } else { &theme::CHECK },
-                    13.0,
-                ).color(if errors > 0 { theme::red() } else { theme::green() }))
+                .child(
+                    icon(
+                        if errors > 0 {
+                            &theme::WARN
+                        } else {
+                            &theme::CHECK
+                        },
+                        13.0,
+                    )
+                    .color(if errors > 0 {
+                        theme::red()
+                    } else {
+                        theme::green()
+                    }),
+                )
                 .child(txt(
                     if errors > 0 {
                         format!("{errors} error(s)")
@@ -1858,11 +1911,11 @@ fn status_bar(state: &IdeState) -> El {
                     theme::muted(),
                 )),
         )
-        .child(txt(
-            state.status.clone(),
-            theme::small(),
-            theme::muted(),
-        ).grow(1.0).truncate())
+        .child(
+            txt(state.status.clone(), theme::small(), theme::muted())
+                .grow(1.0)
+                .truncate(),
+        )
         .child(txt(caret, theme::mono_small(), theme::faint()))
         .child(txt(
             format!("{} backend", state.backend.label()),
@@ -1876,21 +1929,26 @@ fn status_bar(state: &IdeState) -> El {
         ))
 }
 
-fn overlay_shell(win_w: f32, width: f32, top: f32, card: El, dismiss: fn(&mut IdeState)) -> El {
-    el()
-        .absolute(0.0, 0.0)
-        .size(win_w, 4000.0)
+fn overlay_shell(
+    win_w: f32,
+    win_h: f32,
+    width: f32,
+    top: f32,
+    card: El,
+    dismiss: fn(&mut IdeState),
+) -> El {
+    el().absolute(0.0, 0.0)
+        .size(win_w, win_h)
         .fill(Color::BLACK.alpha(0.55))
         .modal(true, dismiss)
         .child(
-            el()
-                .absolute((win_w - width) / 2.0, top)
+            el().absolute((win_w - width) / 2.0, top)
                 .w(width)
                 .child(card),
         )
 }
 
-fn command_palette(state: &IdeState, win_w: f32) -> El {
+fn command_palette(state: &IdeState, win_w: f32, win_h: f32) -> El {
     let accent = state.accent;
     let commands = state.filtered_commands();
     let mut list = col().gap(2.0).padding(8.0);
@@ -1920,18 +1978,13 @@ fn command_palette(state: &IdeState, win_w: f32) -> El {
                 .cursor(Cursor::Pointer)
                 .key(format!("command-{id}"))
                 .label(command.title.to_string())
-                .on_press(move |state: &mut IdeState, tx: &mut Tx| {
-                    state.run_command(id, tx)
-                })
+                .on_press(move |state: &mut IdeState, tx: &mut Tx| state.run_command(id, tx))
                 .child(icon(&theme::WAND, 14.0).color(if active {
                     accent.color()
                 } else {
                     theme::faint()
                 }))
-                .child(
-                    txt(command.title.to_string(), theme::body(), theme::text())
-                        .grow(1.0),
-                )
+                .child(txt(command.title.to_string(), theme::body(), theme::text()).grow(1.0))
                 .child(txt(
                     command.hint.to_string(),
                     theme::mono_small(),
@@ -1962,32 +2015,30 @@ fn command_palette(state: &IdeState, win_w: f32) -> El {
                         .on_edit(|state: &mut IdeState| &mut state.palette_query),
                 ),
         )
-        .child(el().h(2.0).linear_gradient(
-            std::f32::consts::FRAC_PI_2,
-            theme::prism_stops(),
-        ))
+        .child(
+            el().h(2.0)
+                .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
+        )
         .child(list);
-    overlay_shell(win_w, 620.0, 96.0, card, |state: &mut IdeState| {
+    overlay_shell(win_w, win_h, 620.0, 96.0, card, |state: &mut IdeState| {
         state.palette_open = false;
     })
 }
 
-fn settings_overlay(state: &IdeState, win_w: f32, _win_h: f32) -> El {
+fn settings_overlay(state: &IdeState, win_w: f32, win_h: f32) -> El {
     let accent = state.accent;
     let mut accents = row().gap(6.0);
     for choice in [Accent::Gold, Accent::Cyan, Accent::Pink] {
         accents = accents.child(
-            chip(choice.label().to_string(), accent == choice, accent).on_press(
-                move |state: &mut IdeState, _tx: &mut Tx| state.accent = choice,
-            ),
+            chip(choice.label().to_string(), accent == choice, accent)
+                .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.accent = choice),
         );
     }
     let mut fonts = row().gap(6.0);
     for size in [12.0f32, 13.0, 14.0, 15.0] {
         fonts = fonts.child(
-            chip(format!("{size:.0}pt"), state.editor_font == size, accent).on_press(
-                move |state: &mut IdeState, _tx: &mut Tx| state.editor_font = size,
-            ),
+            chip(format!("{size:.0}pt"), state.editor_font == size, accent)
+                .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.editor_font = size),
         );
     }
     let card = col()
@@ -2021,7 +2072,7 @@ fn settings_overlay(state: &IdeState, win_w: f32, _win_h: f32) -> El {
             theme::small(),
             theme::faint(),
         ));
-    overlay_shell(win_w, 520.0, 140.0, card, |state: &mut IdeState| {
+    overlay_shell(win_w, win_h, 520.0, 140.0, card, |state: &mut IdeState| {
         state.settings_open = false;
     })
 }
@@ -2051,11 +2102,7 @@ fn completion_popup(state: &IdeState, completion: &super::Completion, win_w: f32
                     }
                     state.accept_completion();
                 })
-                .child(txt(
-                    item.label.clone(),
-                    theme::mono_small(),
-                    theme::text(),
-                ))
+                .child(txt(item.label.clone(), theme::mono_small(), theme::text()))
                 .child(
                     txt(item.detail.clone(), theme::small(), theme::faint())
                         .grow(1.0)
@@ -2066,8 +2113,7 @@ fn completion_popup(state: &IdeState, completion: &super::Completion, win_w: f32
     }
     let left = RAIL_W + if state.sidebar_open { SIDEBAR_W } else { 0.0 } + 70.0;
     let _ = win_w;
-    el()
-        .absolute(left, TOP_H + 120.0)
+    el().absolute(left, TOP_H + 120.0)
         .w(460.0)
         .radius(12.0)
         .fill(theme::panel2())
