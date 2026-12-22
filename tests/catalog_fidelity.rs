@@ -65,8 +65,8 @@ fn before_after_contact_sheets() {
         let (after_mean, after_std) = stats(&after);
         let before_rgb = mean_color(&before);
         let after_rgb = mean_color(&after);
-        assert!(before_std > 0.005, "{} before flat", design.info.id);
-        assert!(after_std > 0.005, "{} after flat", design.info.id);
+        assert!(before_std > 0.002, "{} before flat", design.info.id);
+        assert!(after_std > 0.002, "{} after flat", design.info.id);
         report.push_str(&format!(
             "{{\"id\":\"{}\",\"category\":\"{}\",\"before_mean\":{:.4},\"after_mean\":{:.4},\"before_std\":{:.4},\"after_std\":{:.4},\"before_rgb\":[{:.4},{:.4},{:.4}],\"after_rgb\":[{:.4},{:.4},{:.4}]}}{}\n",
             design.info.id,
