@@ -456,9 +456,7 @@ fn main() -> Result<()> {
             opt_level,
             format,
         } => script_compile(&file, output.as_deref(), opt_level, &format),
-        Command::Convert { file, to, output } => {
-            script_convert(&file, &to, output.as_deref())
-        }
+        Command::Convert { file, to, output } => script_convert(&file, &to, output.as_deref()),
         Command::Run {
             file,
             output,

@@ -5834,7 +5834,9 @@ pub fn framebuffer_hash(fb: &Framebuffer) -> String {
 /// export path) is included by the encoding, which can only cause
 /// an extra cache miss, never a wrong hit.
 pub fn program_ir_hash(program: &Program) -> String {
-    blake3::hash(&encode_v3_canonical(program)).to_hex().to_string()
+    blake3::hash(&encode_v3_canonical(program))
+        .to_hex()
+        .to_string()
 }
 
 /// A parameter override after validation against the declared
@@ -8414,7 +8416,11 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.pos.checked_add(n).is_none_or(|end| end > self.data.len()) {
+        if self
+            .pos
+            .checked_add(n)
+            .is_none_or(|end| end > self.data.len())
+        {
             bail!("truncated .pfc file");
         }
         let slice = &self.data[self.pos..self.pos + n];
@@ -8874,10 +8880,7 @@ fn verify_instrs(
                     bail!("invalid animation input kind {kind} (0=time, 1=frame, 2=fps)");
                 }
             }
-            Instr::Move(a, b)
-            | Instr::Neg(a, b)
-            | Instr::Not(a, b)
-            | Instr::SampleField(a, b) => {
+            Instr::Move(a, b) | Instr::Neg(a, b) | Instr::Not(a, b) | Instr::SampleField(a, b) => {
                 check(a)?;
                 check(b)?;
             }
@@ -8969,7 +8972,11 @@ fn verify_definite_init(instrs: &[Instr], registers: u16) -> Result<()> {
         return Ok(());
     }
     let words = (registers as usize).div_ceil(64).max(1);
-    if instrs.len().checked_mul(words).is_none_or(|n| n > 2_000_000) {
+    if instrs
+        .len()
+        .checked_mul(words)
+        .is_none_or(|n| n > 2_000_000)
+    {
         bail!(
             "error[E0801]: instruction stream too complex to verify              ({} instructions x {registers} registers)",
             instrs.len()
@@ -9056,7 +9063,6 @@ fn verify_definite_init(instrs: &[Instr], registers: u16) -> Result<()> {
     }
     Ok(())
 }
-
 
 // ---------------------------------------------------------------------------
 // Bytecode (.pfc) format v4 (V3 P3): sectioned, stable opcode IDs.
@@ -9192,9 +9198,8 @@ pub fn encode_format(program: &Program, format: u16) -> Result<Vec<u8>> {
 /// geometry builtins) instead of silently dropping features.
 pub fn convert_bytes(data: &[u8], to: u16) -> Result<Vec<u8>> {
     let program = decode(data)?;
-    encode_format(&program, to).map_err(|error| {
-        anyhow::anyhow!("cannot convert to .pfc v{to}: {error}")
-    })
+    encode_format(&program, to)
+        .map_err(|error| anyhow::anyhow!("cannot convert to .pfc v{to}: {error}"))
 }
 
 #[derive(Default)]
@@ -9237,18 +9242,14 @@ fn collect_constants(program: &Program) -> Vec<TypedConst> {
     let mut push = |c: TypedConst, constants: &mut Vec<TypedConst>| {
         let key = match c {
             TypedConst::Float(v) => (1u8, [v.to_bits(), 0, 0]),
-            TypedConst::Color(rgb) => (
-                2u8,
-                [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()],
-            ),
+            TypedConst::Color(rgb) => (2u8, [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()]),
         };
         if !constants.iter().any(|existing| {
             let existing_key = match existing {
                 TypedConst::Float(v) => (1u8, [v.to_bits(), 0, 0]),
-                TypedConst::Color(rgb) => (
-                    2u8,
-                    [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()],
-                ),
+                TypedConst::Color(rgb) => {
+                    (2u8, [rgb[0].to_bits(), rgb[1].to_bits(), rgb[2].to_bits()])
+                }
             };
             existing_key == key
         }) {
@@ -9277,7 +9278,7 @@ fn collect_constants(program: &Program) -> Vec<TypedConst> {
     constants
 }
 
-fn const_index(constants: &[TypedConst], needle: TypedConst) -> u32 {
+fn typed_const_index(constants: &[TypedConst], needle: TypedConst) -> u32 {
     constants
         .iter()
         .position(|c| match (*c, needle) {
@@ -9295,12 +9296,12 @@ fn encode_instr_v4(out: &mut BWriter, instr: &Instr, constants: &[TypedConst]) {
         Instr::ConstFloat(r, v) => {
             out.u8(1);
             out.u16(r);
-            out.u32(const_index(constants, TypedConst::Float(v)));
+            out.u32(typed_const_index(constants, TypedConst::Float(v)));
         }
         Instr::ConstColor(r, rgb) => {
             out.u8(2);
             out.u16(r);
-            out.u32(const_index(constants, TypedConst::Color(rgb)));
+            out.u32(typed_const_index(constants, TypedConst::Color(rgb)));
         }
         other => {
             let mut bytes = Vec::new();
@@ -9359,7 +9360,12 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
     let layer_strings: Vec<(u32, u32)> = program
         .layers
         .iter()
-        .map(|l| (intern(&l.name, &mut strings), intern(&l.blend, &mut strings)))
+        .map(|l| {
+            (
+                intern(&l.name, &mut strings),
+                intern(&l.blend, &mut strings),
+            )
+        })
         .collect();
     let module_strings: Vec<u32> = program
         .debug
@@ -9533,9 +9539,7 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
                     Some(texture) => {
                         w.u8(1);
                         w.u16(texture.registers);
-                        w.u8(
-                            u8::from(texture.has_height) | (u8::from(texture.has_albedo) << 1),
-                        );
+                        w.u8(u8::from(texture.has_height) | (u8::from(texture.has_albedo) << 1));
                         w.u32(texture.instrs.len() as u32);
                         for instr in &texture.instrs {
                             encode_instr_v4(&mut w, instr, &constants);
@@ -9651,7 +9655,10 @@ impl<'a> Reader<'a> {
         if count > cap {
             bail!("error[E0801]: {what} count {count} exceeds limit {cap} in .pfc");
         }
-        if count.checked_mul(min_entry).is_none_or(|need| need > self.remaining()) {
+        if count
+            .checked_mul(min_entry)
+            .is_none_or(|need| need > self.remaining())
+        {
             bail!("error[E0801]: truncated .pfc: {what} count {count} exceeds section size");
         }
         Ok(count)
@@ -9779,7 +9786,10 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
     }
     let section = |id: u32| -> Result<Reader<'_>> {
         match sections.get(&id) {
-            Some(bytes) => Ok(Reader { data: bytes, pos: 0 }),
+            Some(bytes) => Ok(Reader {
+                data: bytes,
+                pos: 0,
+            }),
             None => bail!("error[E0801]: .pfc v4 missing required section {id}"),
         }
     };
@@ -9813,29 +9823,28 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         r.done("limits")?;
     }
     // 3 string table (needed by every other section).
-    let strings: Vec<String> = {
-        let mut r = section(3)?;
-        let count = r.count(bl::MAX_STRINGS, 4, "strings")?;
-        let mut strings = Vec::with_capacity(count);
-        for _ in 0..count {
-            let len = r.u32()? as usize;
-            if len > bl::MAX_STRING_BYTES {
-                bail!("error[E0801]: string of {len} bytes exceeds limit in .pfc v4");
+    let strings: Vec<String> =
+        {
+            let mut r = section(3)?;
+            let count = r.count(bl::MAX_STRINGS, 4, "strings")?;
+            let mut strings = Vec::with_capacity(count);
+            for _ in 0..count {
+                let len = r.u32()? as usize;
+                if len > bl::MAX_STRING_BYTES {
+                    bail!("error[E0801]: string of {len} bytes exceeds limit in .pfc v4");
+                }
+                let bytes = r.take(len)?;
+                strings.push(String::from_utf8(bytes.to_vec()).map_err(|_| {
+                    anyhow::anyhow!("error[E0801]: invalid UTF-8 string in .pfc v4")
+                })?);
             }
-            let bytes = r.take(len)?;
-            strings.push(
-                String::from_utf8(bytes.to_vec())
-                    .map_err(|_| anyhow::anyhow!("error[E0801]: invalid UTF-8 string in .pfc v4"))?,
-            );
-        }
-        r.done("strings")?;
-        strings
-    };
+            r.done("strings")?;
+            strings
+        };
     let text = |index: u32| -> Result<String> {
-        strings
-            .get(index as usize)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("error[E0801]: string index {index} out of range in .pfc v4"))
+        strings.get(index as usize).cloned().ok_or_else(|| {
+            anyhow::anyhow!("error[E0801]: string index {index} out of range in .pfc v4")
+        })
     };
     // 2 typed constants.
     let constants: Vec<TypedConst> = {
@@ -9982,7 +9991,9 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
             bail!("error[E0801]: .pfc v4 declares textures without the texture feature flag");
         }
         if target_count > 0 && features & FEATURE_RENDER_GRAPH == 0 {
-            bail!("error[E0801]: .pfc v4 declares render targets without the render-graph feature flag");
+            bail!(
+                "error[E0801]: .pfc v4 declares render targets without the render-graph feature flag"
+            );
         }
         let particles = match r.u8()? {
             0 => None,
@@ -14050,7 +14061,10 @@ scene "LoopPalette" {
         let v4 = encode_checked(&program).expect("v4 encodes animation");
         assert_eq!(bytecode_version(&v4).unwrap(), BYTECODE_V4);
         let decoded = decode(&v4).expect("v4 decodes animation");
-        assert_eq!(decoded.animation.map(|a| (a.fps, a.frames)), Some((30.0, 12)));
+        assert_eq!(
+            decoded.animation.map(|a| (a.fps, a.frames)),
+            Some((30.0, 12))
+        );
         assert_eq!(decoded.export_sequence, program.export_sequence);
         assert_eq!(
             framebuffer_hash(&render_frame(&decoded, 7)),
@@ -14185,22 +14199,13 @@ scene "LoopPalette" {
         // Definite initialization: hand-built layer reading an
         // unwritten register must fail verification.
         let mut broken = compile(source).unwrap();
-        broken.layers[0].instrs = vec![
-            Instr::Move(1, 0),
-            Instr::StoreColor(1),
-        ];
+        broken.layers[0].instrs = vec![Instr::Move(1, 0), Instr::StoreColor(1)];
         broken.layers[0].registers = 2;
         let error = encode_checked(&broken).expect_err("uninitialized read");
-        assert!(
-            error.to_string().contains("before"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("before"), "{error}");
         // Builtin argc: sin with zero arguments rejects.
         let mut broken = compile(source).unwrap();
-        broken.layers[0].instrs = vec![
-            Instr::CallBuiltin(0, 0, [0; 4], 0),
-            Instr::StoreColor(0),
-        ];
+        broken.layers[0].instrs = vec![Instr::CallBuiltin(0, 0, [0; 4], 0), Instr::StoreColor(0)];
         broken.layers[0].registers = 1;
         assert!(encode_checked(&broken).is_err(), "builtin argc");
     }
