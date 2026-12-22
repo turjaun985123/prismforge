@@ -1,0 +1,52 @@
+// Hex Mosaic — Hexagonal mosaic tiles in graduated color.
+// Category: geometric · Default palette: mediterranean-coast
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run hex-mosaic.pf`, or render it by id with
+// `prismforge generate hex-mosaic` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let scale = 8.0;
+            let px = (u - 0.5) * aspect * scale;
+            let py = (v - 0.5) * scale;
+            let rx = 1.0;
+            let ry = 1.7320508;
+            let ax = (px % rx) - rx * 0.5;
+            let ay = (py % ry) - ry * 0.5;
+            let bx = ((px - rx * 0.5) % rx) - rx * 0.5;
+            let by = ((py - ry * 0.5) % ry) - ry * 0.5;
+            var _t14 = (ax, ay);
+    if !(ax * ax + ay * ay < bx * bx + by * by) { _t14 = (bx, by); }
+            let gvx = _t14.x;
+            let gvy = _t14.y;
+            let d = max((abs(gvx) * 0.866 + abs(gvy) * 0.5), abs(gvy));
+            let cell = hash2(vec2(round(((px - gvx) / rx)), round(((py - gvy) / ry))));
+            let grad = clamp(u * 0.6 + v * 0.4, 0.0, 1.0);
+            var color = gradient(main, clamp(grad * 0.7 + cell * 0.3, 0.0, 1.0));
+            color = mix(color, gradient(main, 0.95), smoothstep(0.03, 0.0, abs((d - 0.5))));
+    return color;
+}
+
+scene "Hex Mosaic" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0B2A4A, #14608F, #3FA7C4, #F2E3C6, #FFF9EC }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "hex-mosaic";
+        name "Hex Mosaic";
+        category "geometric";
+        description "Hexagonal mosaic tiles in graduated color.";
+        default_palette "mediterranean-coast";
+        title "Hexagonal Mosaic Tiles Geometric Pattern";
+        keywords ["hexagon", "mosaic", "tiles", "geometric", "pattern", "decorative"];
+    }
+    export "hex-mosaic.png";
+}

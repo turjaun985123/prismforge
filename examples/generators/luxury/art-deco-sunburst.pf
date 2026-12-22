@@ -1,0 +1,46 @@
+// Art Deco Sunburst — Art deco sunburst rays with gold arcs and geometric fan.
+// Category: luxury · Default palette: obsidian-gold
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run art-deco-sunburst.pf`, or render it by id with
+// `prismforge generate art-deco-sunburst` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let px = (u - 0.5) * aspect;
+    let py = v - 0.92;
+    let r = length(vec2(px, py));
+    let theta = atan2(py, px);
+    let rays = smoothstep(0.25, 0.75, sin((theta * 24.0)) * 0.5 + 0.5);
+    let arcs = smoothstep(0.92, 1.0, fract((r * 7.0)));
+    let fan = smoothstep(0.85, 0.80, r);
+    var color = gradient(main, 0.05);
+    color = mix(color, gradient(main, 0.35), rays * fan * 0.8);
+    color = color + gradient(main, 0.90) * arcs * fan * 0.8;
+    color = color + gradient(main, 0.85) * smoothstep(0.16, 0.13, r) * 0.9;
+
+    return color;
+}
+
+scene "Art Deco Sunburst" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #050505, #171717, #503A16, #B88A36, #EDCC78, #FFF1C6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "art-deco-sunburst";
+        name "Art Deco Sunburst";
+        category "luxury";
+        description "Art deco sunburst rays with gold arcs and geometric fan.";
+        default_palette "obsidian-gold";
+        title "Art Deco Sunburst Gold Geometric Background";
+        keywords ["art deco", "sunburst", "gold", "geometric", "vintage", "luxury"];
+    }
+    export "art-deco-sunburst.png";
+}

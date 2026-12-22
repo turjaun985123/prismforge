@@ -1,0 +1,46 @@
+// Caustics Pool — Swimming pool caustics light patterns on blue floor.
+// Category: optical · Default palette: ocean-turquoise
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run caustics-pool.pf`, or render it by id with
+// `prismforge generate caustics-pool` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var p = (u * aspect * 3.0, v * 3.0);
+    var caustic = 0.0;
+    for i in 0..4 {
+        let fi = float(i);
+        let warp = fbm(vec2(p.0 + fi * 3.1, p.1 + fi * 1.7), 3.0);
+        p.0 += (warp - 0.5) * 0.9;
+        p.1 += (fbm(vec2(p.1, p.0), 3.0, 51717.0) - 0.5) * 0.9;
+        let cell = voronoi(vec2(p.0 * 1.6, p.1 * 1.6), 51717.0 + float(i));
+        caustic += smoothstep(0.10, 0.0, cell.1 - cell.0) * (1.0 - fi * 0.18);
+    }
+    var color = gradient(main, clamp(0.45 - v * 0.2, 0.0, 1.0));
+    color = color + gradient(main, 0.97) * clamp(caustic, 0.0, 1.0) * 0.75;
+    return color;
+}
+
+scene "Caustics Pool" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #012A36, #065A73, #0E9BB5, #4FD8D2, #D8FFF6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "caustics-pool";
+        name "Caustics Pool";
+        category "optical";
+        description "Swimming pool caustics light patterns on blue floor.";
+        default_palette "ocean-turquoise";
+        title "Pool Caustics Light Pattern Water Background";
+        keywords ["caustics", "pool", "water light", "swimming", "pattern", "blue"];
+    }
+    export "caustics-pool.png";
+}

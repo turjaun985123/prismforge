@@ -1,0 +1,103 @@
+// Julia Sapphire — High-detail Julia fractal with orbit traps, smooth  escape coloring and sapphire-inspired gradients.
+// Category: optical · Default palette: sapphire-gold
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run julia-sapphire.pf`, or render it by id with
+// `prismforge generate julia-sapphire` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    // Seed picks a point near the classic dendrite/spiral family.
+    let family = [
+        vec2(-0.800, 0.156),
+        vec2(-0.701, 0.270),
+        vec2(-0.835, -0.232),
+        vec2(0.285, 0.010),
+        vec2(-0.726, 0.188),
+    ];
+    let pick = int((hash2(vec2(5.0, 9.0)) * 5.0));
+    let _t4 = family[pick];
+    let cx = _t4.x;
+    let cy = _t4.y;
+    let zoom = 1.18;
+    var zx = (u - 0.5) * aspect * 2.0 * zoom;
+    var zy = (v - 0.5) * 2.0 * zoom;
+    let max_iter = 190;
+    var iter = 0;
+    var trap = 1000000000.0;
+    while iter < max_iter budget 512 {
+        let x2 = zx * zx;
+        let y2 = zy * zy;
+        if x2 + y2 > 256.0 {
+            break;
+        }
+        trap = min(trap, length(vec2((zx - 0.35), zy + 0.2)));
+        zy = 2.0 * zx * zy + cy;
+        zx = x2 - y2 + cx;
+        iter += 1;
+    }
+    if iter >= max_iter {
+        // Interior: deep sapphire with a faint trap glow at the rim.
+        let rim = smoothstep(0.30, 0.02, trap);
+        return gradient(main, 0.05) + gradient(main, 0.62) * rim * 0.30;
+    }
+    // Smooth escape count.
+    let mag = max(sqrt((zx * zx + zy * zy)), 1.0001);
+    let smooth = float(iter) + 1.0 - max((log(log(mag)) / 0.6931472), 0.0);
+    let band = fract((smooth * 0.055));
+    let depth = clamp(pow((smooth / 46.0), 0.55), 0.0, 1.0);
+    let t = clamp(0.06 + depth * 0.55 + band * 0.34, 0.0, 1.0);
+    var color = gradient(main, t) * (0.55 + depth * 0.85);
+    // Orbit-trap golden filaments.
+    let filament = smoothstep(0.16, 0.015, trap) * complexity;
+    color = mix(color, gradient(main, 0.93) * 1.3, filament * 0.8);
+    return color;
+}
+
+scene "Julia Sapphire" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #030B24, #0A2A6B, #1450B4, #C9962E, #FFE9A8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "julia-sapphire";
+        name "Julia Sapphire";
+        category "optical";
+        description "High-detail Julia fractal with orbit traps, smooth  escape coloring and sapphire-inspired gradients.";
+        default_palette "sapphire-gold";
+        title "Sapphire Julia Fractal with Golden Orbit Trap Highlights";
+        keywords ["julia set", "fractal", "sapphire", "mathematical", "abstract", "blue", "gold", "spiral", "complex", "background", "science", "geometry", "infinite", "pattern", "wallpaper", "digital art", "recursive", "elegant", "dark", "glow"];
+    }
+    export "julia-sapphire.png";
+}

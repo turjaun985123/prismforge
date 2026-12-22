@@ -1,0 +1,46 @@
+// Emerald Facets — Cut emerald gemstone facets with deep green planes and bright edge reflections.
+// Category: luxury · Default palette: emerald-luxury
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run emerald-facets.pf`, or render it by id with
+// `prismforge generate emerald-facets` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let scale = 3.2;
+    let _t6 = voronoi(vec2(u * aspect * scale, v * scale));
+    let f1 = _t6.x;
+    let f2 = _t6.y;
+    let plane = _t6.z;
+    let depth = fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0, 56983.0);
+    let edge = smoothstep(0.015, 0.07, f2 - f1);
+    let t = clamp(0.08 + plane * 0.62 + depth * 0.30, 0.0, 1.0);
+    var color = gradient(main, t) * (0.30 + edge * 0.90);
+    color = color + gradient(main, 0.97) * smoothstep(0.75, 0.95, plane) * edge * 0.30;
+    let sparkle = hash2(vec2((u * 900.0), (v * 900.0)), 22946.0);
+    color = color + gradient(main, 1.0) * smoothstep(0.997, 1.0, sparkle) * 0.8;
+    return color;
+}
+
+scene "Emerald Facets" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #001713, #003D33, #00785F, #10B794, #8DE4C0, #ECFFF7 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "emerald-facets";
+        name "Emerald Facets";
+        category "luxury";
+        description "Cut emerald gemstone facets with deep green planes and bright edge reflections.";
+        default_palette "emerald-luxury";
+        title "Emerald Gemstone Facets Luxury Background";
+        keywords ["emerald", "gemstone", "facets", "luxury", "green crystal", "jewelry background"];
+    }
+    export "emerald-facets.png";
+}

@@ -1,0 +1,50 @@
+// Star Pattern — Eight-fold geometric star lattice pattern with gold linework on deep ground.
+// Category: geometric · Default palette: obsidian-gold
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run star-pattern.pf`, or render it by id with
+// `prismforge generate star-pattern` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let scale = 4.0;
+    let px = (fract((u * aspect * scale)) - 0.5) * 2.0;
+    let py = (fract((v * scale)) - 0.5) * 2.0;
+    let r = length(vec2(px, py));
+    let theta = atan2(py, px);
+    let star = abs(cos((theta * 4.0)));
+    let star_r = 0.42 + star * 0.30;
+    let outline = smoothstep(0.035, 0.012, abs((r - star_r)));
+    let inner = smoothstep(0.03, 0.01, abs((r - 0.30)));
+    let diamond = smoothstep(0.03, 0.01, abs(((abs(px) + abs(py)) - 0.95)));
+    let dot = smoothstep(0.07, 0.05, r);
+    let lines = max(max(max(outline, inner), diamond * 0.8), dot);
+    let cell = hash2(vec2(floor((u * aspect * scale)), floor((v * scale))));
+    var color = gradient(main, 0.04 + cell * 0.05);
+    color = mix(color, gradient(main, 0.30), smoothstep(star_r, star_r - 0.05, r) * 0.5);
+    color = color + gradient(main, 0.88) * lines * 0.85;
+    return color;
+}
+
+scene "Star Pattern" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #050505, #171717, #503A16, #B88A36, #EDCC78, #FFF1C6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "star-pattern";
+        name "Star Pattern";
+        category "geometric";
+        description "Eight-fold geometric star lattice pattern with gold linework on deep ground.";
+        default_palette "obsidian-gold";
+        title "Geometric Star Pattern Ornamental Background";
+        keywords ["star pattern", "geometric", "ornamental", "lattice", "gold pattern", "decorative"];
+    }
+    export "star-pattern.png";
+}

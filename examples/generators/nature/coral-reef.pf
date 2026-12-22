@@ -1,0 +1,46 @@
+// Coral Reef — Branching coral reef silhouettes in turquoise water.
+// Category: nature · Default palette: ocean-turquoise
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run coral-reef.pf`, or render it by id with
+// `prismforge generate coral-reef` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let rays =
+        pow((0.5 + 0.5 * sin(((u * aspect * 3.0 + v * 1.5) * 6.2831855))), 3.0);
+    var color = gradient(main, clamp(0.72 - v * 0.55, 0.0, 1.0)) * (0.85 + rays * 0.3);
+    for i in 0..4 {
+        let fi = float(i);
+        let ridge = 0.55
+            + fi * 0.12
+            + (ridged(vec2(u * (2.5 + fi * 1.5), fi * 7.0), 4.0, 49194.0 + float(i)) - 0.5)
+                * 0.22;
+        let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
+        color = mix(color, gradient(main, 0.18 + fi * 0.13), cover);
+    }
+    return color;
+}
+
+scene "Coral Reef" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #012A36, #065A73, #0E9BB5, #4FD8D2, #D8FFF6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "coral-reef";
+        name "Coral Reef";
+        category "nature";
+        description "Branching coral reef silhouettes in turquoise water.";
+        default_palette "ocean-turquoise";
+        title "Coral Reef Underwater Ocean Nature Background";
+        keywords ["coral reef", "underwater", "ocean", "marine", "tropical", "nature"];
+    }
+    export "coral-reef.png";
+}

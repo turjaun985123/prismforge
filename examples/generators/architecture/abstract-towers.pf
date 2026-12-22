@@ -1,0 +1,278 @@
+// Abstract Towers — Minimal abstract tower blocks with soft shadows on a studio ground.
+// Category: architecture · Default palette: industrial-steel
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run abstract-towers.pf`, or render it by id with
+// `prismforge generate abstract-towers` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// --- Ray-marched SDF scene -------------------------------------
+// The scene is a pure function map_scene(p) -> Hit (distance +
+// material), marched per pixel with soft shadows, ambient
+// occlusion and a small PBR-flavoured lighting model. Edit
+// map_scene to reshape the design; camera/background/fog are
+// plain values below.
+struct Hit {
+    d: float,
+    t: float,
+    roughness: float,
+    metalness: float,
+    emissive: float,
+}
+
+fn hit(d: float, t: float, roughness: float, metalness: float) -> Hit {
+    return Hit { d: d, t: t, roughness: roughness, metalness: metalness, emissive: 0.0 };
+}
+
+fn hit_glow(d: float, t: float, emissive: float) -> Hit {
+    return Hit { d: d, t: t, roughness: 0.4, metalness: 0.0, emissive: emissive };
+}
+
+fn union_hit(a: Hit, b: Hit) -> Hit {
+    if a.d < b.d { return a; }
+    return b;
+}
+
+fn smooth_union_hit(a: Hit, b: Hit, k: float) -> Hit {
+    let h = clamp(0.5 + 0.5 * (b.d - a.d) / k, 0.0, 1.0);
+    let d = b.d * (1.0 - h) + a.d * h - k * h * (1.0 - h);
+    var m = b;
+    if h > 0.5 { m = a; }
+    m.d = d;
+    return m;
+}
+
+fn subtract_hit(a: Hit, b: Hit) -> Hit {
+    if -b.d > a.d {
+        var m = a;
+        m.d = -b.d;
+        return m;
+    }
+    return a;
+}
+
+fn intersect_hit(a: Hit, b: Hit) -> Hit {
+    if a.d > b.d { return a; }
+    return b;
+}
+
+fn vabs(p: vec3) -> vec3 {
+    return vec3(abs(p.x), abs(p.y), abs(p.z));
+}
+
+fn max_comp(p: vec3) -> float {
+    return max(max(p.x, p.y), p.z);
+}
+
+fn sphere3(p: vec3, r: float) -> float {
+    return length(p) - r;
+}
+
+fn box3(p: vec3, b: vec3) -> float {
+    let q = vabs(p) - b;
+    return length(vec3(max(q.x, 0.0), max(q.y, 0.0), max(q.z, 0.0))) + min(max_comp(q), 0.0);
+}
+
+fn round_box3(p: vec3, b: vec3, r: float) -> float {
+    return box3(p, b) - r;
+}
+
+fn torus3(p: vec3, major: float, minor: float) -> float {
+    let q = length(vec2(length(vec2(p.x, p.z)) - major, p.y));
+    return q - minor;
+}
+
+fn cylinder3(p: vec3, h: float, r: float) -> float {
+    return max(length(vec2(p.x, p.z)) - r, abs(p.y) - h);
+}
+
+fn capsule3(p: vec3, a: vec3, b: vec3, r: float) -> float {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.000001), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+
+fn octahedron3(p: vec3, s: float) -> float {
+    let q = vabs(p);
+    return (q.x + q.y + q.z - s) * 0.57735027;
+}
+
+fn cone3(p: vec3, h: float, r: float) -> float {
+    let q = length(vec2(p.x, p.z));
+    let d1 = q - r * (1.0 - (p.y + h) / (2.0 * h));
+    let d2 = abs(p.y) - h;
+    return max(d1, d2);
+}
+
+fn rot_x(p: vec3, angle: float) -> vec3 {
+    let s = sin(angle);
+    let c = cos(angle);
+    return vec3(p.x, c * p.y - s * p.z, s * p.y + c * p.z);
+}
+
+fn rot_y(p: vec3, angle: float) -> vec3 {
+    let s = sin(angle);
+    let c = cos(angle);
+    return vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+}
+
+fn rot_z(p: vec3, angle: float) -> vec3 {
+    let s = sin(angle);
+    let c = cos(angle);
+    return vec3(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+}
+
+fn map_scene(p: vec3) -> Hit {
+    var scene = ground(p, 0.80);
+    for i in 0..14 {
+        let x = (hash2(vec2(float(i), 3.0)) - 0.5) * 7.0;
+        let z = -hash2(vec2(float(i), 5.0)) * 5.0 + 0.5;
+        let h = 0.6 + hash2(vec2(float(i), 7.0)) * 2.6;
+        let w = 0.32 + hash2(vec2(float(i), 11.0)) * 0.4;
+        let tower = hit(round_box3(p - vec3(x, h * 0.5, z), vec3(w, h * 0.5, w), 0.03), 0.25 + hash2(vec2(float(i), 13.0)) * 0.45, 0.6, 0.1);
+        scene = union_hit(scene, tower);
+    }
+    return scene;
+}
+
+fn camera_eye() -> vec3 { return vec3(2.6, 2.4, 6.4); }
+fn camera_target() -> vec3 { return vec3(0.0, 1.0, -1.0); }
+fn camera_fov() -> float { return 42.0; }
+fn fog_density() -> float { return 0.012; }
+
+fn background_color(dir: vec3) -> color {
+    let t = clamp(0.5 + dir.y * 0.9, 0.0, 1.0);
+    return gradient(main, 0.08 + t * 0.45);
+}
+
+fn sdf_normal(p: vec3) -> vec3 {
+    let e = 0.0015;
+    let k1 = vec3(1.0, -1.0, -1.0);
+    let k2 = vec3(-1.0, -1.0, 1.0);
+    let k3 = vec3(-1.0, 1.0, -1.0);
+    let k4 = vec3(1.0, 1.0, 1.0);
+    return normalize(k1 * map_scene(p + k1 * e).d
+        + k2 * map_scene(p + k2 * e).d
+        + k3 * map_scene(p + k3 * e).d
+        + k4 * map_scene(p + k4 * e).d);
+}
+
+fn soft_shadow(origin: vec3, dir: vec3) -> float {
+    var result = 1.0;
+    var t = 0.03;
+    for i in 0..22 {
+        let d = map_scene(origin + dir * t).d;
+        if d < 0.001 {
+            return 0.0;
+        }
+        result = min(result, 14.0 * d / t);
+        t += clamp(d, 0.02, 0.35);
+        if t > 9.0 {
+            break;
+        }
+    }
+    return clamp(result, 0.0, 1.0);
+}
+
+fn ambient_occlusion(p: vec3, n: vec3) -> float {
+    var occlusion = 0.0;
+    var weight = 1.0;
+    for i in 1..6 {
+        let dist = 0.03 * float(i);
+        let d = map_scene(p + n * dist).d;
+        occlusion += max(dist - d, 0.0) * weight;
+        weight *= 0.72;
+    }
+    return clamp(1.0 - occlusion * 2.4, 0.0, 1.0);
+}
+
+fn shade(u: float, v: float) -> color {
+    let eye = camera_eye();
+    let target = camera_target();
+    let forward = normalize(target - eye);
+    let right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    let up = cross(right, forward);
+    let focal = 1.0 / tan(camera_fov() * 0.008726646);
+    let ndc_x = (u - 0.5) * 2.0 * aspect;
+    let ndc_y = (0.5 - v) * 2.0;
+    let dir = normalize(forward * focal + right * ndc_x + up * ndc_y);
+
+    var t = 0.05;
+    var material = hit(0.0, 0.0, 0.5, 0.0);
+    var found = 0.0;
+    for i in 0..88 {
+        let p = eye + dir * t;
+        let h = map_scene(p);
+        if h.d < 0.0012 * max(t, 1.0) {
+            material = h;
+            found = 1.0;
+            break;
+        }
+        t += h.d * 0.92;
+        if t > 40.0 {
+            break;
+        }
+    }
+
+    let background = background_color(dir);
+    if found < 0.5 {
+        return background;
+    }
+    let p = eye + dir * t;
+    let n = sdf_normal(p);
+    let albedo = gradient(main, material.t);
+    let view = dir * -1.0;
+
+    // Key light angle varies a little with the seed.
+    let light_angle = (hash2(vec2(7.0, 13.0)) - 0.5) * 0.7;
+    let key_dir = normalize(rot_y(vec3(0.55, 0.85, 0.45), light_angle));
+    let fill_dir = normalize(vec3(-0.7, 0.25, 0.35));
+    let shadow = soft_shadow(p + n * 0.01, key_dir);
+    let ao = ambient_occlusion(p, n);
+
+    let diffuse_key = max(dot(n, key_dir), 0.0) * shadow;
+    let diffuse_fill = max(dot(n, fill_dir), 0.0) * 0.35;
+    let sky = 0.30 + 0.30 * (n.y * 0.5 + 0.5);
+
+    let half = normalize(key_dir + view);
+    let shininess = 8.0 + (1.0 - material.roughness) * 140.0;
+    let specular = pow(max(dot(n, half), 0.0), shininess)
+        * shadow
+        * (0.25 + material.metalness * 1.1)
+        * (1.0 - material.roughness * 0.7);
+
+    let fresnel = pow(1.0 - max(dot(n, view), 0.0), 3.0);
+    let env_t = clamp(0.35 + n.y * 0.55, 0.0, 1.0);
+    let reflection = gradient(main, env_t) * fresnel * (0.15 + material.metalness * 0.85);
+
+    let light = sky * ao + diffuse_key * 1.15 + diffuse_fill;
+    var color = albedo * light * (1.0 - material.metalness * 0.45)
+        + gradient(main, 0.97) * specular
+        + reflection
+        + albedo * material.emissive;
+
+    let fog_amount = 1.0 - exp(-t * fog_density());
+    color = mix(color, background, clamp(fog_amount, 0.0, 1.0));
+    return color;
+}
+
+scene "Abstract Towers" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #101216, #2A2E35, #4E565F, #8B95A1, #DDE3E8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "abstract-towers";
+        name "Abstract Towers";
+        category "architecture";
+        description "Minimal abstract tower blocks with soft shadows on a studio ground.";
+        default_palette "industrial-steel";
+        title "Abstract Architecture Towers Minimal Background";
+        keywords ["architecture", "towers", "minimal", "blocks", "geometric", "city abstract"];
+    }
+    export "abstract-towers.png";
+}

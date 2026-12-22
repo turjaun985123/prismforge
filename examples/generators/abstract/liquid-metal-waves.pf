@@ -1,0 +1,39 @@
+// Liquid Metal Waves — Liquid metal surface waves with mirror highlights.
+// Category: abstract · Default palette: graphite-silver
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run liquid-metal-waves.pf`, or render it by id with
+// `prismforge generate liquid-metal-waves` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let h = fbm(vec2(u * aspect * 2.2, v * 2.2), 5.0);
+    let slope = fbm(vec2(u * aspect * 2.2 + 0.08, v * 2.2), 5.0) - h;
+    let env = clamp(0.5 + slope * 9.0 + (v - 0.5) * 0.4, 0.0, 1.0);
+    var color = gradient(main, env);
+    color = color + gradient(main, 0.99) * smoothstep(0.92, 1.0, env) * 0.6;
+    return color;
+}
+
+scene "Liquid Metal Waves" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0B0C0E, #23262B, #565D66, #A7B0BA, #EEF2F5 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "liquid-metal-waves";
+        name "Liquid Metal Waves";
+        category "abstract";
+        description "Liquid metal surface waves with mirror highlights.";
+        default_palette "graphite-silver";
+        title "Liquid Metal Waves Chrome Abstract Background";
+        keywords ["liquid metal", "chrome", "waves", "metallic", "abstract", "reflective"];
+    }
+    export "liquid-metal-waves.png";
+}

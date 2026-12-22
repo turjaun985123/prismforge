@@ -1,0 +1,85 @@
+// Star Cluster — Dense globular star cluster of accumulated particles fading into deep space.
+// Category: cosmic · Default palette: midnight-navy
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run star-cluster.pf`, or render it by id with
+// `prismforge generate star-cluster` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, 0.01) * 0.65;
+    color = color
+        + gradient(main, 0.95)
+            * star_field(u, v, 70.0, 0.99, 49413.0)
+            * 0.7;
+    let d = field_sample(density, vec2(u, v));
+    color = color + gradient(main, 0.55) * d * 1.5;
+    color = color + gradient(main, 0.95) * pow(d, 1.8) * 1.2;
+    return color;
+}
+
+scene "Star Cluster" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #02061A, #0A1B3D, #173A73, #3D6FB4, #B9D2F2 }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..22000 {
+                // Plummer-like radial falloff.
+                let t = hash2(vec2(float(i), 13.0));
+                let r = 0.85 * sqrt((t / (1.0 - t * 0.92))) / 3.2;
+                let angle = hash2(vec2(float(i), 17.0)) * 6.2831855;
+                let x = 0.5 + cos(angle) * r / max(aspect, 0.6);
+                let y = 0.5 + sin(angle) * r;
+                let brightness = 0.3 + pow(hash2(vec2(float(i), 19.0)), 2.0) * 1.6;
+                emit(vec2(x, y), 1.3, brightness * 0.10);
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "star-cluster";
+        name "Star Cluster";
+        category "cosmic";
+        description "Dense globular star cluster of accumulated particles fading into deep space.";
+        default_palette "midnight-navy";
+        title "Globular Star Cluster Deep Space Background";
+        keywords ["star cluster", "globular", "space", "stars", "deep space", "cosmic background"];
+    }
+    export "star-cluster.png";
+}

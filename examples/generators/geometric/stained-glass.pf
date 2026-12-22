@@ -1,0 +1,46 @@
+// Stained Glass — Stained glass voronoi panes with dark lead lines and luminous color variation.
+// Category: geometric · Default palette: orchid-bloom
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run stained-glass.pf`, or render it by id with
+// `prismforge generate stained-glass` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let scale = 6.0;
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let _t9 = voronoi(vec2(gx, gy));
+    let f1 = _t9.x;
+    let f2 = _t9.y;
+    let cell = _t9.z;
+    let glow = fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0, 24841.0);
+    let t = clamp(0.08 + cell * 0.84, 0.0, 1.0);
+    let lead = smoothstep(0.018, 0.045, f2 - f1);
+    var color = gradient(main, t) * (0.35 + lead * 0.85) * (0.75 + glow * 0.55);
+    color = color + gradient(main, t) * smoothstep(0.25, 0.0, f1) * 0.35;
+    return color;
+}
+
+scene "Stained Glass" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #2A0A2E, #6B1E6E, #B84FA8, #F0A6D8, #FFF0F8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "stained-glass";
+        name "Stained Glass";
+        category "geometric";
+        description "Stained glass voronoi panes with dark lead lines and luminous color variation.";
+        default_palette "orchid-bloom";
+        title "Stained Glass Colorful Window Pattern Background";
+        keywords ["stained glass", "voronoi", "colorful", "window", "mosaic", "decorative background"];
+    }
+    export "stained-glass.png";
+}

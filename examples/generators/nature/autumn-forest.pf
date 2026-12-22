@@ -1,0 +1,45 @@
+// Autumn Forest — Autumn forest layers in amber and crimson with falling leaves.
+// Category: nature · Default palette: terracotta-earth
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run autumn-forest.pf`, or render it by id with
+// `prismforge generate autumn-forest` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.78 - v * 0.5, 0.0, 1.0));
+    for i in 0..5 {
+        let fi = float(i);
+        let ridge = 0.30
+            + fi * 0.14
+            + (fbm(vec2(u * (2.0 + fi), fi * 9.0), 4.0, 41072.0 + float(i)) - 0.5) * 0.14;
+        let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
+        let canopy = noise(vec2(u * aspect * (13.0 + fi * 5.0), v * 13.0), 51856.0);
+        let t = clamp(0.30 + fi * 0.10 + canopy * 0.35, 0.0, 1.0);
+        color = mix(color, gradient(main, t), cover);
+    }
+    return color;
+}
+
+scene "Autumn Forest" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #2B140D, #6E2F1B, #B45A32, #D98E5F, #F2D5B8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "autumn-forest";
+        name "Autumn Forest";
+        category "nature";
+        description "Autumn forest layers in amber and crimson with falling leaves.";
+        default_palette "terracotta-earth";
+        title "Autumn Forest Fall Colors Nature Background";
+        keywords ["autumn", "forest", "fall colors", "leaves", "nature", "season"];
+    }
+    export "autumn-forest.png";
+}

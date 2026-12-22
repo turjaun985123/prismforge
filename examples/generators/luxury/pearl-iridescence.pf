@@ -1,0 +1,42 @@
+// Pearl Iridescence — Mother-of-pearl thin-film iridescence with soft flowing color bands.
+// Category: luxury · Default palette: holographic-pearl
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run pearl-iridescence.pf`, or render it by id with
+// `prismforge generate pearl-iridescence` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let px = (u - 0.5) * aspect;
+    let warp = fbm(vec2(px * 1.8 + 4.0, v * 1.8), 4.0);
+    let film = (px * 2.2 + v * 3.1 + warp * 5.0) * 6.2831855;
+    let band = 0.5 + 0.5 * sin(film);
+    let sheen = pow((0.5 + 0.5 * sin((film * 0.5 + 1.3))), 3.0);
+    var color = gradient(main, 0.25 + band * 0.62);
+    color = mix(color, gradient(main, 0.98), sheen * 0.45);
+    let grain = noise(vec2(u * aspect * 160.0, v * 160.0), 25249.0);
+    return color * (0.96 + grain * 0.07);
+}
+
+scene "Pearl Iridescence" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #2A2E4A, #6E7FB8, #B8C9F2, #F2C9E8, #FFFDF5 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "pearl-iridescence";
+        name "Pearl Iridescence";
+        category "luxury";
+        description "Mother-of-pearl thin-film iridescence with soft flowing color bands.";
+        default_palette "holographic-pearl";
+        title "Pearl Iridescent Mother of Pearl Background";
+        keywords ["pearl", "iridescent", "mother of pearl", "opal", "pastel", "elegant background"];
+    }
+    export "pearl-iridescence.png";
+}

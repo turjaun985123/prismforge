@@ -1,0 +1,44 @@
+// Champagne Foil — Crumpled champagne gold leaf with faceted reflections and dark seams, a luxury material background.
+// Category: luxury · Default palette: champagne-beige
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run champagne-foil.pf`, or render it by id with
+// `prismforge generate champagne-foil` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let _t5 = voronoi(vec2(u * aspect * 5.0, v * 5.0));
+    let f1 = _t5.x;
+    let f2 = _t5.y;
+    let cell = _t5.z;
+    let facet = 0.35 + cell * 0.65;
+    let seam = smoothstep(0.02, 0.10, f2 - f1);
+    let crease = ridged(vec2(u * aspect * 9.0, v * 9.0), 4.0, 49898.0);
+    let light = clamp(facet * (0.55 + crease * 0.7), 0.0, 1.0);
+    var color = gradient(main, 0.18 + light * 0.72) * (0.35 + seam * 0.85);
+    color = color + gradient(main, 0.99) * smoothstep(0.86, 0.98, crease) * 0.35 * seam;
+    return color;
+}
+
+scene "Champagne Foil" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #5E4332, #AF8966, #DBC19D, #F5E2C7, #FFF8ED }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "champagne-foil";
+        name "Champagne Foil";
+        category "luxury";
+        description "Crumpled champagne gold leaf with faceted reflections and dark seams, a luxury material background.";
+        default_palette "champagne-beige";
+        title "Crumpled Champagne Gold Foil Texture Background";
+        keywords ["gold foil", "champagne-beige", "luxury texture", "metallic", "crumpled", "premium background"];
+    }
+    export "champagne-foil.png";
+}

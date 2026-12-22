@@ -1,0 +1,110 @@
+// Violet Nebula — Multi-scale volumetric-inspired cosmic gas clouds with  glowing violet emission regions, dust lanes and stars.
+// Category: cosmic · Default palette: cosmic-violet
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run violet-nebula.pf`, or render it by id with
+// `prismforge generate violet-nebula` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    let px = (u - 0.5) * aspect * 2.0;
+    let py = (v - 0.5) * 2.0;
+    let _t3 = domain_warp(vec2(px * 1.3, py * 1.3), 1.6);
+    let wx = _t3.x;
+    let wy = _t3.y;
+    let density = fbm(vec2(wx * 1.8, wy * 1.8), 6.0, 56853.0);
+    let detail = fbm(vec2(wx * 5.0 + 7.0, wy * 5.0), 5.0, 56854.0);
+    let gas = clamp((density * 0.78 + detail * 0.42 - 0.40) * 1.9, 0.0, 1.0);
+    var color = gradient(main, 0.01 + gas * 0.50) * (0.55 + gas * 0.65);
+    // Bright emission cores where ridged field crests inside dense gas.
+    let core_field = ridged(vec2(wx * 2.6, wy * 2.6), 5.0, 49198.0);
+    let core = smoothstep(0.78, 0.98, core_field) * gas;
+    color = color + gradient(main, 0.85) * core * 1.1 * complexity;
+    // Dark dust lanes carved through the gas.
+    let dust = smoothstep(
+        0.62,
+        0.85,
+        fbm(vec2(wx * 3.2 + 13.0, wy * 3.2), 5.0, 53335.0),
+    );
+    color = color * (1.0 - dust * gas * 0.55);
+    // Two star populations, dimmed inside dense gas.
+    let stars = star_field(u, v, 55.0, 0.16, 22434.0)
+        + 0.7 * star_field(u, v, 120.0, 0.10, 22451.0);
+    color = color
+        + rgb(0.9, 0.93, 1.0) * (stars * 0.5 * (1.0 - gas * 0.55) * complexity);
+    return color;
+}
+
+scene "Violet Nebula" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #040417, #230B52, #661AAB, #BD55EC, #F2CBFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "violet-nebula";
+        name "Violet Nebula";
+        category "cosmic";
+        description "Multi-scale volumetric-inspired cosmic gas clouds with  glowing violet emission regions, dust lanes and stars.";
+        default_palette "cosmic-violet";
+        title "Violet Nebula Gas Clouds with Glowing Stars in Deep Space";
+        keywords ["nebula", "violet", "space", "cosmic", "stars", "gas cloud", "galaxy", "purple", "astronomy", "background", "deep space", "glow", "universe", "stellar", "dust", "wallpaper", "science", "interstellar", "dreamy", "dark"];
+    }
+    export "violet-nebula.png";
+}

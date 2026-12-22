@@ -1,0 +1,51 @@
+// Ink Reaction — Gray-Scott reaction-diffusion ink patterns grown by simulation.
+// Category: abstract · Default palette: japanese-indigo
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run ink-reaction.pf`, or render it by id with
+// `prismforge generate ink-reaction` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let b = sample_field(vec2(u, v));
+    let edge = smoothstep(0.08, 0.30, b) * smoothstep(0.62, 0.34, b);
+    let paper = fbm(vec2(u * aspect * 5.0, v * 5.0), 3.0, 39582.0);
+    var color = gradient(main, clamp(0.88 - b * 1.15 + paper * 0.06, 0.0, 1.0));
+    color = color + gradient(main, 0.55) * edge * 0.35;
+    return color;
+}
+
+scene "Ink Reaction" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0B1026, #1B2A52, #2E4A7A, #6E8FB8, #E8E4D8 }
+    // Gray-Scott reaction-diffusion, seeded with random blobs;
+    // layers read the chemical density with sample_field(uv).
+    simulation ink {
+        resolution 480 x 360;
+        iterations 1500;
+        feed 0.037;
+        kill 0.060;
+        diffusion_a 0.22;
+        diffusion_b 0.11;
+        seed_blobs 110;
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "ink-reaction";
+        name "Ink Reaction";
+        category "abstract";
+        description "Gray-Scott reaction-diffusion ink patterns grown by simulation.";
+        default_palette "japanese-indigo";
+        title "Reaction Diffusion Ink Pattern Abstract Background";
+        keywords ["reaction diffusion", "ink", "organic pattern", "abstract", "simulation", "texture"];
+    }
+    export "ink-reaction.png";
+}

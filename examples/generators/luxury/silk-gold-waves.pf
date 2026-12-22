@@ -1,0 +1,39 @@
+// Silk Gold Waves — Flowing gold silk waves with luminous crests.
+// Category: luxury · Default palette: champagne-beige
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run silk-gold-waves.pf`, or render it by id with
+// `prismforge generate silk-gold-waves` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let warp = fbm(vec2(u * aspect * 1.8, v * 1.8), 4.0);
+    let phase = (v * 3.4 + u * 1.2 + warp * 2.2) * 6.2831855;
+    let fold = 0.5 + 0.5 * sin(phase);
+    var color = gradient(main, 0.18 + fold * 0.68);
+    color = color + gradient(main, 0.99) * pow(fold, 10.0) * 0.5;
+    return color;
+}
+
+scene "Silk Gold Waves" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #5E4332, #AF8966, #DBC19D, #F5E2C7, #FFF8ED }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "silk-gold-waves";
+        name "Silk Gold Waves";
+        category "luxury";
+        description "Flowing gold silk waves with luminous crests.";
+        default_palette "champagne-beige";
+        title "Gold Silk Waves Luxury Fabric Background";
+        keywords ["gold silk", "waves", "fabric", "luxury", "flowing", "elegant"];
+    }
+    export "silk-gold-waves.png";
+}

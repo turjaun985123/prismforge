@@ -1,0 +1,45 @@
+// Fluid Ink Marble — Double domain-warped fluid ink marble with fine filament detail.
+// Category: abstract · Default palette: peacock-blue
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run fluid-ink-marble.pf`, or render it by id with
+// `prismforge generate fluid-ink-marble` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let px = u * aspect * 2.6;
+    let py = v * 2.6;
+    let qx = fbm(vec2(px, py), 5.0);
+    let qy = fbm(vec2(px + 5.2, py + 1.3), 5.0);
+    let rx = fbm(vec2(px + 3.4 * qx + 1.7, py + 3.4 * qy + 9.2), 5.0, 10907.0);
+    let ry = fbm(vec2(px + 3.4 * qx + 8.3, py + 3.4 * qy + 2.8), 5.0, 10907.0);
+    let f = fbm(vec2(px + 3.2 * rx, py + 3.2 * ry), 5.0, 61818.0);
+    let t = clamp(f * 0.85 + rx * 0.35, 0.0, 1.0);
+    var color = gradient(main, t);
+    let filament = ridged(vec2(px + rx * 4.0, py + ry * 4.0), 4.0, 61722.0);
+    color = color + gradient(main, 0.97) * smoothstep(0.90, 0.99, filament) * 0.30;
+    return color;
+}
+
+scene "Fluid Ink Marble" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #001A1F, #00424D, #007A87, #00B4A2, #8FE8D8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "fluid-ink-marble";
+        name "Fluid Ink Marble";
+        category "abstract";
+        description "Double domain-warped fluid ink marble with fine filament detail.";
+        default_palette "peacock-blue";
+        title "Fluid Ink Marble Abstract Art Background";
+        keywords ["ink marble", "fluid art", "abstract", "marbling", "swirl", "artistic background"];
+    }
+    export "fluid-ink-marble.png";
+}

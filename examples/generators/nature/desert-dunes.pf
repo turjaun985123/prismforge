@@ -1,0 +1,93 @@
+// Desert Golden Dunes — Smooth sand height fields with wind-shaped ridges,  micro-ripple patterns and warm directional light.
+// Category: nature · Default palette: desert-sunset
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run desert-dunes.pf`, or render it by id with
+// `prismforge generate desert-dunes` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    // Warm sky with a low sun.
+    var color = gradient(main, clamp(0.30 + v * 1.35, 0.0, 1.0));
+    let d = length(vec2(((u - 0.72) * aspect), v - 0.16));
+    color = color + gradient(main, 0.98) * (exp((-d * d * 16.0)) * 0.45);
+    let disc = smoothstep(0.045, 0.04, d);
+    color = mix(color, gradient(main, 1.0) * 1.12, disc);
+
+    // Layered dune crests, far to near. Each layer is lit near its
+    // crest and falls into shadow below, like a slip face.
+    for i in 0..4 {
+        let fi = float(i);
+        let base = 0.34 + fi * 0.17;
+        let amp = 0.055 + fi * 0.02;
+        let crest = base
+            + (fbm(vec2(u * (1.6 + fi * 0.5), fi * 9.1), 4.0, 53262.0 + float(i)) - 0.5)
+                * 2.0
+                * amp
+            + (u - 0.5) * (0.10 - fi * 0.05);
+        let cover = smoothstep(crest - 0.003, crest + 0.003, v);
+        if cover <= 0.0 {
+            continue;
+        }
+        let below = clamp((v - crest) / 0.34, 0.0, 1.0);
+        let lit = pow((1.0 - below), 1.6);
+        let t = clamp(0.52 + fi * 0.07 + lit * 0.34, 0.0, 1.0);
+        var sand = gradient(main, t);
+        // Wind ripples following the slope.
+        let ripple = sin(((u * aspect * 46.0 + v * 120.0 + fi * 17.0) * 3.1415927));
+        sand = sand * (1.0 + ripple * 0.035 * lit * complexity);
+        // Bright crest line.
+        let crest_light = smoothstep(0.012, 0.0, abs((v - crest)));
+        sand = sand + gradient(main, 0.97) * crest_light * 0.22;
+        color = mix(color, sand, cover);
+    }
+    return color;
+}
+
+scene "Desert Golden Dunes" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #2A120B, #7A2E1D, #C65D2E, #ED9B4A, #F9DFB2 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "desert-dunes";
+        name "Desert Golden Dunes";
+        category "nature";
+        description "Smooth sand height fields with wind-shaped ridges,  micro-ripple patterns and warm directional light.";
+        default_palette "desert-sunset";
+        title "Golden Desert Sand Dunes with Wind Ripples at Sunset";
+        keywords ["desert", "dunes", "sand", "golden", "sunset", "landscape", "ripples", "warm", "nature", "background", "minimal", "curves", "sahara", "serene", "texture", "wallpaper", "arid", "horizon", "smooth", "abstract"];
+    }
+    export "desert-dunes.png";
+}

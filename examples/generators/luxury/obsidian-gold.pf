@@ -1,0 +1,110 @@
+// Obsidian Gold Marble — Dark polished marble with branching golden mineral veins,  domain-warped multi-scale noise and specular studio light.
+// Category: luxury · Default palette: obsidian-gold
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run obsidian-gold.pf`, or render it by id with
+// `prismforge generate obsidian-gold` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    let px = (u - 0.5) * aspect * 2.4;
+    let py = (v - 0.5) * 2.4;
+    let _t1 = domain_warp(vec2(px * 1.15, py * 1.15), 1.35);
+    let wx = _t1.x;
+    let wy = _t1.y;
+
+    // Stone body: layered cloudy mineral structure.
+    let body = fbm(vec2(wx * 1.5, wy * 1.5), 6.0, 45265.0);
+    let clouds = fbm(vec2(wx * 3.4 + 9.0, wy * 3.4), 5.0, 49421.0);
+    var color = gradient(main, 0.03 + body * 0.24 + clouds * 0.10);
+
+    // Branching gold veins: two ridged scales, thin and luminous.
+    let vein_field = ridged(vec2(wx * 1.9, wy * 1.9), 6.0, 40471.0);
+    let vein = pow(smoothstep(0.76, 0.98, vein_field), 1.35);
+    let halo = pow(smoothstep(0.58, 0.92, vein_field), 2.0) * 0.30;
+    let fine_field = ridged(vec2(wx * 5.2 + 4.0, wy * 5.2), 5.0, 61822.0);
+    let fine = pow(smoothstep(0.80, 0.99, fine_field), 1.8) * 0.65;
+    let gold_amount = clamp((vein + fine + halo) * (0.30 + 0.70 * complexity), 0.0, 1.0);
+    let gold_tone = 0.55 + 0.45 * fbm(vec2(wx * 6.0, wy * 6.0), 4.0, 24605.0);
+    let gold = gradient(main, 0.58 + gold_tone * 0.42) * 1.9;
+    color = mix(color, gold, gold_amount);
+
+    // Polished specular from the height field gradient.
+    let e = 0.012;
+    let h0 = body + vein * 0.6;
+    let hx = fbm(vec2((wx + e) * 1.5, wy * 1.5), 4.0, 45265.0);
+    let hy = fbm(vec2(wx * 1.5, (wy + e) * 1.5), 4.0, 45265.0);
+    let nx = (h0 - hx) * 2.4;
+    let ny = (h0 - hy) * 2.4;
+    let nz = 1.0;
+    let inv_len = 1.0 / sqrt((nx * nx + ny * ny + nz * nz));
+    // Light from upper left, viewer straight on: half-vector specular.
+    let lx = -0.45;
+    let ly = -0.62;
+    let lz = 0.64;
+    let hxv = lx * 0.5;
+    let hyv = ly * 0.5;
+    let hzv = lz * 0.5 + 0.5;
+    let hlen = sqrt((hxv * hxv + hyv * hyv + hzv * hzv));
+    let ndoth = max(((nx * hxv + ny * hyv + nz * hzv) * inv_len / hlen), 0.0);
+    let spec = pow(ndoth, 90.0) * (0.10 + 0.85 * gold_amount) + pow(ndoth, 14.0) * 0.05;
+    color = color + gradient(main, 0.92) * spec;
+
+    // Mineral sparkle inside the veins.
+    let sparkle = hash2(vec2((u * aspect * 900.0), (v * 900.0)), 22946.0);
+    if sparkle > 0.997 {
+        color = color + rgb(1.0, 1.0, 1.0) * (gold_amount * 0.8);
+    }
+
+    // Gentle large-scale light falloff for composition depth.
+    let falloff = 0.95 + 0.35 * (1.0 - length(vec2(((u - 0.38) * aspect), v - 0.36)));
+    return color * max(falloff, 0.55);
+}
+
+scene "Obsidian Gold Marble" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #050505, #171717, #503A16, #B88A36, #EDCC78, #FFF1C6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "obsidian-gold";
+        name "Obsidian Gold Marble";
+        category "luxury";
+        description "Dark polished marble with branching golden mineral veins,  domain-warped multi-scale noise and specular studio light.";
+        default_palette "obsidian-gold";
+        title "Luxury Black Marble with Flowing Golden Mineral Veins";
+        keywords ["black marble", "gold", "luxury", "texture", "background", "marble", "golden", "stone", "elegant", "veins", "dark", "abstract", "metallic", "premium", "polished", "mineral", "decorative", "sophisticated", "branding", "packaging", "design", "obsidian"];
+    }
+    export "obsidian-gold.png";
+}

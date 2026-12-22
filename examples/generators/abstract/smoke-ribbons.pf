@@ -1,0 +1,63 @@
+// Smoke Ribbons — Curl-noise smoke ribbons accumulated from thousands of advected particles.
+// Category: abstract · Default palette: royal-amethyst
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run smoke-ribbons.pf`, or render it by id with
+// `prismforge generate smoke-ribbons` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.05 + v * 0.10, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    let tone = fbm(vec2(u * aspect * 4.0, v * 4.0), 3.0, 28846.0);
+    color = color + gradient(main, 0.35 + tone * 0.35) * d * 1.5;
+    color = color + gradient(main, 0.92) * pow(d, 2.0) * 0.8;
+    return color;
+}
+
+scene "Smoke Ribbons" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #100622, #33105A, #6928A8, #A768DC, #EDCFFF }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..900 {
+                var x = hash2(vec2(float(i), 43.0));
+                var y = 0.85 + hash2(vec2(float(i), 47.0)) * 0.15;
+                let strength = 0.5 + hash2(vec2(float(i), 53.0));
+                for step in 0..170 {
+                    let _t8 = curl(vec2(x * aspect * 2.2, y * 2.2));
+                    let cx = _t8.x;
+                    let cy = _t8.y;
+                    x += cx * 0.0035;
+                    y += cy * 0.0035 - 0.0038;
+                    if (x < 0.0 || x > 1.0) || (y < 0.0 || y > 1.0) {
+                        break;
+                    }
+                    let fade = 1.0 - float(step) / 170.0;
+                    emit(vec2(x, y), 1.6, 0.034 * strength * fade);
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "smoke-ribbons";
+        name "Smoke Ribbons";
+        category "abstract";
+        description "Curl-noise smoke ribbons accumulated from thousands of advected particles.";
+        default_palette "royal-amethyst";
+        title "Smoke Ribbons Curl Flow Abstract Background";
+        keywords ["smoke", "ribbons", "curl noise", "flow", "abstract", "elegant background"];
+    }
+    export "smoke-ribbons.png";
+}

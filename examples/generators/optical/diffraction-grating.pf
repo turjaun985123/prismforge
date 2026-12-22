@@ -1,0 +1,39 @@
+// Diffraction Grating — Diffraction grating spectral bands on dark ground.
+// Category: optical · Default palette: holographic-pearl
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run diffraction-grating.pf`, or render it by id with
+// `prismforge generate diffraction-grating` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let warp = fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0);
+    let phase = fract((u * aspect * 3.0 + v * 1.4 + warp * 1.5));
+    let band = sin((phase * 6.2831855)) * 0.5 + 0.5;
+    var color = gradient(main, clamp(phase, 0.0, 1.0));
+    color = color * (0.25 + band * 1.05);
+    return color;
+}
+
+scene "Diffraction Grating" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #2A2E4A, #6E7FB8, #B8C9F2, #F2C9E8, #FFFDF5 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "diffraction-grating";
+        name "Diffraction Grating";
+        category "optical";
+        description "Diffraction grating spectral bands on dark ground.";
+        default_palette "holographic-pearl";
+        title "Diffraction Grating Spectral Bands Optical Art";
+        keywords ["diffraction", "grating", "spectrum", "optical", "holographic", "bands"];
+    }
+    export "diffraction-grating.png";
+}

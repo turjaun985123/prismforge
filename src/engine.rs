@@ -610,7 +610,7 @@ fn render_scene(scene: &dyn PreparedScene, ctx: &RenderContext) -> Framebuffer {
 }
 
 /// Multi-scale bloom: bright-pass, quarter-res separable blur, additive.
-fn apply_bloom(fb: &mut Framebuffer, strength: f32) {
+pub(crate) fn apply_bloom(fb: &mut Framebuffer, strength: f32) {
     let (w, h) = (fb.width as usize, fb.height as usize);
     let (bw, bh) = ((w / 4).max(1), (h / 4).max(1));
     let mut small = vec![LinearRgb::BLACK; bw * bh];
@@ -702,7 +702,7 @@ fn tone_map(c: LinearRgb, mode: ToneMapping) -> LinearRgb {
 }
 
 /// Exposure, contrast, saturation, tone mapping and vignette, image-wide.
-fn apply_grade(fb: &mut Framebuffer, settings: &RenderSettings) {
+pub(crate) fn apply_grade(fb: &mut Framebuffer, settings: &RenderSettings) {
     let (w, h) = (fb.width as f32, fb.height as f32);
     let exposure = 2f32.powf(settings.exposure);
     fb.pixels.par_iter_mut().enumerate().for_each(|(i, p)| {

@@ -1,0 +1,48 @@
+// Gradient Mesh — Soft multi-point gradient mesh in pastel tones.
+// Category: abstract · Default palette: pastel-rainbow
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run gradient-mesh.pf`, or render it by id with
+// `prismforge generate gradient-mesh` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, 0.5);
+    var total = 0.0;
+    var acc = rgb(0.0, 0.0, 0.0);
+    for i in 0..7 {
+        let cx = hash2(vec2(float(i), 103.0));
+        let cy = hash2(vec2(float(i), 107.0));
+        let d2 = pow(((u - cx) * aspect), 2.0) + pow((v - cy), 2.0);
+        let w = exp((-d2 * 5.5));
+        acc = acc + gradient(main, float(i) / 6.0) * w;
+        total += w;
+    }
+    if total > 0.001 {
+        color = acc * (1.0 / total);
+    }
+    return color;
+}
+
+scene "Gradient Mesh" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #8EC9E8, #A8E6CF, #FDFD96, #FFD3B6, #FFAAA5, #D5AAFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "gradient-mesh";
+        name "Gradient Mesh";
+        category "abstract";
+        description "Soft multi-point gradient mesh in pastel tones.";
+        default_palette "pastel-rainbow";
+        title "Gradient Mesh Pastel Soft Abstract Background";
+        keywords ["gradient mesh", "pastel", "soft", "abstract", "modern", "background"];
+    }
+    export "gradient-mesh.png";
+}

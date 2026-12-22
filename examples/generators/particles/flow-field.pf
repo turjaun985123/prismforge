@@ -1,0 +1,63 @@
+// Flow Field — Thousands of particles advected through a curl flow field, leaving luminous streamlines.
+// Category: particles · Default palette: aurora-borealis
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run flow-field.pf`, or render it by id with
+// `prismforge generate flow-field` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.03 + v * 0.08, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    let tone = fbm(vec2(u * aspect * 3.0, v * 3.0), 3.0, 28846.0);
+    color = color + gradient(main, 0.30 + tone * 0.45) * d * 1.7;
+    color = color + gradient(main, 0.95) * pow(d, 2.2) * 0.9;
+    return color;
+}
+
+scene "Flow Field" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #010A14, #063B3A, #0FA47A, #5CF2B8, #C9B8FF }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..2600 {
+                var x = hash2(vec2(float(i), 59.0));
+                var y = hash2(vec2(float(i), 61.0));
+                let strength = 0.4 + hash2(vec2(float(i), 67.0));
+                for step in 0..130 {
+                    let _t10 = curl(vec2(x * aspect * 1.7, y * 1.7));
+                    let cx = _t10.x;
+                    let cy = _t10.y;
+                    x += cx * 0.0042;
+                    y += cy * 0.0042;
+                    if (x < 0.0 || x > 1.0) || (y < 0.0 || y > 1.0) {
+                        break;
+                    }
+                    let fade = sin((float(step) / 130.0 * 3.1415927));
+                    emit(vec2(x, y), 1.1, 0.020 * strength * fade);
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "flow-field";
+        name "Flow Field";
+        category "particles";
+        description "Thousands of particles advected through a curl flow field, leaving luminous streamlines.";
+        default_palette "aurora-borealis";
+        title "Flow Field Particle Streamlines Abstract Background";
+        keywords ["flow field", "particles", "streamlines", "generative art", "abstract", "motion"];
+    }
+    export "flow-field.png";
+}

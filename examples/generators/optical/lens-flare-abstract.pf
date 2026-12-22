@@ -1,0 +1,51 @@
+// Lens Flare Abstract — Cinematic lens flare orbs and anamorphic streak.
+// Category: optical · Default palette: golden-hour
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run lens-flare-abstract.pf`, or render it by id with
+// `prismforge generate lens-flare-abstract` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.05 + v * 0.12, 0.0, 1.0));
+    let sx = 0.68;
+    let sy = 0.34;
+    let d = length(vec2(((u - sx) * aspect), v - sy));
+    color = color + gradient(main, 0.97) * exp((-d * d * 60.0)) * 1.6;
+    color = color + gradient(main, 0.85) * exp((-d * 4.5)) * 0.5;
+    let streak = exp((-pow(((v - sy) * 90.0), 2.0))) * exp((-pow(((u - sx) * 2.2), 2.0)));
+    color = color + gradient(main, 0.90) * streak * 0.9;
+    for i in 0..6 {
+        let t = 0.25 + float(i) * 0.22;
+        let cx = sx + (0.5 - sx) * t;
+        let cy = sy + (0.5 - sy) * t;
+        let r = 0.03 + hash2(vec2(float(i), 137.0)) * 0.07;
+        let dd = length(vec2(((u - cx) * aspect), v - cy));
+        let ring = smoothstep(0.008, 0.0, abs((dd - r)));
+        color = color + gradient(main, 0.35 + float(i) * 0.1) * ring * 0.45;
+    }
+    return color;
+}
+
+scene "Lens Flare Abstract" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #24102E, #6B2A4A, #C65D3A, #F2A541, #FFE8B0 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "lens-flare-abstract";
+        name "Lens Flare Abstract";
+        category "optical";
+        description "Cinematic lens flare orbs and anamorphic streak.";
+        default_palette "golden-hour";
+        title "Lens Flare Cinematic Light Abstract Background";
+        keywords ["lens flare", "cinematic", "light", "orbs", "anamorphic", "glow"];
+    }
+    export "lens-flare-abstract.png";
+}

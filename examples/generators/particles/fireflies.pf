@@ -1,0 +1,53 @@
+// Fireflies — Glowing fireflies drifting over a dark meadow.
+// Category: particles · Default palette: botanical-green
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run fireflies.pf`, or render it by id with
+// `prismforge generate fireflies` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let color = gradient(main, clamp(0.06 + v * 0.10, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    return color + gradient(main, 0.92) * d * 1.9;
+}
+
+scene "Fireflies" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0A1F14, #1E4D33, #2E8B57, #7FC88F, #EEF7E6 }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..240 {
+                var x = hash2(vec2(float(i), 139.0));
+                var y = 0.35 + hash2(vec2(float(i), 149.0)) * 0.6;
+                for step in 0..20 {
+                    let pulse = sin((float(step) * 0.55 + float(i))) * 0.5 + 0.5;
+                    emit(vec2(x, y), 1.7, 0.13 * pulse);
+                    x += (hash2(vec2(float(i), float(step))) - 0.5) * 0.008;
+                    y += (hash2(vec2(float(step), float(i))) - 0.5) * 0.006;
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "fireflies";
+        name "Fireflies";
+        category "particles";
+        description "Glowing fireflies drifting over a dark meadow.";
+        default_palette "botanical-green";
+        title "Fireflies Glowing Night Meadow Nature Background";
+        keywords ["fireflies", "glowing", "night", "meadow", "nature", "magic"];
+    }
+    export "fireflies.png";
+}

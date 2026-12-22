@@ -1,0 +1,56 @@
+// Paint Splash — Explosive paint splash droplets radiating outward.
+// Category: abstract · Default palette: neon-tangerine
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run paint-splash.pf`, or render it by id with
+// `prismforge generate paint-splash` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let color = gradient(main, 0.06);
+    let d = field_sample(density, vec2(u, v));
+    let tone = fbm(vec2(u * aspect * 3.0, v * 3.0), 3.0, 28846.0);
+    return mix(color, gradient(main, 0.35 + tone * 0.60), clamp(d * 2.4, 0.0, 1.0));
+}
+
+scene "Paint Splash" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #1A0500, #5C1400, #C23A00, #FF7A1A, #FFD23F }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..700 {
+                let angle = hash2(vec2(float(i), 89.0)) * 6.2831855;
+                let speed = 0.004 + hash2(vec2(float(i), 97.0)) * 0.010;
+                var x = 0.5;
+                var y = 0.5;
+                let steps = 18 + int((hash2(vec2(float(i), 101.0)) * 30.0));
+                for step in 0..steps {
+                    emit(vec2(x, y), 1.6, 0.09 * (1.0 - float(step) / float(steps)));
+                    x += cos(angle) * speed / max(aspect, 0.6);
+                    y += sin(angle) * speed + 0.0006 * float(step);
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "paint-splash";
+        name "Paint Splash";
+        category "abstract";
+        description "Explosive paint splash droplets radiating outward.";
+        default_palette "neon-tangerine";
+        title "Paint Splash Explosion Colorful Abstract Art";
+        keywords ["paint splash", "explosion", "droplets", "colorful", "abstract art", "dynamic"];
+    }
+    export "paint-splash.png";
+}

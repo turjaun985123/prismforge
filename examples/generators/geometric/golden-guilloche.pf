@@ -1,0 +1,93 @@
+// Golden Guilloche — Intricate parametric rosettes with controlled line  spacing and fine golden curves on a dark ground.
+// Category: geometric · Default palette: obsidian-gold
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run golden-guilloche.pf`, or render it by id with
+// `prismforge generate golden-guilloche` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    let px = (u - 0.5) * aspect;
+    let py = v - 0.5;
+    let r = length(vec2(px, py));
+    let theta = atan2(py, px);
+    // Dark radial ground.
+    var color = gradient(main, clamp(0.16 - r * 0.18, 0.0, 1.0));
+    // Three interlaced rosette families.
+    let families = [
+        vec3(12.0, 26.0, 1.0),
+        vec3(18.0, 38.0, 0.75),
+        vec3(7.0, 15.0, 0.9),
+    ];
+    var line_glow = 0.0;
+    for i in 0..3 {
+        let petals = families[i].x;
+        let rings = families[i].y;
+        let weight = families[i].z;
+        let seed_phase = hash2(vec2(float(i), 41.0)) * 6.2831855;
+        let phase = theta * petals
+            + seed_phase
+            + sin((r * rings - float(i) * 2.1)) * 2.6
+            + r * rings * 0.55;
+        let wave = abs(sin(phase));
+        let line = smoothstep(0.16, 0.02, wave);
+        let envelope = smoothstep(0.52, 0.30, r) * smoothstep(0.015, 0.07, r);
+        line_glow += line * envelope * weight;
+    }
+    // Concentric medallion rings.
+    let ring_wave = abs(sin((r * 90.0)));
+    let rings = smoothstep(0.22, 0.05, ring_wave) * smoothstep(0.30, 0.12, r);
+    line_glow += rings * 0.5;
+    let gold = gradient(main, 0.62 + clamp(line_glow, 0.0, 1.0) * 0.38) * 1.35;
+    color = mix(color, gold, clamp(line_glow, 0.0, 1.0) * (0.35 + 0.65 * complexity));
+    color = color + gradient(main, 0.95) * clamp(line_glow - 0.85, 0.0, 1.0) * 0.7;
+    return color;
+}
+
+scene "Golden Guilloche" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #050505, #171717, #503A16, #B88A36, #EDCC78, #FFF1C6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "golden-guilloche";
+        name "Golden Guilloche";
+        category "geometric";
+        description "Intricate parametric rosettes with controlled line  spacing and fine golden curves on a dark ground.";
+        default_palette "obsidian-gold";
+        title "Golden Guilloche Rosette Pattern on Dark Premium Background";
+        keywords ["guilloche", "gold", "rosette", "pattern", "luxury", "geometric", "ornamental", "security print", "certificate", "dark", "background", "elegant", "lines", "symmetry", "premium", "decorative", "fine art", "engraving", "classic", "abstract"];
+    }
+    export "golden-guilloche.png";
+}

@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "examples/**"
+      - "tests/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/ci-render.yml"
@@ -47,6 +49,10 @@ jobs:
             --resolution 3840x2160 --quality standard --seed 82931 \
             --format jpg --output output/stock --overwrite
           file output/stock/*.jpg
+      - name: Generator migration fidelity (before built-in vs after .pf)
+        run: |
+          PF_FIDELITY_DIR=output/fidelity cargo test --release --test catalog_fidelity -- --nocapture
+          ls output/fidelity/
       - uses: actions/upload-artifact@v4
         with:
           name: prismforge-previews

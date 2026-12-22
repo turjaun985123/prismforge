@@ -1,0 +1,55 @@
+// Lightning Storm — Forked lightning bolt over a stormy night landscape.
+// Category: nature · Default palette: midnight-navy
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run lightning-storm.pf`, or render it by id with
+// `prismforge generate lightning-storm` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let clouds = fbm(vec2(u * aspect * 3.5, v * 3.5), 5.0);
+    var color = gradient(main, clamp(0.10 + clouds * 0.22 - v * 0.05, 0.0, 1.0));
+    // Jagged bolt path.
+    var bolt_x = 0.58;
+    var bolt = 0.0;
+    let segments = 16;
+    for i in 0..segments {
+        let t0 = float(i) / float(segments);
+        let t1 = float((i + 1)) / float(segments);
+        let next_x = bolt_x + (hash2(vec2(float(i), 53.0)) - 0.5) * 0.11;
+        if v >= t0 * 0.78 && v < t1 * 0.78 {
+            let local = (v / 0.78 - t0) * float(segments);
+            let cx = bolt_x + (next_x - bolt_x) * local;
+            bolt = smoothstep(0.010, 0.002, abs(((u - cx) * aspect)));
+        }
+        bolt_x = next_x;
+    }
+    color = color + gradient(main, 0.85) * bolt * 0.35;
+    color = color + gradient(main, 1.0) * pow(bolt, 3.0) * 1.6;
+    let ground = smoothstep(0.78, 0.80, v);
+    color = mix(color, gradient(main, 0.03), ground);
+    return color;
+}
+
+scene "Lightning Storm" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #02061A, #0A1B3D, #173A73, #3D6FB4, #B9D2F2 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "lightning-storm";
+        name "Lightning Storm";
+        category "nature";
+        description "Forked lightning bolt over a stormy night landscape.";
+        default_palette "midnight-navy";
+        title "Lightning Storm Night Sky Dramatic Background";
+        keywords ["lightning", "storm", "thunder", "night", "dramatic", "weather"];
+    }
+    export "lightning-storm.png";
+}

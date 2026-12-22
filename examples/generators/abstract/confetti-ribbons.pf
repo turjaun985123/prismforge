@@ -1,0 +1,54 @@
+// Confetti Ribbons — Celebration confetti ribbons swirling through air.
+// Category: abstract · Default palette: pastel-rainbow
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run confetti-ribbons.pf`, or render it by id with
+// `prismforge generate confetti-ribbons` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let color = gradient(main, clamp(0.88 - v * 0.2, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    let tone = noise(vec2(u * aspect * 9.0, v * 9.0), 28846.0);
+    return mix(color, gradient(main, 0.10 + tone * 0.8), clamp(d * 2.4, 0.0, 1.0));
+}
+
+scene "Confetti Ribbons" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #8EC9E8, #A8E6CF, #FDFD96, #FFD3B6, #FFAAA5, #D5AAFF }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..160 {
+                var x = hash2(vec2(float(i), 109.0));
+                var y = hash2(vec2(float(i), 113.0)) * 0.7;
+                let phase = hash2(vec2(float(i), 127.0)) * 6.2831855;
+                for step in 0..34 {
+                    emit(vec2(x, y), 1.7, 0.11);
+                    x += sin((float(step) * 0.35 + phase)) * 0.004;
+                    y += 0.008;
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "confetti-ribbons";
+        name "Confetti Ribbons";
+        category "abstract";
+        description "Celebration confetti ribbons swirling through air.";
+        default_palette "pastel-rainbow";
+        title "Confetti Ribbons Celebration Party Background";
+        keywords ["confetti", "ribbons", "celebration", "party", "colorful", "festive"];
+    }
+    export "confetti-ribbons.png";
+}

@@ -1,0 +1,127 @@
+// Cyberpunk Horizon — Perspective neon grid landscape with a glowing striped  sun, atmospheric haze and diminishing grid lines.
+// Category: technology · Default palette: cyberpunk-neon
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run cyberpunk-horizon.pf`, or render it by id with
+// `prismforge generate cyberpunk-horizon` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    let horizon = 0.58;
+    var color;
+    if v < horizon {
+        // Sky: deep violet zenith to magenta horizon haze.
+        color = gradient(main, clamp(0.05 + (v / horizon) * 0.55, 0.0, 1.0));
+        // Striped sun.
+        let d = length(vec2(((u - 0.5) * aspect), v - 0.40));
+        let glow = exp((-d * d * 6.0)) * 0.45;
+        color = color + gradient(main, 0.80) * glow;
+        let disc = smoothstep(0.205, 0.198, d);
+        if disc > 0.0 {
+            let stripe_phase = (v - 0.40) * 46.0;
+            let gap = smoothstep(0.25, 0.75, (v - 0.40) * 3.2);
+            let stripe = smoothstep(-0.55, -0.15, sin(stripe_phase) + gap * 0.9);
+            let sun_color = gradient(main, clamp(0.95 - (v - 0.20) * 1.1, 0.0, 1.0)) * 1.25;
+            color = mix(color, sun_color, disc * stripe);
+        }
+        // Sparse stars in the upper sky.
+        let stars = star_field(u, v, 70.0, 0.14, 22473.0)
+            * (1.0 - smoothstep(0.05, 0.38, v));
+        color = color + rgb(1.0, 1.0, 1.0) * (stars * 0.4);
+        // Mountain silhouette against the sun.
+        let ridge =
+            horizon - 0.015 - abs((fbm(vec2(u * 5.0, 3.3), 4.0, 16854.0) - 0.5)) * 0.13;
+        let mountain = smoothstep(ridge - 0.003, ridge + 0.003, v);
+        color = mix(color, gradient(main, 0.06), mountain);
+    } else {
+        // Perspective grid floor.
+        let depth = (v - horizon) / (1.0 - horizon);
+        let z = 0.16 / (depth + 0.045);
+        let gx = (u - 0.5) * aspect * z * 2.4 + 0.5;
+        let gz = z * 2.4;
+        let line_x = smoothstep(0.44, 0.5, abs(((gx % 1.0) - 0.5)));
+        let line_z = smoothstep(0.44, 0.5, abs(((gz % 1.0) - 0.5)));
+        let fade = (1.0 - depth * 0.55) * complexity;
+        color = gradient(main, 0.04 + depth * 0.05);
+        let grid_color = mix(gradient(main, 0.72), gradient(main, 0.98), depth);
+        color = color + grid_color * (max(line_x, line_z) * 1.15 * fade);
+        // Horizon haze band.
+        let haze = exp((-(v - horizon) * 26.0));
+        color = color + gradient(main, 0.75) * haze * 0.55;
+    }
+    return color;
+}
+
+scene "Cyberpunk Horizon" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #050018, #25005B, #8107C4, #FF24C7, #00EFFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "cyberpunk-horizon";
+        name "Cyberpunk Horizon";
+        category "technology";
+        description "Perspective neon grid landscape with a glowing striped  sun, atmospheric haze and diminishing grid lines.";
+        default_palette "cyberpunk-neon";
+        title "Cyberpunk Neon Grid Horizon with Striped Sun at Dusk";
+        keywords ["cyberpunk", "neon", "grid", "horizon", "retro", "synthwave", "sun", "futuristic", "technology", "purple", "pink", "cyan", "background", "digital", "80s", "landscape", "glow", "perspective", "night", "electronic"];
+    }
+    export "cyberpunk-horizon.png";
+}

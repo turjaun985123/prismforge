@@ -1,0 +1,63 @@
+// Forest Mist — Layered conifer forest ridges dissolving into morning mist.
+// Category: nature · Default palette: forest-mist
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run forest-mist.pf`, or render it by id with
+// `prismforge generate forest-mist` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.72 - v * 0.55, 0.0, 1.0));
+    let sun_d = length(vec2(((u - 0.30) * aspect), v - 0.22));
+    color = color + gradient(main, 0.98) * (exp((-sun_d * sun_d * 9.0)) * 0.35);
+    for i in 0..5 {
+        let fi = float(i);
+        let base = 0.34 + fi * 0.13;
+        let ridge = base
+            + (fbm(vec2(u * (1.4 + fi * 0.6), fi * 11.1), 4.0, 61486.0 + float(i)) - 0.5)
+                * 0.16;
+        // Conifer teeth along the ridge.
+        let cells = 46.0 + fi * 14.0;
+        let cell = int(floor((u * aspect * cells)));
+        let frac = fract((u * aspect * cells));
+        let tree_h = (0.035 + fi * 0.020) * (0.4 + hash2(vec2(float(cell), float(i)), 29422.0));
+        let half = 0.42 * (1.0 - clamp((ridge - v) / max(tree_h, 0.001), 0.0, 1.0));
+        let tree = smoothstep(half, half * 0.6, abs((frac - 0.5)))
+            * smoothstep(ridge - tree_h, ridge - tree_h + 0.004, v)
+            * smoothstep(ridge + 0.004, ridge, v);
+        let cover = max(smoothstep(ridge - 0.002, ridge + 0.002, v), tree);
+        if cover <= 0.0 {
+            continue;
+        }
+        let t = clamp(0.50 - fi * 0.11, 0.0, 1.0);
+        let layer = gradient(main, t);
+        color = mix(color, layer, cover);
+        // Mist band hugging each ridge.
+        let mist = exp((-(abs((v - ridge)) * 26.0))) * (0.20 - fi * 0.03);
+        color = mix(color, gradient(main, 0.88), clamp(mist, 0.0, 1.0));
+    }
+    return color;
+}
+
+scene "Forest Mist" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0A1A12, #1E3D2A, #3E6B4F, #8FB996, #E3EFE2 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "forest-mist";
+        name "Forest Mist";
+        category "nature";
+        description "Layered conifer forest ridges dissolving into morning mist.";
+        default_palette "forest-mist";
+        title "Misty Forest Layers Morning Fog Background";
+        keywords ["forest", "mist", "fog", "pine trees", "mountains", "nature background"];
+    }
+    export "forest-mist.png";
+}

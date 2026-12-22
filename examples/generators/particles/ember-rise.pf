@@ -1,0 +1,59 @@
+// Ember Rise — Glowing embers rising from darkness with curl drift.
+// Category: particles · Default palette: volcanic-magma
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run ember-rise.pf`, or render it by id with
+// `prismforge generate ember-rise` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let color = gradient(main, clamp(0.02 + (1.0 - v) * 0.05, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    return color + gradient(main, 0.85) * d * 1.8 + gradient(main, 0.99) * pow(d, 2.0);
+}
+
+scene "Ember Rise" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #080302, #380904, #AD2208, #FA5B0E, #FFD35A }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..520 {
+                var x = 0.15 + hash2(vec2(float(i), 179.0)) * 0.7;
+                var y = 0.98;
+                for step in 0..60 {
+                    let fade = 1.0 - float(step) / 60.0;
+                    emit(vec2(x, y), 1.2, 0.12 * fade);
+                    let _t15 = curl(vec2(x * aspect * 3.0, y * 3.0));
+                    let cx = _t15.x;
+                    let _cy = _t15.y;
+                    x += cx * 0.004;
+                    y -= 0.011 + hash2(vec2(float(i), float(step))) * 0.004;
+                    if y < 0.0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "ember-rise";
+        name "Ember Rise";
+        category "particles";
+        description "Glowing embers rising from darkness with curl drift.";
+        default_palette "volcanic-magma";
+        title "Rising Embers Fire Sparks Dark Background";
+        keywords ["embers", "sparks", "fire", "rising", "dark", "dramatic"];
+    }
+    export "ember-rise.png";
+}

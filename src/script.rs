@@ -14237,6 +14237,99 @@ fn render_scaled_inner(program: &Program, width: u32, height: u32, frame: u32) -
     fb
 }
 
+/// Supersampled render with deterministic jitter, matching the
+/// design-engine pipeline (generator examples render through
+/// this so `generate` keeps the built-in image quality: jittered
+/// sub-cell samples averaged per pixel). `jitter_seed_a/b` are
+/// the geometry/material seed streams. Render-graph programs
+/// fall back to the plain scaled render (samples ignored).
+pub fn render_supersampled(
+    program: &Program,
+    width: u32,
+    height: u32,
+    samples: u32,
+    jitter_seed_a: u64,
+    jitter_seed_b: u64,
+) -> Framebuffer {
+    if samples <= 1 || program.layers.iter().any(|l| l.target.is_some()) {
+        return render_scaled(program, width, height);
+    }
+    let aspect = width as f32 / height as f32;
+    let field = program.simulation.as_ref().map(simulate_field);
+    let fields = compute_fields(program, width, height);
+    let ctx = ExecContext::with_frame(program, field.as_ref(), 0).with_fields(&fields);
+    let plans = layer_plans(program);
+    let background = LinearRgb::new(
+        program.background[0],
+        program.background[1],
+        program.background[2],
+    );
+    let grid = (samples as f32).sqrt().ceil() as u32;
+    let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
+    let render_rows = |scratch: &mut VmScratch, y: usize, row: &mut [LinearRgb]| {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let mut acc = LinearRgb::new(0.0, 0.0, 0.0);
+            for s in 0..samples {
+                let sx = (s % grid) as f32;
+                let sy = (s / grid) as f32;
+                let jx = crate::noise::hash01(
+                    x as i64 * 131 + i64::from(s),
+                    y as i64,
+                    jitter_seed_a,
+                );
+                let jy = crate::noise::hash01(
+                    x as i64,
+                    y as i64 * 137 + i64::from(s),
+                    jitter_seed_b,
+                );
+                let u = (x as f32 + (sx + 0.15 + 0.7 * jx) / grid as f32) / width as f32;
+                let v = (y as f32 + (sy + 0.15 + 0.7 * jy) / grid as f32) / height as f32;
+                let mut color = background;
+                for plan in &plans {
+                    let (layer_color, layer_alpha) =
+                        execute_layer(&ctx, scratch, plan.layer, u, v, aspect, None);
+                    color = blend_pixel_op(
+                        color,
+                        layer_color,
+                        plan.blend,
+                        plan.opacity * layer_alpha,
+                    );
+                }
+                acc = acc + color.sanitized();
+            }
+            *pixel = acc * (1.0 / samples as f32);
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        pixels
+            .par_chunks_mut(width as usize)
+            .enumerate()
+            .map_init(VmScratch::new, |scratch, (y, row)| {
+                render_rows(scratch, y, row)
+            })
+            .for_each(|()| {});
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut scratch = VmScratch::new();
+        for (y, row) in pixels.chunks_mut(width as usize).enumerate() {
+            render_rows(&mut scratch, y, row);
+        }
+    }
+    let mut fb = Framebuffer {
+        width,
+        height,
+        pixels,
+    };
+    if let Some(spec) = &program.particles {
+        splat_particles(&mut fb, spec);
+    }
+    apply_effects(&mut fb, &program.effects);
+    fb
+}
+
 /// Host post-processing shared by CPU/GPU/JIT renders:
 /// particles then effects, exactly as the CPU render does.
 pub fn apply_post(program: &Program, fb: &mut Framebuffer) {

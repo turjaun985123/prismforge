@@ -1,0 +1,45 @@
+// Canyon Strata — Sedimentary canyon rock strata with warped bands and granular texture.
+// Category: nature · Default palette: terracotta-earth
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run canyon-strata.pf`, or render it by id with
+// `prismforge generate canyon-strata` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let warp = fbm(vec2(u * aspect * 1.6, v * 1.6), 4.0);
+    let band_pos = v * 9.0 + (warp - 0.5) * 1.8 + (u - 0.5) * 0.7;
+    let band = floor(band_pos);
+    let frac = fract(band_pos);
+    let tone = hash2(vec2(float(band), 23.0), 22439.0);
+    let t = clamp(0.16 + tone * 0.68 + frac * 0.10, 0.0, 1.0);
+    var color = gradient(main, t);
+    let seam = smoothstep(0.05, 0.0, min(frac, 1.0 - frac));
+    color = color * (1.0 - seam * 0.45);
+    let grain = noise(vec2(u * aspect * 220.0, v * 220.0), 25249.0);
+    let streak = fbm(vec2(u * aspect * 30.0, v * 3.0), 3.0, 22510.0);
+    return color * (0.88 + grain * 0.18 + streak * 0.12);
+}
+
+scene "Canyon Strata" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #2B140D, #6E2F1B, #B45A32, #D98E5F, #F2D5B8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "canyon-strata";
+        name "Canyon Strata";
+        category "nature";
+        description "Sedimentary canyon rock strata with warped bands and granular texture.";
+        default_palette "terracotta-earth";
+        title "Canyon Rock Strata Layers Texture Background";
+        keywords ["canyon", "strata", "rock layers", "sedimentary", "desert", "geology background"];
+    }
+    export "canyon-strata.png";
+}

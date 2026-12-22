@@ -1,0 +1,59 @@
+// Hex Grid Glow — Glowing hexagonal energy grid with pulsing cells over a dark technological ground.
+// Category: technology · Default palette: electric-cyan
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run hex-grid-glow.pf`, or render it by id with
+// `prismforge generate hex-grid-glow` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let scale = 7.0;
+            let px = (u - 0.5) * aspect * scale;
+            let py = (v - 0.5) * scale;
+            let rx = 1.0;
+            let ry = 1.7320508;
+            let ax = (px % rx) - rx * 0.5;
+            let ay = (py % ry) - ry * 0.5;
+            let bx = ((px - rx * 0.5) % rx) - rx * 0.5;
+            let by = ((py - ry * 0.5) % ry) - ry * 0.5;
+            var _t7 = (ax, ay);
+    if !(ax * ax + ay * ay < bx * bx + by * by) { _t7 = (bx, by); }
+            let gvx = _t7.x;
+            let gvy = _t7.y;
+            let best = hex_distance(gvx, gvy);
+            let cell_id = (
+                int(round(((px - gvx) / rx))),
+                int(round(((py - gvy) / ry))),
+            );
+            let edge = smoothstep(0.045, 0.0, abs((best - 0.5)));
+            let pulse = hash2(vec2(cell_id.0, cell_id.1));
+            let wave = fbm(vec2(u * 3.0, v * 3.0), 3.0, 39550.0);
+            let lit = smoothstep(0.55, 0.85, pulse * 0.6 + wave * 0.55);
+            var color = gradient(main, 0.04 + wave * 0.10);
+            color = mix(color, gradient(main, 0.35), lit * 0.55);
+            color = color + gradient(main, 0.85) * edge * (0.35 + lit * 0.9);
+    return color;
+}
+
+scene "Hex Grid Glow" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #000A1A, #003B5C, #0077B6, #00C2FF, #BFF3FF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "hex-grid-glow";
+        name "Hex Grid Glow";
+        category "technology";
+        description "Glowing hexagonal energy grid with pulsing cells over a dark technological ground.";
+        default_palette "electric-cyan";
+        title "Hexagonal Grid Technology Energy Background";
+        keywords ["hexagon", "hex grid", "technology", "energy", "futuristic", "digital background"];
+    }
+    export "hex-grid-glow.png";
+}

@@ -1,0 +1,42 @@
+// Quantum Waves — Interfering quantum wave functions with probability ripples.
+// Category: technology · Default palette: royal-amethyst
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run quantum-waves.pf`, or render it by id with
+// `prismforge generate quantum-waves` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let d1 = length(vec2(((u - 0.36) * aspect), v - 0.5));
+    let d2 = length(vec2(((u - 0.64) * aspect), v - 0.5));
+    let wave = (sin((d1 * 46.0)) + sin((d2 * 46.0))) * 0.25 + 0.5;
+    let envelope = exp((-d1 * 1.6)) + exp((-d2 * 1.6));
+    let t = clamp(wave * envelope * 0.85, 0.0, 1.0);
+    var color = gradient(main, 0.04 + t * 0.8);
+    color = color + gradient(main, 0.97) * smoothstep(0.92, 1.0, wave) * envelope * 0.5;
+
+    return color;
+}
+
+scene "Quantum Waves" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #100622, #33105A, #6928A8, #A768DC, #EDCFFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "quantum-waves";
+        name "Quantum Waves";
+        category "technology";
+        description "Interfering quantum wave functions with probability ripples.";
+        default_palette "royal-amethyst";
+        title "Quantum Wave Interference Science Background";
+        keywords ["quantum", "waves", "interference", "physics", "science", "abstract"];
+    }
+    export "quantum-waves.png";
+}

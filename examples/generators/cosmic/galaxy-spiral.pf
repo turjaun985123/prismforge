@@ -1,0 +1,114 @@
+// Galaxy Spiral — Spiral galaxy of accumulated star particles with dust lanes and a bright core.
+// Category: cosmic · Default palette: cosmic-violet
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run galaxy-spiral.pf`, or render it by id with
+// `prismforge generate galaxy-spiral` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, 0.01) * 0.7;
+    color = color
+        + gradient(main, 0.95)
+            * star_field(u, v, 90.0, 0.985, 22434.0)
+            * 0.8;
+    let d = field_sample(density, vec2(u, v));
+    let c = field_sample(core, vec2(u, v));
+    let dust = fbm(vec2(u * aspect * 6.0, v * 6.0), 4.0, 53335.0);
+    let lane = 0.45 + dust * 0.75;
+    color = color + gradient(main, 0.45) * d * lane * 1.6;
+    color = color + gradient(main, 0.72) * pow(d, 1.6) * lane;
+    color = color + gradient(main, 0.97) * c * 1.4;
+    return color;
+}
+
+scene "Galaxy Spiral" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #040417, #230B52, #661AAB, #BD55EC, #F2CBFF }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field core {
+        splat {
+            let tilt = 0.42;
+            let particles = 26000;
+            for i in 0..particles {
+                let r = pow(hash2(vec2(float(i), 3.0)), 0.55);
+                let arm = float((i % 2)) * 3.1415927;
+                let angle = arm + r * 5.2 + (hash2(vec2(float(i), 5.0)) - 0.5) * (0.9 - r * 0.55);
+                let spread = (hash2(vec2(float(i), 7.0)) - 0.5) * 0.05 * (0.3 + r);
+                let x = 0.5 + (cos(angle) * r * 0.80) / max(aspect, 0.6) + spread;
+                let y = 0.5 + sin(angle) * r * 0.80 * tilt + spread * tilt;
+                let brightness = (1.0 - r * 0.75) * (0.4 + hash2(vec2(float(i), 11.0)));
+                if r < 0.30 {
+                    emit(vec2(x, y), 1.6, brightness * 0.08);
+                }
+            }
+        }
+    }
+
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            let tilt = 0.42;
+            let particles = 26000;
+            for i in 0..particles {
+                let r = pow(hash2(vec2(float(i), 3.0)), 0.55);
+                let arm = float((i % 2)) * 3.1415927;
+                let angle = arm + r * 5.2 + (hash2(vec2(float(i), 5.0)) - 0.5) * (0.9 - r * 0.55);
+                let spread = (hash2(vec2(float(i), 7.0)) - 0.5) * 0.05 * (0.3 + r);
+                let x = 0.5 + (cos(angle) * r * 0.80) / max(aspect, 0.6) + spread;
+                let y = 0.5 + sin(angle) * r * 0.80 * tilt + spread * tilt;
+                let brightness = (1.0 - r * 0.75) * (0.4 + hash2(vec2(float(i), 11.0)));
+                emit(vec2(x, y), 1.4, brightness * 0.11);
+                if r < 0.30 {
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "galaxy-spiral";
+        name "Galaxy Spiral";
+        category "cosmic";
+        description "Spiral galaxy of accumulated star particles with dust lanes and a bright core.";
+        default_palette "cosmic-violet";
+        title "Spiral Galaxy Star Particles Space Background";
+        keywords ["galaxy", "spiral", "stars", "space", "cosmic", "astronomy background"];
+    }
+    export "galaxy-spiral.png";
+}

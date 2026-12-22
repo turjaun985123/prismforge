@@ -1,0 +1,162 @@
+// Sunset Mountain Layers — Layered mountain ridges with atmospheric perspective,  a low sun, banded clouds and a pine foreground.
+// Category: nature · Default palette: sunset-coral
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run sunset-mountains.pf`, or render it by id with
+// `prismforge generate sunset-mountains` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+
+    // Sky gradient: violet zenith through coral to a pale horizon.
+    var color = gradient(main, clamp(0.10 + v * 0.95, 0.0, 1.0));
+
+    // Sun disc and glow, placed on a rule-of-thirds point.
+    let sun_x = 0.66;
+    let sun_y = 0.40;
+    let d = length(vec2(((u - sun_x) * aspect), v - sun_y));
+    let glow = exp((-d * d * 7.0)) * 0.32 + exp((-d * d * 42.0)) * 0.45;
+    color = color + gradient(main, 0.97) * glow;
+    let disc = smoothstep(0.052, 0.046, d);
+    color = mix(color, gradient(main, 1.0) * 1.12, disc);
+
+    // Banded clouds lit from below.
+    let _t2 = domain_warp(vec2(u * aspect * 2.2, v * 6.5), 0.55, 49421.0);
+    let cx = _t2.x;
+    let cy = _t2.y;
+    let cloud_field = fbm(vec2(cx * 1.6, cy * 1.6), 5.0, 49422.0);
+    let band = smoothstep(0.08, 0.30, v) * (1.0 - smoothstep(0.42, 0.62, v));
+    let cloud_alpha =
+        smoothstep(0.52, 0.78, cloud_field) * band * 0.75 * (0.4 + 0.6 * complexity);
+    let cloud_color = ctx
+        mix(.gradient(0.30), gradient(main, 0.88), smoothstep(0.55, 0.9, cloud_field));
+    color = mix(color, cloud_color, cloud_alpha);
+
+    // Five ridge layers, far to near, with atmospheric perspective.
+    for i in 0..5 {
+        let fi = float(i);
+        let base = 0.46 + fi * 0.105;
+        let amp = 0.135 - fi * 0.014;
+        let freq = 1.7 + fi * 0.85;
+        let ridge = base
+            + (fbm(vec2(u * freq, fi * 13.7), 5.0, 16854.0 + float(i)) - 0.5) * 2.0 * amp
+            + (fbm(vec2(u * freq * 4.0, fi * 7.9), 4.0, 20967.0 + float(i)) - 0.5)
+                * amp
+                * 0.5;
+        let cover = smoothstep(ridge - 0.0035, ridge + 0.0035, v);
+        if cover <= 0.0 {
+            continue;
+        }
+        let depth_t = fi / 4.0;
+        // Far layers borrow the sky color; near layers go deep teal-violet.
+        let layer = mix(gradient(main, 0.42 - depth_t * 0.18), #140E2A, 0.30 + depth_t * 0.58);
+        // Warm rim light along the ridge crest.
+        let crest = smoothstep(0.007, 0.0, abs((v - ridge))) * (1.0 - depth_t * 0.6) * 0.26;
+        let texture = fbm(vec2(u * 9.0 + fi * 4.0, v * 26.0), 4.0, 32343.0);
+        let shaded = layer * (0.88 + texture * 0.24) + gradient(main, 0.9) * crest * cover;
+        color = mix(color, shaded, cover);
+    }
+
+    // Pine silhouettes along the foreground.
+    let ground = 0.94 + (fbm(vec2(u * 2.4, 4.4), 4.0, 24589.0) - 0.5) * 0.05;
+    if v > ground - 0.16 {
+        let cells = 34.0;
+        let cell = floor((u * aspect * cells));
+        let local = fract((u * aspect * cells)) - 0.5;
+        let tree_h = 0.07 + 0.13 * hash2(vec2(float(cell), 3.0), 29166.0);
+        let base_y = ground + 0.03 * hash2(vec2(float(cell), 5.0), 29167.0);
+        let t = (base_y - v) / tree_h;
+        let present = hash2(vec2(float(cell), 7.0), 29168.0) > 0.30;
+        if present && (0.0..=1.0).contains(&t) {
+            let half_width = 0.52 * (1.0 - t * 0.82) * (0.75 + 0.25 * abs(sin((t * 22.0))));
+            if abs(local) < half_width {
+                let pine = #0A0718;
+                color = mix(color, pine, 0.96);
+            }
+        }
+        if v > ground {
+            let floor = #0D0920;
+            color = mix(color, floor, smoothstep(ground, ground + 0.02, v));
+        }
+    }
+
+    // Faint early stars in the upper sky.
+    let stars = star_field(u, v, 60.0, 0.16, 22468.0)
+        * (1.0 - smoothstep(0.05, 0.34, v));
+    color = color + rgb(1.0, 1.0, 1.0) * (stars * 0.35);
+    return color;
+}
+
+scene "Sunset Mountain Layers" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #1D1033, #5C2150, #B83A5E, #F2764A, #FFC46B, #FFF0C9 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "sunset-mountains";
+        name "Sunset Mountain Layers";
+        category "nature";
+        description "Layered mountain ridges with atmospheric perspective,  a low sun, banded clouds and a pine foreground.";
+        default_palette "sunset-coral";
+        title "Layered Mountain Ridges at Sunset with Warm Coral Sky";
+        keywords ["sunset", "mountains", "layers", "landscape", "coral", "sky", "sun", "ridges", "atmospheric", "nature", "background", "serene", "dusk", "silhouette", "pine", "horizon", "wallpaper", "minimal", "warm", "gradient"];
+    }
+    export "sunset-mountains.png";
+}

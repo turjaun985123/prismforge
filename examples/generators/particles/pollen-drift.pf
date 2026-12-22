@@ -1,0 +1,52 @@
+// Pollen Drift — Golden pollen drifting in warm afternoon light.
+// Category: particles · Default palette: golden-hour
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run pollen-drift.pf`, or render it by id with
+// `prismforge generate pollen-drift` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let color = gradient(main, clamp(0.30 + v * 0.35, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    return color + gradient(main, 0.95) * d * 1.5;
+}
+
+scene "Pollen Drift" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #24102E, #6B2A4A, #C65D3A, #F2A541, #FFE8B0 }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..650 {
+                var x = hash2(vec2(float(i), 167.0));
+                var y = hash2(vec2(float(i), 173.0));
+                for _ in 0..9 {
+                    emit(vec2(x, y), 1.4, 0.10);
+                    x += 0.004;
+                    y -= 0.0025;
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "pollen-drift";
+        name "Pollen Drift";
+        category "particles";
+        description "Golden pollen drifting in warm afternoon light.";
+        default_palette "golden-hour";
+        title "Golden Pollen Drift Warm Light Nature Background";
+        keywords ["pollen", "golden", "drift", "warm light", "nature", "bokeh"];
+    }
+    export "pollen-drift.png";
+}

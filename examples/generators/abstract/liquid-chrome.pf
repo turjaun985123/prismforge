@@ -1,0 +1,107 @@
+// Liquid Chrome — Reflective chrome blobs with smooth-union signed  distance fields and studio environment reflections.
+// Category: abstract · Default palette: graphite-silver
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run liquid-chrome.pf`, or render it by id with
+// `prismforge generate liquid-chrome` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+fn field(x: float, y: float) -> float {
+var sum = 0.0;
+            for i in 0..7 {
+                let fi = float(i);
+                let cx = (hash2(vec2(float(i), 11.0)) - 0.5) * 2.3 * aspect * 0.62;
+                let cy = (hash2(vec2(float(i), 23.0)) - 0.5) * 1.05;
+                let r = 0.13 + 0.15 * hash2(vec2(float(i), 37.0)) + fi * 0.003;
+                let d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                sum += (r * r) / (d2 + 0.012);
+            }
+return sum;
+}
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    let px = (u - 0.5) * aspect * 2.0;
+    let py = (v - 0.5) * 2.0;
+    // Metaball field from seeded blob centers.
+
+    // Dark studio backdrop with a soft horizon glow.
+    var color = #mix(0A0E14, #1C2A38, smoothstep(0.15, 0.85, v));
+    let f = field(px, py);
+    let mask = smoothstep(0.92, 1.02, f);
+    if mask > 0.0 {
+        // Normal from field gradient, treated as a height surface.
+        let e = 0.01;
+        let gx = field(px + e, py) - field(px - e, py);
+        let gy = field(px, py + e) - field(px, py - e);
+        let nx = -gx * 1.4;
+        let ny = -gy * 1.4;
+        let nz = 1.0;
+        let inv = 1.0 / sqrt((nx * nx + ny * ny + nz * nz));
+        let nx = nx * inv;
+        let ny = ny * inv;
+        let nz = nz * inv;
+        // Studio environment: bright softbox above, dark floor below,
+        // warm accent from the left.
+        let env_t = clamp(0.68 - ny * 1.05 + nx * 0.10, 0.0, 1.0);
+        var env = gradient(main, env_t);
+        let softbox = smoothstep(0.05, 0.92, -ny) * 0.55;
+        env = env + rgb(1.0, 1.0, 1.0) * softbox * 1.3;
+        let warm = smoothstep(0.55, 0.98, -nx) * smoothstep(0.55, 0.95, nz) * 0.18;
+        env = env + rgb(0.55, 0.32, 0.12) * warm;
+        let fresnel = pow((1.0 - nz), 3.0);
+        env = env * (0.75 + fresnel * 0.9);
+        color = mix(color, env * (0.45 + 0.55 * complexity + 0.45), mask);
+    }
+    // Contact shadow under the blobs.
+    let shadow = smoothstep(1.4, 0.5, f) * smoothstep(0.55, 0.95, v);
+    color = color * (1.0 - shadow * 0.25 * (1.0 - mask));
+    return color;
+}
+
+scene "Liquid Chrome" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0B0C0E, #23262B, #565D66, #A7B0BA, #EEF2F5 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "liquid-chrome";
+        name "Liquid Chrome";
+        category "abstract";
+        description "Reflective chrome blobs with smooth-union signed  distance fields and studio environment reflections.";
+        default_palette "graphite-silver";
+        title "Liquid Chrome Metal Blobs with Studio Reflections";
+        keywords ["liquid chrome", "metal", "abstract", "reflective", "blobs", "silver", "futuristic", "background", "glossy", "3d render", "metallic", "smooth", "mercury", "premium", "technology", "sculpture", "shiny", "dark", "modern", "fluid"];
+    }
+    export "liquid-chrome.png";
+}

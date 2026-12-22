@@ -1,0 +1,60 @@
+// Mandelbrot Gold — Mandelbrot set escape-time fractal with gold filaments on deep sapphire.
+// Category: optical · Default palette: sapphire-gold
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run mandelbrot-gold.pf`, or render it by id with
+// `prismforge generate mandelbrot-gold` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let zoom = 0.88 + hash2(vec2(9.0, 3.0)) * 0.20;
+    let center_x = -0.55 + (hash2(vec2(9.0, 5.0)) - 0.5) * 0.10;
+    let center_y = (hash2(vec2(9.0, 7.0)) - 0.5) * 0.14;
+    let cx = center_x + (u - 0.5) * aspect * 2.0 * zoom;
+    let cy = center_y + (v - 0.5) * 2.0 * zoom;
+    var zx = 0.0;
+    var zy = 0.0;
+    var iter = 0;
+    let max_iter = 220;
+    var trap = 1000000000.0;
+    while iter < max_iter && zx * zx + zy * zy < 64.0 budget 512 {
+        let next_x = zx * zx - zy * zy + cx;
+        zy = 2.0 * zx * zy + cy;
+        zx = next_x;
+        trap = min(trap, length(vec2(zx, zy)));
+        iter += 1;
+    }
+    if iter >= max_iter {
+        let rim = smoothstep(0.25, 0.0, trap);
+        return gradient(main, 0.04) + gradient(main, 0.62) * rim * 0.35;
+    }
+    let mag = sqrt((zx * zx + zy * zy));
+    let smooth = float(iter) + 1.0 - (log((log(mag) / log(8.0))) / 0.6931472);
+    let band = fract((smooth * 0.045));
+    let depth = clamp(pow((smooth / 60.0), 0.55), 0.0, 1.0);
+    let t = clamp(0.05 + depth * 0.55 + band * 0.36, 0.0, 1.0);
+    return gradient(main, t) * (0.55 + depth * 0.85);
+}
+
+scene "Mandelbrot Gold" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #030B24, #0A2A6B, #1450B4, #C9962E, #FFE9A8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "mandelbrot-gold";
+        name "Mandelbrot Gold";
+        category "optical";
+        description "Mandelbrot set escape-time fractal with gold filaments on deep sapphire.";
+        default_palette "sapphire-gold";
+        title "Mandelbrot Fractal Gold Mathematical Art";
+        keywords ["mandelbrot", "fractal", "mathematical art", "gold", "abstract", "science background"];
+    }
+    export "mandelbrot-gold.png";
+}

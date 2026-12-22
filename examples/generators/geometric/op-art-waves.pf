@@ -1,0 +1,38 @@
+// Op Art Waves — Optical art wavy stripes creating motion illusion.
+// Category: geometric · Default palette: black-ivory
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run op-art-waves.pf`, or render it by id with
+// `prismforge generate op-art-waves` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let warp = sin(((u * aspect * 2.2) * 6.2831855)) * 0.06
+        + fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0) * 0.05;
+    let stripe = fract(((v + warp) * 22.0));
+    let ink = smoothstep(0.48, 0.52, stripe);
+    return mix(gradient(main, 0.06), gradient(main, 0.94), ink);
+}
+
+scene "Op Art Waves" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #050505, #26221C, #6B6252, #CFC4AC, #FFFFF0 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "op-art-waves";
+        name "Op Art Waves";
+        category "geometric";
+        description "Optical art wavy stripes creating motion illusion.";
+        default_palette "black-ivory";
+        title "Op Art Wavy Stripes Optical Illusion Pattern";
+        keywords ["op art", "optical illusion", "stripes", "waves", "pattern", "retro"];
+    }
+    export "op-art-waves.png";
+}

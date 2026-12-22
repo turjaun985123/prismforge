@@ -1,0 +1,80 @@
+// Rose Gold Silk — Metallic pink satin folds with anisotropic highlights,  smooth fabric curvature and soft studio lighting.
+// Category: luxury · Default palette: rose-gold
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run rose-gold-silk.pf`, or render it by id with
+// `prismforge generate rose-gold-silk` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Copy-space complexity: 1.0 = full detail, lower inside the
+// copy region so text can sit over the design. The host sets
+// copy_mode/copy_ratio from the render profile; standalone runs
+// default to full detail everywhere.
+param copy_mode: float = 0.0 range(0.0, 5.0);
+param copy_ratio: float = 0.35 range(0.0, 1.0);
+
+fn complexity_at(p: vec2) -> float {
+    var mask = 0.0;
+    if copy_mode > 0.5 && copy_mode < 1.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.x);
+    } else if copy_mode > 1.5 && copy_mode < 2.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.x);
+    } else if copy_mode > 2.5 && copy_mode < 3.5 {
+        let d = length(vec2((p.x - 0.5) * aspect, p.y - 0.5));
+        mask = 1.0 - smoothstep(copy_ratio * 0.45, copy_ratio * 0.85, d);
+    } else if copy_mode > 3.5 && copy_mode < 4.5 {
+        mask = 1.0 - smoothstep(copy_ratio * 0.55, copy_ratio, p.y);
+    } else if copy_mode > 4.5 {
+        mask = smoothstep(1.0 - copy_ratio, 1.0 - copy_ratio * 0.55, p.y);
+    }
+    return 1.0 - 0.82 * clamp(mask, 0.0, 1.0);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let complexity = complexity_at(vec2(u, v));
+    let px = (u - 0.5) * aspect;
+    let py = v - 0.5;
+    // Flowing fold phase, warped so folds curve like real cloth.
+    let warp = fbm(vec2(px * 1.6 + 3.0, py * 1.6), 5.0) - 0.5;
+    let phase = (px * 3.8 + py * 1.4 + warp * 1.7) * 6.2831855;
+    let fold = sin(phase);
+    let fold2 = sin((phase * 0.37 + 1.7));
+    let height = fold * 0.72 + fold2 * 0.28;
+    // Slope drives diffuse; crest drives anisotropic specular streaks.
+    let slope = cos(phase);
+    let diffuse = 0.55 + 0.45 * slope;
+    let crest = pow(smoothstep(0.55, 0.98, height), 2.0);
+    let streaks = noise(vec2(px * 6.0, py * 220.0), 20903.0);
+    let sheen = crest * (0.55 + 0.45 * streaks) * complexity;
+    let t = clamp(0.30 + height * 0.34 + diffuse * 0.16, 0.0, 1.0);
+    var color = gradient(main, t);
+    color = color * (0.62 + 0.55 * diffuse);
+    color = color + gradient(main, 0.98) * sheen * 0.42;
+    // Soft shadow in fold valleys.
+    let valley = smoothstep(-0.35, -0.95, height);
+    color = color * (1.0 - valley * 0.35);
+    return color;
+}
+
+scene "Rose Gold Silk" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #472027, #91535D, #CB8C90, #ECB8B0, #FFE3D7 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "rose-gold-silk";
+        name "Rose Gold Silk";
+        category "luxury";
+        description "Metallic pink satin folds with anisotropic highlights,  smooth fabric curvature and soft studio lighting.";
+        default_palette "rose-gold";
+        title "Rose Gold Satin Silk Fabric with Elegant Flowing Folds";
+        keywords ["rose gold", "silk", "satin", "fabric", "luxury", "folds", "pink", "elegant", "texture", "background", "metallic", "soft", "waves", "premium", "textile", "smooth", "glossy", "romantic", "backdrop", "abstract"];
+    }
+    export "rose-gold-silk.png";
+}

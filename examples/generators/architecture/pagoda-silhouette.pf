@@ -1,0 +1,60 @@
+// Pagoda Silhouette — Tiered pagoda silhouette against a full moon.
+// Category: architecture · Default palette: japanese-indigo
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run pagoda-silhouette.pf`, or render it by id with
+// `prismforge generate pagoda-silhouette` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.55 - v * 0.45, 0.0, 1.0));
+    let moon_d = length(vec2(((u - 0.68) * aspect), v - 0.26));
+    color = mix(color, gradient(main, 0.95), smoothstep(0.13, 0.125, moon_d));
+    color = color + gradient(main, 0.90) * exp((-moon_d * moon_d * 22.0)) * 0.35;
+    // Tiered roofs.
+    var silhouette = 0.0;
+    for i in 0..5 {
+        let fi = float(i);
+        let roof_y = 0.78 - fi * 0.13;
+        let half_w = (0.30 - fi * 0.045) / max(aspect, 0.6);
+        let roof = smoothstep(half_w, half_w - 0.01, abs((u - 0.42)))
+            * smoothstep(roof_y, roof_y - 0.01, v)
+            * smoothstep(roof_y - 0.075, roof_y - 0.065, v);
+        let body = smoothstep(half_w * 0.62, half_w * 0.62 - 0.01, abs((u - 0.42)))
+            * smoothstep(roof_y, roof_y - 0.01, v)
+            * smoothstep(roof_y - 0.13, roof_y - 0.12, v);
+        silhouette = max(max(silhouette, roof), body);
+    }
+    let spire = smoothstep(0.006, 0.003, abs(((u - 0.42) * aspect)))
+        * smoothstep(0.26, 0.25, v)
+        * smoothstep(0.10, 0.11, v);
+    silhouette = max(silhouette, spire);
+    color = mix(color, gradient(main, 0.04), silhouette);
+    let ground = smoothstep(0.84, 0.85, v);
+    color = mix(color, gradient(main, 0.03), ground);
+
+    return color;
+}
+
+scene "Pagoda Silhouette" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0B1026, #1B2A52, #2E4A7A, #6E8FB8, #E8E4D8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "pagoda-silhouette";
+        name "Pagoda Silhouette";
+        category "architecture";
+        description "Tiered pagoda silhouette against a full moon.";
+        default_palette "japanese-indigo";
+        title "Pagoda Silhouette Full Moon Japanese Architecture";
+        keywords ["pagoda", "silhouette", "moon", "japanese", "architecture", "night"];
+    }
+    export "pagoda-silhouette.png";
+}

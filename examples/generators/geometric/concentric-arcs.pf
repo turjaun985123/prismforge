@@ -1,0 +1,44 @@
+// Concentric Arcs — Concentric arc segments in rhythmic geometric composition.
+// Category: geometric · Default palette: terracotta-earth
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run concentric-arcs.pf`, or render it by id with
+// `prismforge generate concentric-arcs` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let px = (u - 0.5) * aspect;
+    let py = v - 0.5;
+    let r = length(vec2(px, py));
+    let theta = atan2(py, px);
+    let ring = floor((r * 9.0));
+    let segment = floor(((theta / 6.2831855 + 0.5) * (6.0 + ring)));
+    let tone = hash2(vec2(float(ring), float(segment)));
+    let gap = smoothstep(0.04, 0.0, abs((fract((r * 9.0)) - 0.5)) - 0.46);
+    var color = gradient(main, 0.12 + tone * 0.72);
+    color = mix(color, gradient(main, 0.92), gap);
+    return color;
+}
+
+scene "Concentric Arcs" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #2B140D, #6E2F1B, #B45A32, #D98E5F, #F2D5B8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "concentric-arcs";
+        name "Concentric Arcs";
+        category "geometric";
+        description "Concentric arc segments in rhythmic geometric composition.";
+        default_palette "terracotta-earth";
+        title "Concentric Arcs Geometric Abstract Poster";
+        keywords ["concentric", "arcs", "geometric", "poster", "abstract", "rhythm"];
+    }
+    export "concentric-arcs.png";
+}

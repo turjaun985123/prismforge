@@ -1,0 +1,68 @@
+// Neural Network — Neural network nodes and connections, artificial intelligence art.
+// Category: technology · Default palette: electric-cyan
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run neural-network.pf`, or render it by id with
+// `prismforge generate neural-network` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+fn node_pos(i: int) -> vec2 {
+return vec2(0.06 + hash2(vec2(float(i), 37.0)) * 0.88, 0.08 + hash2(vec2(float(i), 41.0)) * 0.84);
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.04 + v * 0.08, 0.0, 1.0));
+    let nodes = 26;
+
+    var line = 0.0;
+    var glow = 0.0;
+    for i in 0..nodes {
+        let _t12 = node_pos(i);
+        let ax = _t12.x;
+        let ay = _t12.y;
+        let d = length(vec2(((u - ax) * aspect), v - ay));
+        glow = max(glow, exp((-d * d * 900.0)));
+        for j in (i + 1)..nodes {
+            let _t13 = node_pos(j);
+            let bx = _t13.x;
+            let by = _t13.y;
+            let dist = length(vec2(((ax - bx) * aspect), ay - by));
+            if dist > 0.42 {
+                continue;
+            }
+            let px = (u - ax) * aspect;
+            let py = v - ay;
+            let ex = (bx - ax) * aspect;
+            let ey = by - ay;
+            let t = clamp((px * ex + py * ey) / max((ex * ex + ey * ey), 1e-6), 0.0, 1.0);
+            let dd = length(vec2((px - ex * t), py - ey * t));
+            line = max(line, smoothstep(0.004, 0.001, dd) * (1.0 - dist / 0.42));
+        }
+    }
+    color = color + gradient(main, 0.65) * line * 0.55;
+    color = color + gradient(main, 0.95) * glow * 1.1;
+    return color;
+}
+
+scene "Neural Network" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #000A1A, #003B5C, #0077B6, #00C2FF, #BFF3FF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "neural-network";
+        name "Neural Network";
+        category "technology";
+        description "Neural network nodes and connections, artificial intelligence art.";
+        default_palette "electric-cyan";
+        title "Neural Network Artificial Intelligence Background";
+        keywords ["neural network", "ai", "nodes", "connections", "technology", "data"];
+    }
+    export "neural-network.png";
+}

@@ -1,0 +1,52 @@
+// Bamboo Grove — Bamboo stalks with segmented joints in soft forest light.
+// Category: nature · Default palette: botanical-green
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run bamboo-grove.pf`, or render it by id with
+// `prismforge generate bamboo-grove` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.55 - v * 0.3, 0.0, 1.0));
+    for layer in 0..3 {
+        let fl = float(layer);
+        let stalks = 9.0 + fl * 5.0;
+        let gx = u * aspect * stalks + fl * 0.37;
+        let cell = int(floor(gx));
+        let frac = fract(gx);
+        let lean = (hash2(vec2(float(cell), float(layer))) - 0.5) * 0.06 * v;
+        let width = 0.10 + fl * 0.05;
+        let stalk = smoothstep(width, width * 0.7, abs((frac - 0.5 - lean)));
+        let joint = smoothstep(
+            0.03,
+            0.0,
+            abs((fract((v * (5.0 + fl) + hash2(vec2(float(cell), 61.0)))) - 0.5)),
+        );
+        let shade = 0.35 + fl * 0.16 - joint * 0.18;
+        color = mix(color, gradient(main, clamp(shade, 0.0, 1.0)), stalk);
+    }
+    return color;
+}
+
+scene "Bamboo Grove" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0A1F14, #1E4D33, #2E8B57, #7FC88F, #EEF7E6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "bamboo-grove";
+        name "Bamboo Grove";
+        category "nature";
+        description "Bamboo stalks with segmented joints in soft forest light.";
+        default_palette "botanical-green";
+        title "Bamboo Grove Forest Nature Background";
+        keywords ["bamboo", "grove", "forest", "nature", "green", "zen"];
+    }
+    export "bamboo-grove.png";
+}

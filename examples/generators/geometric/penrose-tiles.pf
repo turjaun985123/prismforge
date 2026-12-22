@@ -1,0 +1,46 @@
+// Penrose Tiles — Aperiodic Penrose-style rhombus tiling pattern.
+// Category: geometric · Default palette: japanese-indigo
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run penrose-tiles.pf`, or render it by id with
+// `prismforge generate penrose-tiles` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    // Fivefold projection grid (de Bruijn multigrid approximation).
+    var cell = 0.0;
+    var edge = 1.0;
+    for k in 0..5 {
+        let angle = float(k) * 6.2831855 / 5.0;
+        let proj = (u - 0.5) * aspect * cos(angle) * 6.0 + (v - 0.5) * sin(angle) * 6.0;
+        cell += floor(proj);
+        edge = min(edge, abs((fract(proj) - 0.5)));
+    }
+    let tone = hash2(vec2(float(cell), 131.0));
+    var color = gradient(main, 0.15 + tone * 0.65);
+    color = mix(color, gradient(main, 0.95), smoothstep(0.03, 0.0, 0.5 - edge));
+    return color;
+}
+
+scene "Penrose Tiles" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0B1026, #1B2A52, #2E4A7A, #6E8FB8, #E8E4D8 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "penrose-tiles";
+        name "Penrose Tiles";
+        category "geometric";
+        description "Aperiodic Penrose-style rhombus tiling pattern.";
+        default_palette "japanese-indigo";
+        title "Penrose Tiling Aperiodic Geometric Pattern";
+        keywords ["penrose", "tiling", "aperiodic", "geometric", "pattern", "mathematical"];
+    }
+    export "penrose-tiles.png";
+}

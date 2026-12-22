@@ -1,0 +1,59 @@
+// Bauhaus Composition — Bauhaus-inspired geometric composition of circles, bars and semicircles in flat color.
+// Category: geometric · Default palette: royal-crimson
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run bauhaus-composition.pf`, or render it by id with
+// `prismforge generate bauhaus-composition` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let px = (u - 0.5) * aspect;
+    let py = v - 0.5;
+    var color = gradient(main, 0.92);
+    // Large circle.
+    let d1 = length(vec2((px + 0.42), py + 0.10));
+    color = mix(color, gradient(main, 0.25), smoothstep(0.34, 0.335, d1));
+    // Semicircle.
+    let d2 = length(vec2((px - 0.38), py - 0.18));
+    let semi = smoothstep(0.30, 0.295, d2) * smoothstep(-0.005, 0.005, py - 0.18);
+    color = mix(color, gradient(main, 0.55), semi);
+    // Ring.
+    let d3 = length(vec2((px - 0.10), py + 0.28));
+    let ring = smoothstep(0.020, 0.012, abs((d3 - 0.17)));
+    color = mix(color, gradient(main, 0.08), ring);
+    // Bars.
+    let bar1 =
+        smoothstep(0.045, 0.040, abs((py - 0.34))) * smoothstep(0.62, 0.60, abs((px + 0.05)));
+    color = mix(color, gradient(main, 0.78), bar1);
+    let bar2 = smoothstep(0.035, 0.030, abs((px - 0.68))) * smoothstep(0.42, 0.40, abs(py));
+    color = mix(color, gradient(main, 0.08), bar2);
+    // Small disc accent, seed-shifted.
+    let ax = -0.05 + (hash2(vec2(3.0, 7.0)) - 0.5) * 0.3;
+    let d4 = length(vec2((px - ax), py - 0.02));
+    color = mix(color, gradient(main, 0.97), smoothstep(0.075, 0.070, d4));
+    let grain = noise(vec2(u * aspect * 300.0, v * 300.0), 25249.0);
+    return color * (0.985 + grain * 0.03);
+}
+
+scene "Bauhaus Composition" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #120208, #3D0714, #7A0E2A, #C2183F, #F2B8C6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "bauhaus-composition";
+        name "Bauhaus Composition";
+        category "geometric";
+        description "Bauhaus-inspired geometric composition of circles, bars and semicircles in flat color.";
+        default_palette "royal-crimson";
+        title "Bauhaus Geometric Shapes Composition Poster";
+        keywords ["royal-crimson", "geometric", "poster", "minimal", "shapes", "modernist design"];
+    }
+    export "bauhaus-composition.png";
+}

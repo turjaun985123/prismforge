@@ -1,0 +1,148 @@
+# PrismForge generator example library index.
+# Every design is a PrismScript program in examples/generators/<category>/<id>.pf;
+# metadata inside each .pf is the source of truth (this index is checked against it in CI).
+
+[[category]]
+name = "luxury"
+designs = [
+  "obsidian-gold",
+  "rose-gold-silk",
+  "champagne-foil",
+  "emerald-facets",
+  "pearl-iridescence",
+  "chrome-orbs",
+  "gold-torus",
+  "crystal-cluster",
+  "perfume-podium",
+  "velvet-drape",
+  "marble-columns",
+  "diamond-sparkle",
+  "art-deco-sunburst",
+  "lacquer-waves",
+  "silk-gold-waves",
+]
+
+[[category]]
+name = "cosmic"
+designs = [
+  "emerald-aurora",
+  "violet-nebula",
+  "galaxy-spiral",
+  "star-cluster",
+  "planet-rings",
+  "eclipse-corona",
+  "meteor-shower",
+  "nebula-pillars",
+  "supernova-remnant",
+  "milky-way-band",
+]
+
+[[category]]
+name = "nature"
+designs = [
+  "sunset-mountains",
+  "desert-dunes",
+  "ocean-waves",
+  "forest-mist",
+  "canyon-strata",
+  "terrain-peaks",
+  "desert-arch",
+  "icebergs",
+  "volcanic-island",
+  "waterfall-cliff",
+  "autumn-forest",
+  "cherry-blossom",
+  "coral-reef",
+  "lightning-storm",
+  "rainbow-valley",
+  "bamboo-grove",
+]
+
+[[category]]
+name = "technology"
+designs = [
+  "cyberpunk-horizon",
+  "circuit-traces",
+  "hex-grid-glow",
+  "wireframe-terrain",
+  "tunnel-rings",
+  "neon-grid-city",
+  "dna-helix",
+  "neural-network",
+  "hologram-globe",
+  "quantum-waves",
+  "microchip-macro",
+  "satellite-orbit",
+]
+
+[[category]]
+name = "abstract"
+designs = [
+  "liquid-chrome",
+  "ink-reaction",
+  "smoke-ribbons",
+  "fluid-ink-marble",
+  "metaball-sculpture",
+  "gyroid-lattice",
+  "wave-surface",
+  "ribbon-wave",
+  "torus-sculpture",
+  "topographic-lines",
+  "bubble-cluster",
+  "prism-refraction",
+  "paint-splash",
+  "gradient-mesh",
+  "confetti-ribbons",
+  "liquid-metal-waves",
+]
+
+[[category]]
+name = "geometric"
+designs = [
+  "golden-guilloche",
+  "bauhaus-composition",
+  "star-pattern",
+  "stained-glass",
+  "menger-sponge",
+  "penrose-tiles",
+  "hex-mosaic",
+  "concentric-arcs",
+  "triangle-mesh",
+  "phyllotaxis-spiral",
+  "op-art-waves",
+]
+
+[[category]]
+name = "optical"
+designs = [
+  "julia-sapphire",
+  "mandelbrot-gold",
+  "kaleidoscope",
+  "moire-pattern",
+  "diffraction-grating",
+  "lens-flare-abstract",
+  "caustics-pool",
+]
+
+[[category]]
+name = "particles"
+designs = [
+  "flow-field",
+  "fireflies",
+  "snow-globe",
+  "pollen-drift",
+  "ember-rise",
+]
+
+[[category]]
+name = "architecture"
+designs = [
+  "studio-podium",
+  "arch-colonnade",
+  "abstract-towers",
+  "infinite-corridor",
+  "spiral-staircase",
+  "glass-dome",
+  "bridge-cables",
+  "pagoda-silhouette",
+]

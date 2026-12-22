@@ -1,0 +1,41 @@
+// Lacquer Waves — Glossy lacquer waves with gold dust in deep troughs.
+// Category: luxury · Default palette: dark-burgundy
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run lacquer-waves.pf`, or render it by id with
+// `prismforge generate lacquer-waves` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let warp = fbm(vec2(u * aspect * 2.4, v * 2.4), 4.0);
+    let wave = sin((v * 7.0 + warp * 3.2)) * 0.5 + 0.5;
+    let gloss = pow(wave, 8.0);
+    var color = gradient(main, 0.08 + wave * 0.5);
+    color = color + gradient(main, 0.95) * gloss * 0.45;
+    let dust = hash2(vec2((u * 900.0), (v * 900.0)), 53335.0);
+    color = color + gradient(main, 0.85) * smoothstep(0.997, 1.0, dust) * (1.0 - wave);
+    return color;
+}
+
+scene "Lacquer Waves" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #14030A, #3D0A1E, #701233, #A6264F, #E8B4C4 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "lacquer-waves";
+        name "Lacquer Waves";
+        category "luxury";
+        description "Glossy lacquer waves with gold dust in deep troughs.";
+        default_palette "dark-burgundy";
+        title "Lacquer Waves Glossy Luxury Abstract Background";
+        keywords ["lacquer", "waves", "glossy", "luxury", "abstract", "gold dust"];
+    }
+    export "lacquer-waves.png";
+}

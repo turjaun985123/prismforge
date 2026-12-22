@@ -1,0 +1,59 @@
+// Ocean Waves — Layered ocean swell with foam crests and sun glitter on deep water.
+// Category: nature · Default palette: midnight-ocean
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run ocean-waves.pf`, or render it by id with
+// `prismforge generate ocean-waves` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.55 + v * 0.30, 0.0, 1.0));
+    for i in 0..6 {
+        let fi = float(i);
+        let base = 0.16 + fi * 0.14;
+        let amp = 0.020 + fi * 0.008;
+        let crest = base
+            + (fbm(vec2(u * (2.0 + fi * 0.7), fi * 7.3), 4.0, 3306.0 + float(i)) - 0.5)
+                * 2.0
+                * amp
+            + sin(((u * aspect * (3.0 + fi) + fi * 2.0) * 6.2831855)) * amp * 0.35;
+        let cover = smoothstep(crest - 0.002, crest + 0.002, v);
+        if cover <= 0.0 {
+            continue;
+        }
+        let below = clamp((v - crest) / 0.20, 0.0, 1.0);
+        let t = clamp(0.62 - fi * 0.055 - below * 0.22, 0.0, 1.0);
+        var water = gradient(main, t);
+        let foam_band = smoothstep(0.020, 0.0, v - crest);
+        let foam_noise = fbm(vec2(u * aspect * 40.0, v * 40.0), 3.0, 61604.0);
+        let foam = foam_band * smoothstep(0.38, 0.72, foam_noise);
+        water = mix(water, gradient(main, 0.98), foam * 0.85);
+        color = mix(color, water, cover);
+    }
+    let glitter = hash2(vec2((u * 1400.0), (v * 1400.0)), 24855.0);
+    color = color + gradient(main, 0.99) * smoothstep(0.996, 1.0, glitter) * v * 0.7;
+    return color;
+}
+
+scene "Ocean Waves" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #020B18, #052C49, #096481, #12A6B4, #8EE4DC }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "ocean-waves";
+        name "Ocean Waves";
+        category "nature";
+        description "Layered ocean swell with foam crests and sun glitter on deep water.";
+        default_palette "midnight-ocean";
+        title "Ocean Waves Deep Blue Sea Background";
+        keywords ["ocean", "waves", "sea", "water", "foam", "marine background"];
+    }
+    export "ocean-waves.png";
+}

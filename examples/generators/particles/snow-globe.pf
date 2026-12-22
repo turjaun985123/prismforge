@@ -1,0 +1,53 @@
+// Snow Globe — Falling snowflakes over a winter night gradient.
+// Category: particles · Default palette: frozen-lake
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run snow-globe.pf`, or render it by id with
+// `prismforge generate snow-globe` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let color = gradient(main, clamp(0.18 + v * 0.35, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    return mix(color, gradient(main, 0.98), clamp(d * 1.5, 0.0, 1.0));
+}
+
+scene "Snow Globe" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0A2438, #1D4E6B, #4E8FB0, #A9D6E8, #F2FBFF }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..900 {
+                var x = hash2(vec2(float(i), 151.0));
+                var y = hash2(vec2(float(i), 157.0));
+                let size = 0.8 + hash2(vec2(float(i), 163.0)) * 1.8;
+                for _ in 0..7 {
+                    emit(vec2(x, y), size, 0.16);
+                    x += 0.0022;
+                    y += 0.006;
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "snow-globe";
+        name "Snow Globe";
+        category "particles";
+        description "Falling snowflakes over a winter night gradient.";
+        default_palette "frozen-lake";
+        title "Falling Snow Winter Night Background";
+        keywords ["snow", "snowflakes", "winter", "falling", "night", "season"];
+    }
+    export "snow-globe.png";
+}

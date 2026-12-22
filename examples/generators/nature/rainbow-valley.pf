@@ -1,0 +1,47 @@
+// Rainbow Valley — Rainbow arc over green valley hills after rain.
+// Category: nature · Default palette: pastel-rainbow
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run rainbow-valley.pf`, or render it by id with
+// `prismforge generate rainbow-valley` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.80 - v * 0.55, 0.0, 1.0));
+    let r = length(vec2(((u - 0.5) * aspect), v - 0.95));
+    let band = smoothstep(0.78, 0.74, r) * smoothstep(0.52, 0.56, r);
+    let t = clamp((0.78 - r) / 0.26, 0.0, 1.0);
+    color = mix(color, gradient(main, t), band * 0.75);
+    for i in 0..3 {
+        let fi = float(i);
+        let ridge = 0.62
+            + fi * 0.13
+            + (fbm(vec2(u * (1.8 + fi), fi * 8.0), 4.0, 39441.0 + float(i)) - 0.5) * 0.12;
+        let cover = smoothstep(ridge - 0.003, ridge + 0.003, v);
+        color = mix(color, gradient(main, 0.30 + fi * 0.10), cover * 0.9);
+    }
+    return color;
+}
+
+scene "Rainbow Valley" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #8EC9E8, #A8E6CF, #FDFD96, #FFD3B6, #FFAAA5, #D5AAFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "rainbow-valley";
+        name "Rainbow Valley";
+        category "nature";
+        description "Rainbow arc over green valley hills after rain.";
+        default_palette "pastel-rainbow";
+        title "Rainbow Over Green Valley Nature Background";
+        keywords ["rainbow", "valley", "hills", "nature", "colorful", "landscape"];
+    }
+    export "rainbow-valley.png";
+}

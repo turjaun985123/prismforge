@@ -1,0 +1,44 @@
+// Diamond Sparkle — Brilliant diamond facets with spectral sparkle bursts.
+// Category: luxury · Default palette: arctic-crystal
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run diamond-sparkle.pf`, or render it by id with
+// `prismforge generate diamond-sparkle` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let _t11 = voronoi(vec2(u * aspect * 7.0, v * 7.0));
+    let f1 = _t11.x;
+    let f2 = _t11.y;
+    let cell = _t11.z;
+    let edge = smoothstep(0.01, 0.06, f2 - f1);
+    var color = gradient(main, 0.25 + cell * 0.65) * (0.35 + edge * 0.85);
+    let sparkle = hash2(vec2((u * 700.0), (v * 700.0)), 22946.0);
+    let burst = smoothstep(0.995, 1.0, sparkle);
+    color = color + gradient(main, 1.0) * burst * 1.6;
+
+    return color;
+}
+
+scene "Diamond Sparkle" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #08203B, #1D527C, #569DC6, #B8E3F6, #F9FFFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "diamond-sparkle";
+        name "Diamond Sparkle";
+        category "luxury";
+        description "Brilliant diamond facets with spectral sparkle bursts.";
+        default_palette "arctic-crystal";
+        title "Diamond Facets Sparkle Luxury Background";
+        keywords ["diamond", "sparkle", "facets", "luxury", "jewel", "brilliant"];
+    }
+    export "diamond-sparkle.png";
+}

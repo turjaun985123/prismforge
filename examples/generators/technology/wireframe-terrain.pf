@@ -1,0 +1,82 @@
+// Wireframe Terrain — Retro wireframe mountain terrain with glowing contour lines and depth fog.
+// Category: technology · Default palette: cyberpunk-neon
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run wireframe-terrain.pf`, or render it by id with
+// `prismforge generate wireframe-terrain` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.06 + v * 0.35, 0.0, 1.0));
+    color = color
+        + gradient(main, 0.95)
+            * star_field(u, v, 80.0, 0.99, 37166.0)
+            * (1.0 - v);
+    let horizon = 0.42;
+    if v > horizon {
+        let depth = (v - horizon) / (1.0 - horizon);
+        let z = 1.0 / (depth * 3.2 + 0.12);
+        let wx = (u - 0.5) * aspect * z * 1.6 + 0.5;
+        let wz = z * 1.4;
+        let height = fbm(vec2(wx * 0.55, wz * 0.55), 4.0);
+        let ridge = ridged(vec2(wx * 0.8, wz * 0.8), 3.0, 8662.0);
+        let elevation = height * 0.7 + ridge * 0.45;
+        let line_x = smoothstep(0.44, 0.5, abs(((wx % 1.0) - 0.5)));
+        let line_z = smoothstep(0.44, 0.5, abs(((wz % 1.0) - 0.5)));
+        let contour = smoothstep(0.93, 1.0, fract((elevation * 9.0)));
+        let lines = max(max(line_x, line_z), contour);
+        let fade = clamp(depth * 2.2, 0.0, 1.0) * (1.0 - depth * 0.25);
+        let ground = gradient(main, 0.10 + elevation * 0.30);
+        color = ground + gradient(main, 0.85) * lines * fade * 0.9;
+    }
+    return color;
+}
+
+scene "Wireframe Terrain" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #050018, #25005B, #8107C4, #FF24C7, #00EFFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "wireframe-terrain";
+        name "Wireframe Terrain";
+        category "technology";
+        description "Retro wireframe mountain terrain with glowing contour lines and depth fog.";
+        default_palette "cyberpunk-neon";
+        title "Wireframe Terrain Retro Digital Landscape";
+        keywords ["wireframe", "terrain", "retro", "digital landscape", "cyberpunk-neon", "grid mountains"];
+    }
+    export "wireframe-terrain.png";
+}

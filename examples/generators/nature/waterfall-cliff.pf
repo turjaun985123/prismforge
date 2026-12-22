@@ -1,0 +1,48 @@
+// Waterfall Cliff — Waterfall cascading down a mossy cliff into mist.
+// Category: nature · Default palette: botanical-green
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run waterfall-cliff.pf`, or render it by id with
+// `prismforge generate waterfall-cliff` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let cliff_edge = 0.30 + fbm(vec2(v * 3.0, 1.0), 3.0) * 0.22;
+    let rock = fbm(vec2(u * aspect * 7.0, v * 7.0), 5.0, 8388.0);
+    var color = gradient(main, clamp(0.55 + v * 0.3, 0.0, 1.0));
+    let is_cliff = max(smoothstep(cliff_edge, cliff_edge - 0.03, u), smoothstep(
+        1.0 - cliff_edge,
+        1.03 - cliff_edge,
+        u,
+    ));
+    color = mix(color, gradient(main, 0.12 + rock * 0.35), is_cliff);
+    let falls = smoothstep(0.16, 0.05, abs((u - 0.5))) * smoothstep(0.12, 0.3, v);
+    let streaks = noise(vec2(u * aspect * 90.0, v * 6.0), 22510.0);
+    color = mix(color, gradient(main, 0.88), falls * (0.55 + streaks * 0.45));
+    let mist = smoothstep(0.72, 1.0, v) * smoothstep(0.35, 0.0, abs((u - 0.5)));
+    color = mix(color, gradient(main, 0.95), mist * 0.65);
+    return color;
+}
+
+scene "Waterfall Cliff" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #0A1F14, #1E4D33, #2E8B57, #7FC88F, #EEF7E6 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "waterfall-cliff";
+        name "Waterfall Cliff";
+        category "nature";
+        description "Waterfall cascading down a mossy cliff into mist.";
+        default_palette "botanical-green";
+        title "Waterfall Cliff Nature Landscape Background";
+        keywords ["waterfall", "cliff", "nature", "mist", "river", "landscape"];
+    }
+    export "waterfall-cliff.png";
+}

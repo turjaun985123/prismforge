@@ -1,0 +1,48 @@
+// Triangle Mesh — Low-poly triangle mesh gradient surface.
+// Category: geometric · Default palette: electric-cyan
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run triangle-mesh.pf`, or render it by id with
+// `prismforge generate triangle-mesh` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let scale = 9.0;
+            let gx = u * aspect * scale;
+            let gy = v * scale;
+            let cx = int(floor(gx));
+            let cy = int(floor(gy));
+            let fx = fract(gx);
+            let fy = fract(gy);
+            var upper = 1;
+    if !(fx + fy > 1.0) { upper = 0; }
+            let tone = hash2(vec2(cx * 3 + upper, cy * 5));
+            let grad = fbm(vec2(u * aspect * 2.0, v * 2.0), 3.0, 25261.0);
+            let edge = max(max(smoothstep(0.03, 0.0, abs((fx + fy - 1.0))), smoothstep(0.03, 0.0, min(fx, 1.0 - fx))), smoothstep(0.03, 0.0, min(fy, 1.0 - fy)));
+            var color = gradient(main, clamp(grad * 0.75 + tone * 0.35, 0.0, 1.0));
+            color = mix(color, gradient(main, 0.95), edge * 0.5);
+    return color;
+}
+
+scene "Triangle Mesh" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #000A1A, #003B5C, #0077B6, #00C2FF, #BFF3FF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "triangle-mesh";
+        name "Triangle Mesh";
+        category "geometric";
+        description "Low-poly triangle mesh gradient surface.";
+        default_palette "electric-cyan";
+        title "Low Poly Triangle Mesh Geometric Background";
+        keywords ["low poly", "triangle mesh", "geometric", "faceted", "digital", "abstract"];
+    }
+    export "triangle-mesh.png";
+}

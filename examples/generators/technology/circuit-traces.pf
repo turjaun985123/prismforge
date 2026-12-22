@@ -1,0 +1,58 @@
+// Circuit Traces — Printed circuit board traces with glowing vias and pads on a dark substrate.
+// Category: technology · Default palette: electric-cyan
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run circuit-traces.pf`, or render it by id with
+// `prismforge generate circuit-traces` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, 0.05 + v * 0.05);
+    // Two routing layers on offset grids, Manhattan traces.
+    for layer in 0..2 {
+        let fl = float(layer);
+        let cells = 14.0 + fl * 9.0;
+        let gx = u * aspect * cells + fl * 0.37;
+        let gy = v * cells + fl * 0.61;
+        let cx = int(floor(gx));
+        let cy = int(floor(gy));
+        let fx = fract(gx);
+        let fy = fract(gy);
+        let route = hash2(vec2(float(cx), float(cy)), 49452.0 + float(layer));
+        let width = 0.055;
+        let horizontal =
+            smoothstep(width, width * 0.5, abs((fy - 0.5))) * smoothstep(0.30, 0.45, route);
+        let vertical =
+            smoothstep(width, width * 0.5, abs((fx - 0.5))) * smoothstep(0.62, 0.78, route);
+        let trace = max(horizontal, vertical);
+        let pad_d = sqrt((pow((fx - 0.5), 2.0) + pow((fy - 0.5), 2.0)));
+        let pad = smoothstep(0.13, 0.10, pad_d) * smoothstep(0.80, 0.90, route);
+        let glow = (trace * 0.75 + pad) * (1.0 - fl * 0.35);
+        color = mix(color, gradient(main, 0.55 + fl * 0.18), clamp(trace * 0.8, 0.0, 1.0));
+        color = color + gradient(main, 0.92) * glow * 0.55;
+    }
+    return color;
+}
+
+scene "Circuit Traces" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #000A1A, #003B5C, #0077B6, #00C2FF, #BFF3FF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "circuit-traces";
+        name "Circuit Traces";
+        category "technology";
+        description "Printed circuit board traces with glowing vias and pads on a dark substrate.";
+        default_palette "electric-cyan";
+        title "Circuit Board Traces Technology Background";
+        keywords ["circuit board", "pcb", "technology", "electronics", "traces", "engineering background"];
+    }
+    export "circuit-traces.png";
+}

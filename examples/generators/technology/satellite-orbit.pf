@@ -1,0 +1,78 @@
+// Satellite Orbit — Satellite with solar panels orbiting above a planet limb.
+// Category: technology · Default palette: deep-space-blue
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run satellite-orbit.pf`, or render it by id with
+// `prismforge generate satellite-orbit` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.03 + v * 0.10, 0.0, 1.0));
+    color =
+        color + gradient(main, 0.95) * star_field(u, v, 100.0, 0.988, 22434.0);
+    // Planet limb.
+    let planet_d = length(vec2(((u - 0.5) * aspect), v - 1.85));
+    let limb = smoothstep(1.12, 1.10, planet_d);
+    let clouds = fbm(vec2(u * aspect * 6.0, v * 6.0), 4.0, 49421.0);
+    color = mix(color, gradient(main, 0.35 + clouds * 0.4), limb);
+    color = color + gradient(main, 0.90) * smoothstep(0.02, 0.0, abs((planet_d - 1.11))) * 0.8;
+    // Satellite silhouette with panels.
+    let sx = (u - 0.62) * aspect;
+    let sy = v - 0.30;
+    let body = smoothstep(0.085, 0.070, max(abs(sx), abs(sy) * 1.6));
+    let panel_l = smoothstep(0.16, 0.15, abs((sx + 0.22))) * smoothstep(0.05, 0.04, abs(sy));
+    let panel_r = smoothstep(0.16, 0.15, abs((sx - 0.22))) * smoothstep(0.05, 0.04, abs(sy));
+    let sat = max(max(body, panel_l), panel_r);
+    color = mix(color, gradient(main, 0.75), sat);
+    color = mix(color, gradient(main, 0.45), max(panel_l, panel_r) * 0.8);
+    return color;
+}
+
+scene "Satellite Orbit" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #01030F, #071233, #122A6B, #2E5AAC, #A9C6FF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "satellite-orbit";
+        name "Satellite Orbit";
+        category "technology";
+        description "Satellite with solar panels orbiting above a planet limb.";
+        default_palette "deep-space-blue";
+        title "Satellite Orbit Earth Space Technology";
+        keywords ["satellite", "orbit", "earth", "space", "technology", "solar panels"];
+    }
+    export "satellite-orbit.png";
+}

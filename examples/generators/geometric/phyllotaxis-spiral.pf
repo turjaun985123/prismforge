@@ -1,0 +1,54 @@
+// Phyllotaxis Spiral — Golden-angle phyllotaxis seed spiral pattern.
+// Category: geometric · Default palette: golden-hour
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run phyllotaxis-spiral.pf`, or render it by id with
+// `prismforge generate phyllotaxis-spiral` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let r = length(vec2(((u - 0.5) * aspect), v - 0.5));
+    let d = field_sample(density, vec2(u, v));
+    var color = gradient(main, 0.08);
+    color = mix(color, gradient(main, clamp(0.30 + r * 1.15, 0.0, 1.0)), clamp(d * 1.8, 0.0, 1.0));
+    return color;
+}
+
+scene "Phyllotaxis Spiral" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #24102E, #6B2A4A, #C65D3A, #F2A541, #FFE8B0 }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            let offset = hash2(vec2(3.0, 7.0)) * 6.2831855;
+            for i in 0..900 {
+                let t = float(i);
+                let angle = t * 2.399963 + offset;
+                let r = 0.017 * sqrt(t);
+                let x = 0.5 + cos(angle) * r / max(aspect, 0.6);
+                let y = 0.5 + sin(angle) * r;
+                emit(vec2(x, y), 2.6, 0.22);
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "phyllotaxis-spiral";
+        name "Phyllotaxis Spiral";
+        category "geometric";
+        description "Golden-angle phyllotaxis seed spiral pattern.";
+        default_palette "golden-hour";
+        title "Phyllotaxis Golden Angle Spiral Nature Pattern";
+        keywords ["phyllotaxis", "golden angle", "spiral", "seeds", "nature pattern", "fibonacci"];
+    }
+    export "phyllotaxis-spiral.png";
+}

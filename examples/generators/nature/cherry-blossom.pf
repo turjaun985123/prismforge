@@ -1,0 +1,52 @@
+// Cherry Blossom — Cherry blossom petals drifting on a spring breeze.
+// Category: nature · Default palette: soft-peach
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run cherry-blossom.pf`, or render it by id with
+// `prismforge generate cherry-blossom` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let color = gradient(main, clamp(0.82 - v * 0.35, 0.0, 1.0));
+    let d = field_sample(density, vec2(u, v));
+    return mix(color, gradient(main, 0.42), clamp(d * 2.6, 0.0, 1.0));
+}
+
+scene "Cherry Blossom" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #6B3A2E, #B87355, #EDB08C, #FADDC4, #FFF7EE }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..420 {
+                var x = hash2(vec2(float(i), 43.0));
+                var y = hash2(vec2(float(i), 47.0));
+                for step in 0..26 {
+                    emit(vec2(x, y), 1.8, 0.10 * (1.0 - float(step) / 40.0));
+                    x += 0.006 + sin((float(step) * 0.4)) * 0.002;
+                    y += 0.007;
+                }
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "cherry-blossom";
+        name "Cherry Blossom";
+        category "nature";
+        description "Cherry blossom petals drifting on a spring breeze.";
+        default_palette "soft-peach";
+        title "Cherry Blossom Petals Spring Nature Background";
+        keywords ["cherry blossom", "petals", "spring", "sakura", "nature", "pink"];
+    }
+    export "cherry-blossom.png";
+}

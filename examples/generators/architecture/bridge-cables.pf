@@ -1,0 +1,60 @@
+// Bridge Cables — Suspension bridge cables and towers at sunset.
+// Category: architecture · Default palette: sunset-coral
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run bridge-cables.pf`, or render it by id with
+// `prismforge generate bridge-cables` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.75 - v * 0.55, 0.0, 1.0));
+            let sun_d = length(vec2(((u - 0.72) * aspect), v - 0.30));
+            color = color + gradient(main, 0.98) * exp((-sun_d * sun_d * 18.0)) * 0.7;
+            let deck = smoothstep(0.735, 0.745, v);
+            color = mix(color, gradient(main, 0.10), deck);
+            for _ai in 0..2 {
+    let tower_x = [0.28, 0.72][_ai];
+                let tower = smoothstep(0.016, 0.010, abs(((u - tower_x) * aspect)))
+                    * smoothstep(0.16, 0.18, v)
+                    * smoothstep(0.76, 0.74, v);
+                color = mix(color, gradient(main, 0.08), tower);
+            }
+            // Main catenary cables.
+            let cable_y = 0.20 + pow(((u - 0.5) * 2.0), 2.0) * 0.42;
+            let cable = smoothstep(0.006, 0.002, abs((v - cable_y)));
+            color = mix(color, gradient(main, 0.06), cable);
+            let side_y = 0.20 + pow(((abs(u) - 0.28) * 1.4), 2.0) * 0.5;
+            let side = smoothstep(0.005, 0.002, abs((v - side_y)))
+                * max(smoothstep(0.28, 0.26, u), smoothstep(0.72, 0.74, u));
+            color = mix(color, gradient(main, 0.06), side);
+            // Hangers.
+            let hangers = smoothstep(0.003, 0.001, abs((fract((u * aspect * 28.0)) - 0.5)))
+                * smoothstep(cable_y, cable_y + 0.01, v)
+                * smoothstep(0.75, 0.73, v);
+            color = mix(color, gradient(main, 0.10), hangers * 0.8);
+        
+    return color;
+}
+
+scene "Bridge Cables" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #1D1033, #5C2150, #B83A5E, #F2764A, #FFC46B, #FFF0C9 }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "bridge-cables";
+        name "Bridge Cables";
+        category "architecture";
+        description "Suspension bridge cables and towers at sunset.";
+        default_palette "sunset-coral";
+        title "Suspension Bridge Cables Sunset Architecture";
+        keywords ["bridge", "suspension", "cables", "sunset", "architecture", "engineering"];
+    }
+    export "bridge-cables.png";
+}

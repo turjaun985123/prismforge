@@ -1,0 +1,68 @@
+// Nebula Pillars — Towering nebula gas pillars backlit by young stars.
+// Category: cosmic · Default palette: cosmic-violet
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run nebula-pillars.pf`, or render it by id with
+// `prismforge generate nebula-pillars` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    let columns = ridged(vec2(u * aspect * 3.2, v * 0.9), 5.0);
+    let gas = fbm(vec2(u * aspect * 4.0, v * 4.0), 5.0, 1701.0);
+    let pillar = smoothstep(0.45, 0.85, columns) * smoothstep(1.05, 0.35, v);
+    var color = gradient(main, clamp(0.05 + gas * 0.4, 0.0, 1.0));
+    color = mix(color, gradient(main, 0.22), pillar * 0.85);
+    color = color + gradient(main, 0.85) * pillar * smoothstep(0.7, 0.95, columns) * 0.5;
+    color =
+        color + gradient(main, 0.97) * star_field(u, v, 100.0, 0.988, 22434.0);
+    return color;
+}
+
+scene "Nebula Pillars" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #040417, #230B52, #661AAB, #BD55EC, #F2CBFF }
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "nebula-pillars";
+        name "Nebula Pillars";
+        category "cosmic";
+        description "Towering nebula gas pillars backlit by young stars.";
+        default_palette "cosmic-violet";
+        title "Nebula Pillars Star Formation Space Background";
+        keywords ["nebula", "pillars", "gas clouds", "space", "star formation", "cosmic"];
+    }
+    export "nebula-pillars.png";
+}

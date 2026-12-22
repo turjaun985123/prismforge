@@ -1,0 +1,81 @@
+// Milky Way Band — Dense milky way star band with dark dust lanes.
+// Category: cosmic · Default palette: deep-space-blue
+//
+// This design is plain PrismScript: edit anything and re-render
+// with `prismforge run milky-way-band.pf`, or render it by id with
+// `prismforge generate milky-way-band` (seed/palette/profile apply).
+// The palette below is the design's default; the host swaps in
+// another palette's stops when you pass --palette.
+
+// Sparse star layer: hashed grid cells, most empty, the rest a
+// soft gaussian point. `salt` picks an independent sky.
+fn star_field(u: float, v: float, scale: float, density: float, salt: float) -> float {
+    let gx = u * aspect * scale;
+    let gy = v * scale;
+    let ix = floor(gx);
+    let iy = floor(gy);
+    var glow = 0.0;
+    for dy in -1..2 {
+        for dx in -1..2 {
+            let cx = ix + float(dx);
+            let cy = iy + float(dy);
+            let present = hash2(vec2(cx, cy), salt);
+            if present <= density {
+                let px = cx + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 42330.0);
+                let py = cy + 0.15 + 0.7 * hash2(vec2(cx, cy), salt + 23627.0);
+                let d = length(vec2(gx - px, gy - py));
+                let bright = 0.35 + 0.65 * hash2(vec2(cx, cy), salt + 30673.0);
+                glow += bright * exp(-d * d * 170.0);
+                glow += bright * 0.18 * exp(-d * d * 22.0);
+            }
+        }
+    }
+    return glow;
+}
+
+// Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
+// is width/height; noise salts pick independent streams from
+// the scene seed, so --seed reshuffles the whole design.
+fn shade(u: float, v: float) -> color {
+    var color = gradient(main, clamp(0.03 + v * 0.06, 0.0, 1.0));
+    color = color
+        + gradient(main, 0.95) * star_field(u, v, 130.0, 0.982, 22434.0);
+    let dust = fbm(vec2(u * aspect * 5.0, v * 5.0), 4.0, 53335.0);
+    let d = field_sample(density, vec2(u, v)) * (0.35 + dust * 0.9);
+    return color + gradient(main, 0.80) * d * 1.5;
+}
+
+scene "Milky Way Band" {
+    resolution 1280 x 720;
+    seed 82931;
+    palette main { #01030F, #071233, #122A6B, #2E5AAC, #A9C6FF }
+    // Particle density, splatted once on the host with the
+    // particle seed stream; sampled bilinearly in shade().
+    field density {
+        splat {
+            for i in 0..24000 {
+                let t = hash2(vec2(float(i), 19.0));
+                let spread = (hash2(vec2(float(i), 23.0)) - 0.5)
+                    * (hash2(vec2(float(i), 29.0)) - 0.5)
+                    * 0.85;
+                let x = t;
+                let y = 0.78 - t * 0.55 + spread;
+                emit(vec2(x, y), 1.0, 0.035 + hash2(vec2(float(i), 31.0)) * 0.06);
+            }
+        }
+    }
+
+    layer main {
+        color = shade(uv.x, uv.y);
+    }
+    metadata {
+        id "milky-way-band";
+        name "Milky Way Band";
+        category "cosmic";
+        description "Dense milky way star band with dark dust lanes.";
+        default_palette "deep-space-blue";
+        title "Milky Way Galaxy Band Night Sky Background";
+        keywords ["milky way", "galaxy", "stars", "night sky", "dust lane", "astronomy"];
+    }
+    export "milky-way-band.png";
+}
