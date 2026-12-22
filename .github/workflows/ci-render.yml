@@ -45,10 +45,10 @@ jobs:
             -o output/generate/obsidian-from-source.png --overwrite
           file output/generate/obsidian-from-source.png
           stat -c 'binary bytes: %s' target/release/prismforge
-      - name: Render previews (1280x720)
+      - name: Render previews (640x360, preview quality)
         run: |
           ./target/release/prismforge preview \
-            --output output/previews --resolution 1280x720 \
+            --output output/previews --resolution 640x360 \
             --seed 82931 --overwrite
           ls output/previews/*.jpg | wc -l
       - name: Render one 4K stock-style image
@@ -90,7 +90,7 @@ jobs:
       - name: Batch, resume, validate, compare, metadata, contact sheet
         run: |
           ./target/release/prismforge batch --all \
-            --resolution 640x360 --quality standard --seed 82931 \
+            --resolution 640x360 --quality preview --seed 82931 \
             --output output/batch --overwrite
           ./target/release/prismforge resume --manifest output/batch/batch.json
           ./target/release/prismforge validate --input output/batch
@@ -122,7 +122,7 @@ jobs:
           curl -s -X POST --data-binary 'scene "x" { layer m { color = unknown_fn(1.0); } }' http://127.0.0.1:7878/api/run; echo
           kill $SERVER_PID
           for design in crystal-cluster terrain-peaks ribbon-wave phyllotaxis-spiral; do
-            ./target/release/prismforge benchmark --design $design --resolution 1280x720
+            ./target/release/prismforge benchmark --design $design --resolution 640x360
           done
       - uses: actions/upload-artifact@v4
         with:

@@ -267,6 +267,10 @@ enum Command {
         resolution: String,
         #[arg(long, default_value_t = 82_931)]
         seed: u64,
+        /// preview|standard|high|ultra (default preview: 1 sample,
+        /// previews of 100 designs stay fast; standard supersamples)
+        #[arg(long, default_value = "preview")]
+        quality: String,
         #[arg(long)]
         overwrite: bool,
     },
@@ -521,8 +525,16 @@ fn main() -> Result<()> {
             output,
             resolution,
             seed,
+            quality,
             overwrite,
-        } => preview(category.as_deref(), &output, &resolution, seed, overwrite),
+        } => preview(
+            category.as_deref(),
+            &output,
+            &resolution,
+            seed,
+            &quality,
+            overwrite,
+        ),
         Command::Benchmark {
             design,
             resolution,
@@ -1006,9 +1018,11 @@ fn preview(
     output: &Path,
     resolution: &str,
     seed: u64,
+    quality: &str,
     overwrite: bool,
 ) -> Result<()> {
     let (w, h) = parse_resolution(resolution)?;
+    let quality: Quality = quality.parse()?;
     let infos: Vec<_> = generator_infos()
         .into_iter()
         .filter(|i| category.is_none_or(|c| i.category == c))
@@ -1026,8 +1040,8 @@ fn preview(
             width: w,
             height: h,
             seed,
-            quality: Quality::Standard,
-            samples: Quality::Standard.samples(),
+            quality,
+            samples: quality.samples(),
             quiet: true,
             ..RenderSettings::default()
         };

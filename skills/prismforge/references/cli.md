@@ -13,7 +13,7 @@ installed version — flags evolve.
 | `info <design>` | design metadata, default palette |
 | `generate <id> …` | render one generator example (`.pf` in examples/generators) |
 | `render --design <id> …` | same, legacy spelling |
-| `preview --output DIR` | render all designs as previews |
+| `preview --output DIR [--quality preview]` | render all designs as previews (1 sample by default; `--quality standard` supersamples) |
 | `batch --all\|--category\|--designs` | batch render + `batch.json` + metadata.csv |
 | `resume --manifest batch.json` | resume interrupted batch (BLAKE3-verified skip) |
 | `validate --input DIR` | technical quality validation |

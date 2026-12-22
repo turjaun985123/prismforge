@@ -698,8 +698,8 @@ pub fn discover_designs(root: &Path) -> Vec<CatalogDesign> {
 /// re-reads disk edits; long-lived servers keep the catalog they
 /// started with).
 pub fn catalog() -> Result<Vec<CatalogDesign>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Result<Vec<CatalogDesign>, String>>>> =
-        OnceLock::new();
+    type CatalogCache = Mutex<HashMap<PathBuf, Result<Vec<CatalogDesign>, String>>>;
+    static CACHE: OnceLock<CatalogCache> = OnceLock::new();
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
