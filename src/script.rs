@@ -976,8 +976,8 @@ pub struct FieldSpec {
     /// (half resolution, clamped 320..=960 x 180..=960).
     pub width: u32,
     pub height: u32,
-    pub instrs: Vec<Instr>,
-    pub registers: u16,
+    pub(crate) instrs: Vec<Instr>,
+    pub(crate) registers: u16,
 }
 
 /// AST form of a `field` declaration (statements, pre-compile).
@@ -9304,7 +9304,6 @@ fn pass_register_compaction(instrs: &mut [Instr], registers: &mut u16) -> usize 
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn optimize_instrs(
     instrs: &mut Vec<Instr>,
     registers: &mut u16,
@@ -12959,7 +12958,11 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
         7 /* clamp */ => Value::scalar(a[0].clamp(b[0], c[0])),
         19 /* step */ => Value::scalar(if b[0] >= a[0] { 1.0 } else { 0.0 }),
         8 /* smoothstep */ => {
-            let t = ((c[0] - a[0]) / (b[0] - a[0]).max(1e-9)).clamp(0.0, 1.0);
+            // Reversed edges (edge0 > edge1) invert the ramp,
+            // matching the design-engine smoothstep.
+            let span = b[0] - a[0];
+            let span = if span.abs() < 1e-9 { 1e-9 } else { span };
+            let t = ((c[0] - a[0]) / span).clamp(0.0, 1.0);
             Value::scalar(t * t * (3.0 - 2.0 * t))
         }
         9 /* vec2 */ => {
@@ -14499,7 +14502,7 @@ fn pf_hsv(h: f32, s: f32, v: f32) -> vec4<f32> { let hh = (h - floor(h)) * 6.0; 
 fn pf_sign(x: f32) -> f32 { return select(-1.0, 1.0, x >= 0.0); }\n\
 fn pf_fract(x: f32) -> f32 { return x - trunc(x); }\n\
 fn pf_round(x: f32) -> f32 { return pf_sign(x) * floor(abs(x) + 0.5); }\n\
-fn pf_smoothstep(e0: f32, e1: f32, x: f32) -> f32 { let t = clamp((x - e0) / max(e1 - e0, 0.000000001), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }\n\
+fn pf_smoothstep(e0: f32, e1: f32, x: f32) -> f32 { let span = select(e1 - e0, 0.000000001, abs(e1 - e0) < 0.000000001); let t = clamp((x - e0) / span, 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }\n\
 fn pf_normalize(v: vec4<f32>) -> vec4<f32> { let len = max(sqrt(v.x * v.x + v.y * v.y + v.z * v.z), 0.000000001); return vec4<f32>(v.x / len, v.y / len, v.z / len, 0.0); }\n\
 fn pf_pow(x: f32, y: f32) -> f32 { if (x >= 0.0) { return pow(x, y); } let m = pow(-x, y); return select(m, -m, y == trunc(y) && (y % 2.0) != 0.0); }\n\
 fn pf_salt(x: f32) -> U64 { if (x <= 0.0) { return U64(0u, 0u); } let hi = u32(x / 4294967296.0); let lo = u32(x - f32(hi) * 4294967296.0); return U64(lo, hi); }\n\
@@ -16324,7 +16327,7 @@ scene "LoopPalette" {
         // hash2 is a cell hash in [0, 1); voronoi f1 <= f2, id in
         // [0, 1); cross(x, y) = z; aspect = width / height.
         let cells = render_src(
-            "rgb(hash2(floor(uv * 8.0), 4660.0), voronoi(centered_uv * 3.0, 48879.0).z, \
+            "rgb(hash2(vec2(floor(uv.x * 8.0), floor(uv.y * 8.0)), 4660.0), voronoi(centered_uv * 3.0, 48879.0).z, \
              cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)).z)",
         );
         for pixel in &cells.pixels {
@@ -16343,6 +16346,13 @@ scene "LoopPalette" {
             (sampled[0] - 0.15625).abs() < 1e-6,
             "smooth palette {sampled:?}"
         );
+        // Reversed smoothstep edges invert the ramp (design
+        // generators rely on this for falloffs).
+        let ramp = render_src("rgb(smoothstep(0.8, 0.2, uv.x), smoothstep(0.2, 0.8, uv.x), 0.0)");
+        let left = ramp.pixels[0];
+        let right = ramp.pixels[31];
+        assert!(left.r > 0.99 && left.g < 0.01, "reversed ramp left {left:?}");
+        assert!(right.r < 0.01 && right.g > 0.99, "reversed ramp right {right:?}");
     }
 
     #[test]

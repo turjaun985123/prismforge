@@ -1183,7 +1183,7 @@ scene \"Demo\" {
                 .find(|item| item["label"] == label)
                 .unwrap_or_else(|| panic!("no completion item {label}"))
         };
-        assert_eq!(find("fbm")["detail"], "fbm(p, [octaves])");
+        assert_eq!(find("fbm")["detail"], "fbm(p, [octaves], [salt])");
         assert_eq!(find("scene")["kind"], 14);
         assert_eq!(
             find("wave")["detail"],
@@ -1263,11 +1263,11 @@ scene \"Demo\" {
         assert!(namespace_item["detail"].as_str().unwrap().contains("fbm"));
         // Flat `noise` builtin item coexists with the namespace.
         assert_eq!(find("noise")["kind"], 3);
-        assert_eq!(find("noise.fbm")["detail"], "noise.fbm(p, [octaves])");
+        assert_eq!(find("noise.fbm")["detail"], "noise.fbm(p, [octaves], [salt])");
         assert_eq!(find("noise.fbm")["labelDetails"]["description"], "noise");
         assert_eq!(find("math.sin")["labelDetails"]["description"], "math");
         assert_eq!(find("sdf.sd_circle")["kind"], 3);
-        assert_eq!(find("fbm")["detail"], "fbm(p, [octaves])");
+        assert_eq!(find("fbm")["detail"], "fbm(p, [octaves], [salt])");
         // Member completion after `noise.` offers namespace
         // members, not swizzles.
         let source = "scene \"S\" { layer main { color = mix(#000000, #FFFFFF, noise.); } }";
@@ -1304,7 +1304,7 @@ scene \"Demo\" {
         // Signature help keeps the qualified label as written.
         let inside = source.find("fbm(uv").unwrap() as u32 + 4;
         let help = signature_help(&analysis, 0, inside);
-        assert_eq!(help["signatures"][0]["label"], "noise.fbm(p, [octaves])");
+        assert_eq!(help["signatures"][0]["label"], "noise.fbm(p, [octaves], [salt])");
     }
 
     #[test]
@@ -1433,14 +1433,14 @@ scene \"Demo\" {
 
         let (line, col) = position_of("fbm(uv");
         let help = signature_help(&analysis, line, col + "fbm(".len() as u32);
-        assert_eq!(help["signatures"][0]["label"], "fbm(p, [octaves])");
+        assert_eq!(help["signatures"][0]["label"], "fbm(p, [octaves], [salt])");
         assert_eq!(help["activeParameter"], 0);
 
         let source = "scene \"S\" { layer m { color = mix(#000000, fbm(uv, 4), 0.5); } }";
         let analysis = analyze("x.pf", source);
         let col = source.find("fbm(uv, ").unwrap() as u32 + "fbm(uv, ".len() as u32;
         let help = signature_help(&analysis, 0, col);
-        assert_eq!(help["signatures"][0]["label"], "fbm(p, [octaves])");
+        assert_eq!(help["signatures"][0]["label"], "fbm(p, [octaves], [salt])");
         assert_eq!(help["activeParameter"], 1);
         assert_eq!(signature_help(&analysis, 0, 0), Value::Null);
     }
@@ -1451,7 +1451,7 @@ scene \"Demo\" {
         let (line, col) = position_of("fbm(uv");
         let result = hover(&analysis, line, col + 1);
         let value = result["contents"]["value"].as_str().unwrap();
-        assert!(value.contains("fbm(p, [octaves])"), "{value}");
+        assert!(value.contains("fbm(p, [octaves], [salt])"), "{value}");
         let (line, col) = position_of("wave(uv");
         let result = hover(&analysis, line, col + 1);
         let value = result["contents"]["value"].as_str().unwrap();

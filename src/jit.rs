@@ -1223,7 +1223,11 @@ impl Emitter<'_, '_> {
                 let x = lane0(self, 2);
                 let span = self.fb.ins().fsub(edge1, edge0);
                 let epsilon = self.fconst(1e-9);
-                let span = self.max_value(span, epsilon);
+                // Reversed edges invert the ramp; only a near-zero
+                // span is guarded (VM formula exactly).
+                let span_abs = self.fb.ins().fabs(span);
+                let tiny = self.fb.ins().fcmp(FloatCC::LessThan, span_abs, epsilon);
+                let span = self.fb.ins().select(tiny, epsilon, span);
                 let offset = self.fb.ins().fsub(x, edge0);
                 let ratio = self.fb.ins().fdiv(offset, span);
                 let zero = self.fconst(0.0);
@@ -1937,7 +1941,7 @@ scene "Control" {
                 "mix(#102040, #FF8040, clamp(x * 0.5 + 0.5, 0.0, 1.0))",
             ),
             ("clamp", "rgb(clamp(x, -0.5, 0.8), uv.y, 0.25)"),
-            ("smoothstep", "rgb(smoothstep(-1.0, 1.0, x), uv.y, 0.25)"),
+            ("smoothstep", "rgb(smoothstep(-1.0, 1.0, x), smoothstep(1.0, -1.0, x), 0.25)"),
             ("vec2", "rgb(vec2(x, uv.y).x, vec2(uv.x).y, 0.25)"),
             ("pow", "rgb(pow(abs(x) + 0.2, 1.5), uv.y, 0.25)"),
             ("min", "rgb(min(x, uv.y), uv.x, 0.25)"),
@@ -2120,7 +2124,7 @@ scene "Control" {
             ),
             (
                 "hash2",
-                "rgb(hash2(floor(p * 8.0), 4660.0), hash2(floor(p * 8.0)), uv.y)",
+                "rgb(hash2(vec2(floor(p.x * 8.0), floor(p.y * 8.0)), 4660.0), hash2(vec2(floor(p.x * 8.0), floor(p.y * 8.0))), uv.y)",
             ),
             (
                 "voronoi",

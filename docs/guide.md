@@ -101,6 +101,8 @@ distances plus the owning cell's id in [0, 1). `cross(a, b)` is the
 vec3 cross product. `aspect` is the render width/height ratio as a
 float, for aspect-correct math at any resolution. Palette
 `gradient(name, t)` interpolates stops with smoothstep easing.
+`smoothstep(edge0, edge1, x)` with reversed edges inverts the ramp
+(`smoothstep(0.8, 0.2, x)` falls from 1 to 0), handy for falloffs.
 
 Every builtin also has a stdlib namespace, usable qualified with
 no import — `noise.fbm(uv)`, `math.sin(x)`, `color.hsv(h, s, v)`,
