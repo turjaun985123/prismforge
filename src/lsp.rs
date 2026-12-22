@@ -760,10 +760,7 @@ fn signature_help(source: &str, line: u32, character: u32) -> Value {
         let label = decl.signature.unwrap_or(decl.detail);
         (label, decl.params)
     } else if let Some((builtin, _, _)) = builtin_lookup(&name) {
-        (
-            builtin_signature(builtin),
-            builtin_param_labels(builtin),
-        )
+        (builtin_signature(builtin), builtin_param_labels(builtin))
     } else {
         return Value::Null;
     };

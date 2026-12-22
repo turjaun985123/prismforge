@@ -55,11 +55,7 @@ impl SourceMap {
         let Some(start) = self.line_starts.get(line.saturating_sub(1)) else {
             return "";
         };
-        let end = self
-            .line_starts
-            .get(line)
-            .copied()
-            .unwrap_or(source.len());
+        let end = self.line_starts.get(line).copied().unwrap_or(source.len());
         source[*start..end].trim_end_matches(['\n', '\r'])
     }
 }
@@ -1863,12 +1859,36 @@ use ParamType as PT;
 use ReturnType as RT;
 
 const BUILTIN_SIGS: &[BuiltinSig] = &[
-    BuiltinSig { name: "sin", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "cos", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "abs", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "exp", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "sqrt", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "length", params: &[bp("v", PT::Vec)], ret: RT::Float },
+    BuiltinSig {
+        name: "sin",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "cos",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "abs",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "exp",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sqrt",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "length",
+        params: &[bp("v", PT::Vec)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "mix",
         params: &[bp("a", PT::Any), bp("b", PT::Any), bp("t", PT::Float)],
@@ -1876,12 +1896,20 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
     },
     BuiltinSig {
         name: "clamp",
-        params: &[bp("x", PT::Float), bp("min", PT::Float), bp("max", PT::Float)],
+        params: &[
+            bp("x", PT::Float),
+            bp("min", PT::Float),
+            bp("max", PT::Float),
+        ],
         ret: RT::Float,
     },
     BuiltinSig {
         name: "smoothstep",
-        params: &[bp("edge0", PT::Float), bp("edge1", PT::Float), bp("x", PT::Float)],
+        params: &[
+            bp("edge0", PT::Float),
+            bp("edge1", PT::Float),
+            bp("x", PT::Float),
+        ],
         ret: RT::Float,
     },
     BuiltinSig {
@@ -1904,15 +1932,31 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         params: &[bp("a", PT::Float), bp("b", PT::Float)],
         ret: RT::Float,
     },
-    BuiltinSig { name: "fract", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "floor", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "noise", params: &[bp("p", PT::Vec2)], ret: RT::Float },
+    BuiltinSig {
+        name: "fract",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "floor",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "noise",
+        params: &[bp("p", PT::Vec2)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "fbm",
         params: &[bp("p", PT::Vec2), bpo("octaves", PT::Float)],
         ret: RT::Float,
     },
-    BuiltinSig { name: "tan", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig {
+        name: "tan",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "atan2",
         params: &[bp("y", PT::Float), bp("x", PT::Float)],
@@ -1939,7 +1983,11 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         ],
         ret: RT::Float,
     },
-    BuiltinSig { name: "luminance", params: &[bp("color", PT::Color)], ret: RT::Float },
+    BuiltinSig {
+        name: "luminance",
+        params: &[bp("color", PT::Color)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "rgb",
         params: &[bp("r", PT::Float), bp("g", PT::Float), bp("b", PT::Float)],
@@ -1955,17 +2003,41 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         params: &[bp("x", PT::Float), bpo("y", PT::Float), bpo("z", PT::Float)],
         ret: RT::Vec3,
     },
-    BuiltinSig { name: "ceil", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "round", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "sign", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "log", params: &[bp("x", PT::Float)], ret: RT::Float },
-    BuiltinSig { name: "saturate", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig {
+        name: "ceil",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "round",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sign",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "log",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "saturate",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "dot",
         params: &[bp("a", PT::Vec), bp("b", PT::Vec)],
         ret: RT::Float,
     },
-    BuiltinSig { name: "normalize", params: &[bp("v", PT::Vec)], ret: RT::SameAsFirst },
+    BuiltinSig {
+        name: "normalize",
+        params: &[bp("v", PT::Vec)],
+        ret: RT::SameAsFirst,
+    },
     BuiltinSig {
         name: "distance",
         params: &[bp("a", PT::Vec), bp("b", PT::Vec)],
@@ -1981,13 +2053,21 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         params: &[bp("p", PT::Vec2), bpo("salt", PT::Float)],
         ret: RT::Float,
     },
-    BuiltinSig { name: "worley", params: &[bp("p", PT::Vec2)], ret: RT::Float },
+    BuiltinSig {
+        name: "worley",
+        params: &[bp("p", PT::Vec2)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "ridged",
         params: &[bp("p", PT::Vec2), bpo("octaves", PT::Float)],
         ret: RT::Float,
     },
-    BuiltinSig { name: "curl", params: &[bp("p", PT::Vec2)], ret: RT::Vec2 },
+    BuiltinSig {
+        name: "curl",
+        params: &[bp("p", PT::Vec2)],
+        ret: RT::Vec2,
+    },
     BuiltinSig {
         name: "glow",
         params: &[bp("d", PT::Float), bp("intensity", PT::Float)],
@@ -2005,7 +2085,11 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
     },
     BuiltinSig {
         name: "sd_ring",
-        params: &[bp("p", PT::Vec2), bp("radius", PT::Float), bp("width", PT::Float)],
+        params: &[
+            bp("p", PT::Vec2),
+            bp("radius", PT::Float),
+            bp("width", PT::Float),
+        ],
         ret: RT::Float,
     },
     BuiltinSig {
@@ -2038,13 +2122,21 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         params: &[bp("a", PT::Float), bp("b", PT::Float)],
         ret: RT::Float,
     },
-    BuiltinSig { name: "float", params: &[bp("x", PT::Float)], ret: RT::Float },
+    BuiltinSig {
+        name: "float",
+        params: &[bp("x", PT::Float)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "gradient",
         params: &[bp("palette", PT::Palette), bp("t", PT::Float)],
         ret: RT::Color,
     },
-    BuiltinSig { name: "sample_field", params: &[bp("p", PT::Vec2)], ret: RT::Float },
+    BuiltinSig {
+        name: "sample_field",
+        params: &[bp("p", PT::Vec2)],
+        ret: RT::Float,
+    },
     BuiltinSig {
         name: "domain_warp",
         params: &[bp("p", PT::Vec2), bp("strength", PT::Float)],
@@ -2189,7 +2281,10 @@ impl<'a> Compiler<'a> {
         diagnostic_with_map(&self.map, self.source, span, code, message)
     }
     fn lookup_var(&self, name: &str) -> Option<(u16, Type, bool)> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name).copied())
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
     }
     fn declare_var(&mut self, name: String, value: (u16, Type, bool)) {
         if let Some(scope) = self.scopes.last_mut() {
@@ -2566,13 +2661,13 @@ impl<'a> Compiler<'a> {
     /// and missing required parameters are E0601 diagnostics
     /// naming the expected signature. Returns one slot per
     /// parameter; `None` only for omitted optional parameters.
-    fn reorder_args<'a>(
+    fn reorder_args<'arg>(
         &self,
         span: Span,
         callee: &str,
         params: &[(&str, bool)],
-        args: &'a [(Option<String>, Expr)],
-    ) -> Result<Vec<Option<&'a Expr>>> {
+        args: &'arg [(Option<String>, Expr)],
+    ) -> Result<Vec<Option<&'arg Expr>>> {
         let signature = params
             .iter()
             .map(|(name, optional)| {
@@ -2588,14 +2683,11 @@ impl<'a> Compiler<'a> {
         for (arg_name, expr) in args {
             match arg_name {
                 Some(arg_name) => {
-                    let Some(index) = params.iter().position(|(name, _)| name == arg_name)
-                    else {
+                    let Some(index) = params.iter().position(|(name, _)| name == arg_name) else {
                         return Err(self.error(
                             expr.span,
                             "E0601",
-                            &format!(
-                                "unknown argument '{arg_name}' for {callee}({signature})"
-                            ),
+                            &format!("unknown argument '{arg_name}' for {callee}({signature})"),
                         ));
                     };
                     if slots[index].is_some() {
@@ -2680,10 +2772,7 @@ impl<'a> Compiler<'a> {
                 return Err(self.error(
                     t_expr.span,
                     "E0402",
-                    &format!(
-                        "{name} argument 't' expects float, got {}",
-                        t_ty.name()
-                    ),
+                    &format!("{name} argument 't' expects float, got {}", t_ty.name()),
                 ));
             }
             let out = self.alloc();
@@ -3054,9 +3143,7 @@ impl ParamOverride {
                 }
                 let out = compiler.alloc();
                 let id = builtin_sig("vec2").map_or(9, |(index, _)| index) as u8;
-                compiler
-                    .instrs
-                    .push(Instr::CallBuiltin(out, id, regs, 2));
+                compiler.instrs.push(Instr::CallBuiltin(out, id, regs, 2));
                 (out, Type::Vec2)
             }
             ParamOverride::Vec3(values) => {
@@ -3068,9 +3155,7 @@ impl ParamOverride {
                 }
                 let out = compiler.alloc();
                 let id = builtin_sig("vec3").map_or(25, |(index, _)| index) as u8;
-                compiler
-                    .instrs
-                    .push(Instr::CallBuiltin(out, id, regs, 3));
+                compiler.instrs.push(Instr::CallBuiltin(out, id, regs, 3));
                 (out, Type::Vec3)
             }
         }
@@ -3083,10 +3168,7 @@ fn build_function_index(ast: &ProgramAst) -> Result<HashMap<String, usize>> {
     let mut index = HashMap::new();
     for (position, function) in ast.functions.iter().enumerate() {
         if index.insert(function.name.clone(), position).is_some() {
-            bail!(
-                "error[E0901]: duplicate function name '{}'",
-                function.name
-            );
+            bail!("error[E0901]: duplicate function name '{}'", function.name);
         }
     }
     Ok(index)
@@ -3200,7 +3282,11 @@ fn validate_params(
             _ => {}
         }
     }
-    let known: Vec<&str> = ast.params.iter().map(|(info, _)| info.name.as_str()).collect();
+    let known: Vec<&str> = ast
+        .params
+        .iter()
+        .map(|(info, _)| info.name.as_str())
+        .collect();
     for name in overrides.keys() {
         if !known.contains(&name.as_str()) {
             bail!(
@@ -8140,7 +8226,12 @@ scene "LoopPalette" {
             [0.75, 0.0, 0.0, 0.0],
             [0.0; 4],
         ];
-        let id_of = |name: &str| BUILTIN_SIGS.iter().position(|sig| sig.name == name).unwrap() as u8;
+        let id_of = |name: &str| {
+            BUILTIN_SIGS
+                .iter()
+                .position(|sig| sig.name == name)
+                .unwrap() as u8
+        };
         assert_eq!(
             call_builtin_id(1, id_of("sin"), &args, 1).v[0],
             0.5f32.sin()
@@ -8353,9 +8444,8 @@ scene "LoopPalette" {
             )
         };
         for (name, expr) in valid {
-            compile(&wrap(expr)).unwrap_or_else(|error| {
-                panic!("valid {name} call {expr} rejected: {error}")
-            });
+            compile(&wrap(expr))
+                .unwrap_or_else(|error| panic!("valid {name} call {expr} rejected: {error}"));
         }
         for (name, expr) in invalid {
             let error = compile(&wrap(expr))
