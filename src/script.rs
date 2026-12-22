@@ -384,7 +384,6 @@ struct Function {
     params: Vec<(String, String)>,
     return_type: String,
     body: Vec<Stmt>,
-    span: Span,
 }
 
 #[derive(Clone, Debug)]
@@ -710,12 +709,12 @@ impl<'a> Parser<'a> {
             "float".to_string()
         };
         let body = self.parse_block()?;
+        let _ = span;
         Ok(Function {
             name,
             params,
             return_type,
             body,
-            span,
         })
     }
 
@@ -973,7 +972,7 @@ impl<'a> Parser<'a> {
         let position = props
             .remove("position")
             .unwrap_or_else(|| call("vec2", vec![num(0.0), num(0.0)]));
-        let fill = props.remove("fill").unwrap_or_else(|| Expr {
+        let fill = props.remove("fill").unwrap_or(Expr {
             kind: ExprKind::Color([1.0, 1.0, 1.0]),
             span,
         });
@@ -1474,7 +1473,7 @@ impl<'a> Parser<'a> {
     }
 }
 
-pub fn parse(source: &str) -> Result<ProgramAst> {
+fn parse(source: &str) -> Result<ProgramAst> {
     let tokens = lex(source)?;
     let mut parser = Parser {
         source,
