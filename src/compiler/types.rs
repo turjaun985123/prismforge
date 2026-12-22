@@ -183,8 +183,25 @@ const SDF: &[&str] = &[
     "sdf_smooth_union",
     "sdf_intersection",
     "sdf_difference",
+    "sd_bezier",
+    "sd_triangle",
+    "sd_rounded_box",
 ];
-const GEOMETRY: &[&str] = &["rotate", "glow", "domain_warp"];
+const GEOMETRY: &[&str] = &[
+    "rotate",
+    "glow",
+    "domain_warp",
+    "sd_bezier",
+    "bezier_point",
+    "stroke",
+    "fill",
+    "linear_gradient",
+    "radial_gradient",
+    "repeat_uv",
+    "repeat_id",
+    "sd_triangle",
+    "sd_rounded_box",
+];
 const SAMPLING: &[&str] = &["random", "sample_field"];
 /// Easing/timing helpers for deterministic animation
 /// (time/frame/fps inputs, V3 P2 slice 6).

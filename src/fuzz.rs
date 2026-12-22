@@ -51,6 +51,7 @@ const SOURCE_SEEDS: &[&str] = &[
     include_str!("../examples/reaction.pf"),
     include_str!("../examples/render-graph.pf"),
     include_str!("../examples/textures.pf"),
+    include_str!("../examples/geometry.pf"),
 ];
 
 const IMPORT_SEEDS: &[(&str, &str)] = &[
@@ -235,9 +236,7 @@ pub fn run_fuzz(iterations: usize, budget: Duration, seed: u64) -> Result<FuzzRe
         if iteration % 64 == 0 && started.elapsed() > budget {
             break;
         }
-        if iteration % 25 == 0 && iteration > 0 {
-            eprintln!("fuzz progress: {iteration}/{iterations}");
-        }
+        eprintln!("fuzz iter {iteration} target {}", iteration % 5);
         match iteration % 5 {
             0 => {
                 report.lexer += 1;

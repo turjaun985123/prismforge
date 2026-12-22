@@ -292,7 +292,21 @@ CPU executes the graph; GPU/JIT return explicit capability
 errors. `.pfc` v4 sections 17/18 carry targets/pass info;
 v3 rejects. See `examples/render-graph.pf`.
 
-### 8. Layers, blending, effects
+### 8. Geometry: paths, stroke/fill, gradients, instancing
+
+`sd_bezier(p, a, b, c)` is the distance to a quadratic bezier
+path (24-segment approximation, identical on CPU/JIT/GPU);
+`bezier_point(a, b, c, t)` evaluates the curve. Turn any SDF
+into alpha with `stroke(d, half_width)` or `fill(d, softness)`.
+Gradients: `linear_gradient(p, a, b)`,
+`radial_gradient(p, center, radius)` return 0..1 for palette
+sampling. Instancing: `repeat_uv(p, cells)` gives centered
+cell-local coordinates and `repeat_id(p, cells)` the cell id
+for per-instance tint. Shapes: `sd_triangle(p, a, b, c)`,
+`sd_rounded_box(p, size, radius)` join `sd_circle`/`sd_box`/
+`sd_ring`/`sd_segment`. See `examples/geometry.pf`.
+
+### 9. Layers, blending, effects
 
 Layers composite bottom-to-top with blend modes (normal, additive, screen, multiply, overlay, soft_light, difference, lighten, darken) and opacity. `effects` post-process the finished image in source order.
 

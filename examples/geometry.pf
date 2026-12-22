@@ -1,0 +1,46 @@
+// Expanded 2D geometry: bezier path stroke, triangle and
+// rounded-box fill, linear/radial gradients, instanced repeat.
+scene "Geometry Paths" {
+    resolution 1280 x 720;
+    seed 777;
+    background #070B18;
+
+    layer instanced {
+        // Repeated instanced rings, tinted per cell id.
+        let local = repeat_uv(centered_uv, 3.0);
+        let id = repeat_id(centered_uv, 3.0);
+        let ring = stroke(sd_circle(local, 0.11), 0.012);
+        let tint = mix(#1B3A6B, #36F4D1, fract(id.x * 0.37 + id.y * 0.61));
+        color = tint * ring * 0.8;
+        alpha = ring;
+    }
+    layer shapes {
+        blend screen;
+        let p = centered_uv;
+        // Filled triangle with linear gradient.
+        let tri = fill(sd_triangle(p, vec2(-0.95, -0.45), vec2(-0.25, 0.45), vec2(0.05, -0.45)), 0.01);
+        let tri_grad = linear_gradient(p, vec2(-0.95, -0.45), vec2(-0.25, 0.45));
+        // Rounded box with radial gradient.
+        let box = fill(sd_rounded_box(p - vec2(0.62, -0.18), vec2(0.34, 0.24), 0.09), 0.01);
+        let box_grad = radial_gradient(p, vec2(0.62, -0.18), 0.45);
+        color = mix(#FF5E8A, #FFCE62, tri_grad) * tri
+            + mix(#36F4D1, #7A4DFF, box_grad) * box;
+        alpha = max(tri, box);
+    }
+    layer path {
+        blend additive;
+        let p = centered_uv;
+        // Quadratic bezier path, stroked; endpoint markers from
+        // bezier_point along the same curve.
+        let curve = stroke(sd_bezier(p, vec2(-1.05, 0.42), vec2(0.0, -0.75), vec2(1.05, 0.42)), 0.018);
+        var dots = 0.0;
+        for i in 0..9 {
+            let q = bezier_point(vec2(-1.05, 0.42), vec2(0.0, -0.75), vec2(1.05, 0.42), float(i) / 8.0);
+            dots += fill(sd_circle(p - q, 0.028), 0.008);
+        }
+        color = #FFF3D6 * curve + #FFCE62 * clamp(dots, 0.0, 1.0);
+        alpha = max(curve, clamp(dots, 0.0, 1.0));
+    }
+    effects { vignette(0.22); }
+    export "geometry.png";
+}

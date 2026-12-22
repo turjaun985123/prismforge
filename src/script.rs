@@ -3471,6 +3471,80 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         params: &[bp("t", PT::Float), bp("period", PT::Float)],
         ret: RT::Float,
     },
+    // V3 P3 geometry (ids >= 75, FEATURE_GEOMETRY).
+    BuiltinSig {
+        name: "sd_bezier",
+        params: &[
+            bp("p", PT::Vec2),
+            bp("a", PT::Vec2),
+            bp("b", PT::Vec2),
+            bp("c", PT::Vec2),
+        ],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "bezier_point",
+        params: &[
+            bp("a", PT::Vec2),
+            bp("b", PT::Vec2),
+            bp("c", PT::Vec2),
+            bp("t", PT::Float),
+        ],
+        ret: RT::Vec2,
+    },
+    BuiltinSig {
+        name: "stroke",
+        params: &[bp("d", PT::Float), bp("half_width", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "fill",
+        params: &[bp("d", PT::Float), bp("softness", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "linear_gradient",
+        params: &[bp("p", PT::Vec2), bp("a", PT::Vec2), bp("b", PT::Vec2)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "radial_gradient",
+        params: &[
+            bp("p", PT::Vec2),
+            bp("center", PT::Vec2),
+            bp("radius", PT::Float),
+        ],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "repeat_uv",
+        params: &[bp("p", PT::Vec2), bp("cells", PT::Float)],
+        ret: RT::Vec2,
+    },
+    BuiltinSig {
+        name: "repeat_id",
+        params: &[bp("p", PT::Vec2), bp("cells", PT::Float)],
+        ret: RT::Vec2,
+    },
+    BuiltinSig {
+        name: "sd_triangle",
+        params: &[
+            bp("p", PT::Vec2),
+            bp("a", PT::Vec2),
+            bp("b", PT::Vec2),
+            bp("c", PT::Vec2),
+        ],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "sd_rounded_box",
+        params: &[
+            bp("p", PT::Vec2),
+            bp("size", PT::Vec2),
+            bp("radius", PT::Float),
+        ],
+        ret: RT::Float,
+    },
 ];
 
 fn builtin_sig(name: &str) -> Option<(usize, &'static BuiltinSig)> {
@@ -8787,6 +8861,7 @@ fn pass_register_compaction(instrs: &mut [Instr], registers: &mut u16) -> usize 
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 fn optimize_instrs(
     instrs: &mut Vec<Instr>,
     registers: &mut u16,
@@ -12330,6 +12405,113 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
             let wrapped = a[0] - (a[0] / span).floor() * span;
             Value::scalar(1.0 - (1.0 - wrapped / period).abs())
         }
+        // V3 P3 geometry (ids >= 75). sd_bezier samples the
+        // quadratic curve as 24 segments (deterministic;
+        // documented approximation, same on every backend).
+        75 /* sd_bezier */ => {
+            let point = |t: f32| {
+                let u = 1.0 - t;
+                [
+                    u * u * b[0] + 2.0 * u * t * c[0] + t * t * d[0],
+                    u * u * b[1] + 2.0 * u * t * c[1] + t * t * d[1],
+                ]
+            };
+            let mut best = f32::MAX;
+            let mut prev = point(0.0);
+            for i in 1..=24 {
+                let next = point(i as f32 / 24.0);
+                let pa = [a[0] - prev[0], a[1] - prev[1]];
+                let ba = [next[0] - prev[0], next[1] - prev[1]];
+                let h = ((pa[0] * ba[0] + pa[1] * ba[1])
+                    / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9))
+                .clamp(0.0, 1.0);
+                let dx = pa[0] - ba[0] * h;
+                let dy = pa[1] - ba[1] * h;
+                best = best.min(dx.hypot(dy));
+                prev = next;
+            }
+            Value::scalar(best)
+        }
+        76 /* bezier_point */ => {
+            let t = d[0].clamp(0.0, 1.0);
+            let u = 1.0 - t;
+            Value {
+                v: [
+                    u * u * a[0] + 2.0 * u * t * b[0] + t * t * c[0],
+                    u * u * a[1] + 2.0 * u * t * b[1] + t * t * c[1],
+                    0.0,
+                    0.0,
+                ],
+            }
+        }
+        77 /* stroke */ => {
+            let w = b[0].max(0.0);
+            let soft = (w * 0.5).max(1e-4);
+            let t = ((a[0].abs() - w) / soft).clamp(0.0, 1.0);
+            Value::scalar(1.0 - t * t * (3.0 - 2.0 * t))
+        }
+        78 /* fill */ => {
+            let soft = b[0].max(1e-4);
+            let t = ((a[0] + soft) / (2.0 * soft)).clamp(0.0, 1.0);
+            Value::scalar(1.0 - t * t * (3.0 - 2.0 * t))
+        }
+        79 /* linear_gradient */ => {
+            let pa = [a[0] - b[0], a[1] - b[1]];
+            let ba = [c[0] - b[0], c[1] - b[1]];
+            Value::scalar(
+                ((pa[0] * ba[0] + pa[1] * ba[1])
+                    / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9))
+                .clamp(0.0, 1.0),
+            )
+        }
+        80 /* radial_gradient */ => Value::scalar(
+            ((a[0] - b[0]).hypot(a[1] - b[1]) / c[0].max(1e-9)).clamp(0.0, 1.0),
+        ),
+        81 /* repeat_uv */ => {
+            let cells = b[0].max(1e-6);
+            let local = |x: f32| {
+                let scaled = x * cells;
+                (scaled - scaled.floor() - 0.5) / cells
+            };
+            Value {
+                v: [local(a[0]), local(a[1]), 0.0, 0.0],
+            }
+        }
+        82 /* repeat_id */ => {
+            let cells = b[0].max(1e-6);
+            Value {
+                v: [(a[0] * cells).floor(), (a[1] * cells).floor(), 0.0, 0.0],
+            }
+        }
+        83 /* sd_triangle */ => {
+            let edge = |p0: [f32; 2], p1: [f32; 2]| {
+                let pa = [a[0] - p0[0], a[1] - p0[1]];
+                let ba = [p1[0] - p0[0], p1[1] - p0[1]];
+                let h = ((pa[0] * ba[0] + pa[1] * ba[1])
+                    / (ba[0] * ba[0] + ba[1] * ba[1]).max(1e-9))
+                .clamp(0.0, 1.0);
+                (pa[0] - ba[0] * h).hypot(pa[1] - ba[1] * h)
+            };
+            let dist = edge([b[0], b[1]], [c[0], c[1]])
+                .min(edge([c[0], c[1]], [d[0], d[1]]))
+                .min(edge([d[0], d[1]], [b[0], b[1]]));
+            let sign = |p0: [f32; 2], p1: [f32; 2]| {
+                (a[0] - p1[0]) * (p0[1] - p1[1]) - (p0[0] - p1[0]) * (a[1] - p1[1])
+            };
+            let s1 = sign([b[0], b[1]], [c[0], c[1]]);
+            let s2 = sign([c[0], c[1]], [d[0], d[1]]);
+            let s3 = sign([d[0], d[1]], [b[0], b[1]]);
+            let inside = !((s1 < 0.0 || s2 < 0.0 || s3 < 0.0)
+                && (s1 > 0.0 || s2 > 0.0 || s3 > 0.0));
+            Value::scalar(if inside { -dist } else { dist })
+        }
+        84 /* sd_rounded_box */ => {
+            let r = c[0].max(0.0);
+            let dx = a[0].abs() - (b[0] - r).max(0.0);
+            let dy = a[1].abs() - (b[1] - r).max(0.0);
+            let outside = dx.max(0.0).hypot(dy.max(0.0));
+            Value::scalar(outside + dx.max(dy).min(0.0) - r)
+        }
         _ => Value::default(),
     }
 }
@@ -13466,6 +13648,12 @@ pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static
             "yes (host sample)",
         ),
         (
+            "geometry builtins (bezier/stroke/fill/gradients/repeat)",
+            "yes",
+            "yes",
+            "yes (host builtin)",
+        ),
+        (
             "render graph/passes (sample_target)",
             "yes",
             "no: explicit error",
@@ -13518,6 +13706,10 @@ fn pf_smoothstep(e0: f32, e1: f32, x: f32) -> f32 { let t = clamp((x - e0) / max
 fn pf_normalize(v: vec4<f32>) -> vec4<f32> { let len = max(sqrt(v.x * v.x + v.y * v.y + v.z * v.z), 0.000000001); return vec4<f32>(v.x / len, v.y / len, v.z / len, 0.0); }\n\
 fn pf_pow(x: f32, y: f32) -> f32 { if (x >= 0.0) { return pow(x, y); } let m = pow(-x, y); return select(m, -m, y == trunc(y) && (y % 2.0) != 0.0); }\n\
 fn pf_salt(x: f32) -> U64 { if (x <= 0.0) { return U64(0u, 0u); } let hi = u32(x / 4294967296.0); let lo = u32(x - f32(hi) * 4294967296.0); return U64(lo, hi); }\n\
+fn pf_seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 { let pa = p - a; let ba = b - a; let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.000000001), 0.0, 1.0); return length(pa - ba * h); }\n\
+fn pf_bezier_point(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, t: f32) -> vec2<f32> { let u = 1.0 - t; return u * u * a + 2.0 * u * t * b + t * t * c; }\n\
+fn pf_sd_bezier(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 { var best = 3.4028235e38; var prev = pf_bezier_point(a, b, c, 0.0); for (var i = 1; i <= 24; i++) { let next = pf_bezier_point(a, b, c, f32(i) / 24.0); best = min(best, pf_seg_dist(p, prev, next)); prev = next; } return best; }\n\
+fn pf_sd_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 { let dist = min(pf_seg_dist(p, a, b), min(pf_seg_dist(p, b, c), pf_seg_dist(p, c, a))); let s1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y); let s2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y); let s3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y); let inside = !((s1 < 0.0 || s2 < 0.0 || s3 < 0.0) && (s1 > 0.0 || s2 > 0.0 || s3 > 0.0)); return select(dist, -dist, inside); }\n\
 fn pf_blend(base: vec3<f32>, top: vec3<f32>, mode: u32, alpha: f32) -> vec3<f32> { var blended = top; if (mode == 1u) { blended = base + top; } else if (mode == 2u) { blended = vec3<f32>(1.0) - (vec3<f32>(1.0) - base) * (vec3<f32>(1.0) - top); } else if (mode == 3u) { blended = base * top; } else if (mode == 4u) { blended = vec3<f32>(select(1.0 - 2.0 * (1.0 - base.x) * (1.0 - top.x), 2.0 * base.x * top.x, base.x < 0.5), select(1.0 - 2.0 * (1.0 - base.y) * (1.0 - top.y), 2.0 * base.y * top.y, base.y < 0.5), select(1.0 - 2.0 * (1.0 - base.z) * (1.0 - top.z), 2.0 * base.z * top.z, base.z < 0.5)); } else if (mode == 5u) { blended = (vec3<f32>(1.0) - 2.0 * top) * base * base + 2.0 * top * base; } else if (mode == 6u) { blended = abs(base - top); } else if (mode == 7u) { blended = max(base, top); } else if (mode == 8u) { blended = min(base, top); } let a = clamp(alpha, 0.0, 1.0); return base + (blended - base) * a; }\n";
 
 fn blend_mode_code(blend: &str) -> u32 {
@@ -13931,6 +14123,34 @@ fn wgsl_builtin_expr(
         ),
         "pingpong" => format!(
             "{{ let p = max({b}.x, 0.000000001); let s = 2.0 * p; let w = {a}.x - floor({a}.x / s) * s; vec4<f32>(1.0 - abs(1.0 - w / p)) }}"
+        ),
+        "sd_bezier" => format!("vec4<f32>(pf_sd_bezier({a}.xy, {b}.xy, {c}.xy, {d}.xy))"),
+        "bezier_point" => format!(
+            "vec4<f32>(pf_bezier_point({a}.xy, {b}.xy, {c}.xy, clamp({d}.x, 0.0, 1.0)), 0.0, 0.0)"
+        ),
+        "stroke" => format!(
+            "{{ let w = max({b}.x, 0.0); let soft = max(w * 0.5, 0.0001); let t = clamp((abs({a}.x) - w) / soft, 0.0, 1.0); vec4<f32>(1.0 - t * t * (3.0 - 2.0 * t)) }}"
+        ),
+        "fill" => format!(
+            "{{ let soft = max({b}.x, 0.0001); let t = clamp(({a}.x + soft) / (2.0 * soft), 0.0, 1.0); vec4<f32>(1.0 - t * t * (3.0 - 2.0 * t)) }}"
+        ),
+        "linear_gradient" => format!(
+            "vec4<f32>(clamp(dot({a}.xy - {b}.xy, {c}.xy - {b}.xy) / max(dot({c}.xy - {b}.xy, {c}.xy - {b}.xy), 0.000000001), 0.0, 1.0))"
+        ),
+        "radial_gradient" => format!(
+            "vec4<f32>(clamp(length({a}.xy - {b}.xy) / max({c}.x, 0.000000001), 0.0, 1.0))"
+        ),
+        "repeat_uv" => format!(
+            "{{ let cells = max({b}.x, 0.000001); let scaled = {a}.xy * cells; vec4<f32>((scaled - floor(scaled) - vec2<f32>(0.5)) / cells, 0.0, 0.0) }}"
+        ),
+        "repeat_id" => format!(
+            "{{ let cells = max({b}.x, 0.000001); vec4<f32>(floor({a}.xy * cells), 0.0, 0.0) }}"
+        ),
+        "sd_triangle" => {
+            format!("vec4<f32>(pf_sd_triangle({a}.xy, {b}.xy, {c}.xy, {d}.xy))")
+        }
+        "sd_rounded_box" => format!(
+            "{{ let r = max({c}.x, 0.0); let q = abs({a}.xy) - max({b}.xy - vec2<f32>(r), vec2<f32>(0.0)); vec4<f32>(length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r) }}"
         ),
         other => bail!("WGSL backend does not support builtin '{other}'"),
     };
@@ -14872,6 +15092,16 @@ scene "LoopPalette" {
             ("pulse", "pulse(0.25)"),
             ("loop_time", "loop_time(2.5, 2.0)"),
             ("pingpong", "pingpong(2.5, 2.0)"),
+            ("sd_bezier", "sd_bezier(uv, uv, uv, uv)"),
+            ("bezier_point", "bezier_point(uv, uv, uv, 0.5)"),
+            ("stroke", "stroke(0.1, 0.05)"),
+            ("fill", "fill(-0.1, 0.01)"),
+            ("linear_gradient", "linear_gradient(uv, uv, uv)"),
+            ("radial_gradient", "radial_gradient(uv, uv, 0.5)"),
+            ("repeat_uv", "repeat_uv(uv, 3.0)"),
+            ("repeat_id", "repeat_id(uv, 3.0)"),
+            ("sd_triangle", "sd_triangle(uv, uv, uv, uv)"),
+            ("sd_rounded_box", "sd_rounded_box(uv, uv, 0.1)"),
         ];
         let invalid: &[(&str, &str)] = &[
             ("sin", "sin(uv)"),
@@ -14949,6 +15179,16 @@ scene "LoopPalette" {
             ("pulse", "pulse(uv)"),
             ("loop_time", "loop_time(uv, 2.0)"),
             ("pingpong", "pingpong(2.5, uv)"),
+            ("sd_bezier", "sd_bezier(uv, uv, uv, 0.5)"),
+            ("bezier_point", "bezier_point(uv, uv, uv, uv)"),
+            ("stroke", "stroke(uv, 0.05)"),
+            ("fill", "fill(uv, 0.01)"),
+            ("linear_gradient", "linear_gradient(uv, uv, 0.5)"),
+            ("radial_gradient", "radial_gradient(uv, uv, uv)"),
+            ("repeat_uv", "repeat_uv(uv, uv)"),
+            ("repeat_id", "repeat_id(0.5, 3.0)"),
+            ("sd_triangle", "sd_triangle(uv, uv, uv, 0.5)"),
+            ("sd_rounded_box", "sd_rounded_box(uv, uv, uv)"),
         ];
         let table_names = builtin_names();
         assert_eq!(
@@ -15980,6 +16220,55 @@ scene "LoopPalette" {
             framebuffer_hash(&render_scaled(&masked, 32, 32)),
             framebuffer_hash(&render_scaled(&unmasked, 32, 32)),
             "mask must change output"
+        );
+    }
+
+    #[test]
+    fn geometry_builtins_paths_gradients_repeat() {
+        let source = include_str!("../examples/geometry.pf");
+        let program = compile(source).expect("geometry compiles");
+        let hash = framebuffer_hash(&render_scaled(&program, 64, 36));
+        assert_eq!(framebuffer_hash(&render_scalar(&program, 64, 36)), hash);
+        // v4 carries geometry feature; v3 rejects ids >= 75.
+        let bytes = encode_checked(&program).expect("v4 encode");
+        let decoded = decode(&bytes).expect("v4 decode");
+        assert_eq!(framebuffer_hash(&render_scaled(&decoded, 64, 36)), hash);
+        assert!(encode_v3_checked(&program).is_err(), "v3 rejects geometry");
+        // WGSL emission supports the geometry builtins.
+        assert!(emit_wgsl(&program).is_ok(), "WGSL geometry supported");
+        for level in 0..=3 {
+            let mut optimized = compile(source).unwrap();
+            optimize(&mut optimized, level);
+            assert_eq!(
+                framebuffer_hash(&render_scaled(&optimized, 64, 36)),
+                hash,
+                "O{level} changed geometry program"
+            );
+        }
+        // Semantic spot checks via 1x1 renders.
+        let pixel = |expr: &str| {
+            let src = format!(
+                "scene \"t\" {{ resolution 1 x 1; layer m {{ color = rgb({expr}, {expr}, {expr}); }} }}"
+            );
+            render_scaled(&compile(&src).unwrap(), 1, 1).pixels[0].r
+        };
+        assert!(pixel("stroke(0.0, 0.05)") > 0.99, "stroke center is opaque");
+        assert!(pixel("stroke(0.5, 0.05)") < 0.01, "stroke far is clear");
+        assert!(pixel("fill(-0.5, 0.01)") > 0.99, "fill inside opaque");
+        assert!(pixel("fill(0.5, 0.01)") < 0.01, "fill outside clear");
+        assert!(
+            (pixel("linear_gradient(vec2(0.5, 0.0), vec2(0.0, 0.0), vec2(1.0, 0.0))") - 0.5).abs()
+                < 1e-6
+        );
+        assert!(
+            pixel("sd_bezier(vec2(0.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 0.0), vec2(1.0, 0.0))")
+                < 0.01,
+            "point on straight bezier has ~0 distance"
+        );
+        assert!(
+            pixel("sd_triangle(vec2(0.0, 0.0), vec2(-1.0, -1.0), vec2(0.0, 1.0), vec2(1.0, -1.0))")
+                < 0.0,
+            "triangle interior is negative"
         );
     }
 

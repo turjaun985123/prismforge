@@ -9,6 +9,12 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P3 slice 5: expanded 2D geometry (in progress)
+Builtins 75-84: sd_bezier/bezier_point/stroke/fill/
+linear+radial gradients/repeat_uv+repeat_id instancing/
+sd_triangle/sd_rounded_box; CPU/JIT/WGSL; v4 geometry
+feature, v3 rejects. Example examples/geometry.pf.
+
 ### V3 P3 slice 4: render graph/passes (in progress)
 Named render targets, pass decls with depends/mask,
 pass_template reusable post passes, ping-pong blur,

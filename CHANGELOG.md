@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — V3 P3 slice 5: expanded 2D geometry
+
+- New builtins (ids 75-84, FEATURE_GEOMETRY, v3 rejects):
+  `sd_bezier(p,a,b,c)` quadratic bezier path distance
+  (24-segment deterministic approximation, same all backends),
+  `bezier_point(a,b,c,t)`, `stroke(d,half_width)` and
+  `fill(d,softness)` alpha masks, `linear_gradient(p,a,b)`,
+  `radial_gradient(p,center,radius)`, instancing
+  `repeat_uv(p,cells)`/`repeat_id(p,cells)`,
+  `sd_triangle(p,a,b,c)`, `sd_rounded_box(p,size,radius)`.
+  CPU/JIT (host builtin) exact; WGSL ports included.
+  Namespaces: geometry (+ sdf for sd_*). Example
+  `examples/geometry.pf`.
+
 ## Unreleased — V3 P3 slice 4: render graph/passes
 
 - `render_target name;`, `pass name -> target|screen { .. }`

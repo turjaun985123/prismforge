@@ -144,6 +144,15 @@ Sample with `sample_target(name, uv) -> color` /
 `sample_target4(name, uv) -> vec4` (bilinear clamp). CPU
 only; GPU/JIT explicit errors. v4 sections 17/18; v3 rejects.
 
+## Geometry builtins
+
+`sd_bezier(p,a,b,c)`, `bezier_point(a,b,c,t)`,
+`stroke(d,half_width)`, `fill(d,softness)`,
+`linear_gradient(p,a,b)`, `radial_gradient(p,center,radius)`,
+`repeat_uv(p,cells)`, `repeat_id(p,cells)`,
+`sd_triangle(p,a,b,c)`, `sd_rounded_box(p,size,radius)`
+(ids 75-84; CPU/JIT/WGSL; v4 geometry feature, v3 rejects).
+
 ## Built-in coordinates
 - `uv` — 0..1, origin top-left
 - `centered_uv` — aspect-correct, origin center, +y up

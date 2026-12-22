@@ -222,6 +222,12 @@ programs; they cover every feature and all render in CI.
   sample_target4->vec4. Deps must be earlier-written (cycles
   rejected); CPU only, GPU/JIT explicit errors; v4 sections
   17/18, v3 rejects. Example examples/render-graph.pf.
+- Geometry: sd_bezier(p,a,b,c), bezier_point(a,b,c,t),
+  stroke(d,half_width), fill(d,softness),
+  linear_gradient(p,a,b), radial_gradient(p,center,radius),
+  repeat_uv/repeat_id(p,cells) instancing, sd_triangle,
+  sd_rounded_box (ids 75-84, CPU/JIT/WGSL, v3 rejects).
+  Example examples/geometry.pf.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.
