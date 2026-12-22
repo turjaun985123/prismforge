@@ -1239,8 +1239,8 @@ impl Emitter<'_, '_> {
                 // normalize: xyz / max(len, 1e-9), w = 0.
                 let a = self.load_reg(args[0]);
                 let mut sum = self.fb.ins().fmul(a[0], a[0]);
-                for lane in 1..3 {
-                    let term = self.fb.ins().fmul(a[lane], a[lane]);
+                for &component in &a[1..3] {
+                    let term = self.fb.ins().fmul(component, component);
                     sum = self.fb.ins().fadd(sum, term);
                 }
                 let len = self.fb.ins().sqrt(sum);
@@ -1427,7 +1427,7 @@ impl Emitter<'_, '_> {
                 self.store_splat(out, result);
             }
 
-            67 | 68 | 69 | 70 => {
+            67..=70 => {
                 // ease_in/out/in_out/out_back on clamped t.
                 let x = lane0(self, 0);
                 let zero = self.fconst(0.0);
