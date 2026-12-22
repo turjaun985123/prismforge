@@ -15,7 +15,7 @@ contact sheets, metadata, SDF ray marching, formats
 | 4 Layers & geometry | Done: 9 blend modes, alpha, SDF lib, shapes, 25 examples |
 | 5 Simulations & materials | Done: particles, Gray-Scott, materials |
 | 6 3D scene compiler | Done: camera/lights/objects, ray-marched SDF, 50 examples |
-| 7 Productivity | Done: watch, Prism.toml projects, imports, sweep, compile-dir, metadata sidecars, VS Code files, LSP |
+| 7 Productivity | Done: watch, Prism.toml projects, imports, sweep, compile-dir, metadata sidecars, VS Code files, full LSP (completion/definition/symbols/references/rename/formatting/signature help) |
 | 8 Advanced backends | Done: WGSL generation + GPU script execution (llvmpipe), measured scalar-vs-batched VM |
 | 9 Studio | Done: /studio editor, /api/run, param sliders, example browser; desktop app `prismforge-studio` (`--features studio-desktop`, eframe/egui) mirroring it, headless `--smoke` CI-verified |
 

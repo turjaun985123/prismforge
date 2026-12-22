@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — V2 honest limits closed (2026-12-22)
 
 - Desktop Studio: native `prismforge-studio` app behind the optional
   `studio-desktop` feature (eframe/egui 0.38.1, glow/X11/Wayland, off
