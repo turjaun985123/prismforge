@@ -836,9 +836,9 @@ mod tests {
         // (luminance stddev) at a small size, deterministically.
         for design in embedded_designs().unwrap() {
             let settings = RenderSettings {
-                width: 96,
-                height: 54,
-                samples: 1,
+                width: 192,
+                height: 108,
+                samples: 4,
                 quiet: true,
                 ..RenderSettings::default()
             };
