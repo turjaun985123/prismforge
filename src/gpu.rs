@@ -201,7 +201,6 @@ async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
                 memory_hints: wgpu::MemoryHints::default(),
                 ..Default::default()
             },
-            None,
         )
         .await?;
 
@@ -271,11 +270,14 @@ async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    let _ = device.poll(wgpu::PollType::Wait);
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
     receiver
         .recv()
         .map_err(|_| anyhow::anyhow!("GPU readback channel closed"))??;
-    let data = slice.get_mapped_range();
+    let data = slice.get_mapped_range()?;
     let floats: &[f32] = bytemuck::cast_slice(&data);
     let pixels: Vec<LinearRgb> = floats
         .chunks_exact(4)
