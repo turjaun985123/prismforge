@@ -153,7 +153,7 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    let water = vec2hit(p.y, 0.35, 0.18, 0.35);
+    let water = hit(p.y, 0.35, 0.18, 0.35);
     var scene = water;
     for i in 0..7 {
         let x = (hash2(vec2(float(i), 53.0)) - 0.5) * 7.5;

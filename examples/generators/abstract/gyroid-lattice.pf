@@ -161,8 +161,8 @@ fn map_scene(p: vec3) -> Hit {
         / s
         - 0.055;
     let bounds = round_box3(q, vec3(1.15, 1.15, 1.15), 0.25);
-    let lattice = vec2hit(max(gyroid, bounds), 0.62, 0.30, 0.75);
-    return union_hit(vec2hit(p.y, 0.10, 0.8, 0.0), lattice);
+    let lattice = hit(max(gyroid, bounds), 0.62, 0.30, 0.75);
+    return union_hit(hit(p.y, 0.10, 0.8, 0.0), lattice);
 }
 
 fn camera_eye() -> vec3 { return vec3(0.0, 1.9, 5.6); }

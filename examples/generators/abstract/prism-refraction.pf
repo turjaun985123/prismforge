@@ -19,7 +19,7 @@ fn shade(u: float, v: float) -> color {
     // Triangle prism.
     let px = (u - 0.5) * aspect;
     let py = v - 0.52;
-    let tri = max((py + 0.22), (px * 1.7 - py - 0.10).max(-px * 1.7 - py - 0.10));
+    let tri = max((py + 0.22), max((px * 1.7 - py - 0.10), -px * 1.7 - py - 0.10));
     let glass = smoothstep(0.004, -0.004, tri);
     color = mix(color, gradient(main, 0.70), glass * 0.65);
     color = color + gradient(main, 0.95) * smoothstep(0.006, 0.0, abs(tri)) * 0.7;

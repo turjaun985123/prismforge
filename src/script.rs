@@ -14272,28 +14272,18 @@ pub fn render_supersampled(
             for s in 0..samples {
                 let sx = (s % grid) as f32;
                 let sy = (s / grid) as f32;
-                let jx = crate::noise::hash01(
-                    x as i64 * 131 + i64::from(s),
-                    y as i64,
-                    jitter_seed_a,
-                );
-                let jy = crate::noise::hash01(
-                    x as i64,
-                    y as i64 * 137 + i64::from(s),
-                    jitter_seed_b,
-                );
+                let jx =
+                    crate::noise::hash01(x as i64 * 131 + i64::from(s), y as i64, jitter_seed_a);
+                let jy =
+                    crate::noise::hash01(x as i64, y as i64 * 137 + i64::from(s), jitter_seed_b);
                 let u = (x as f32 + (sx + 0.15 + 0.7 * jx) / grid as f32) / width as f32;
                 let v = (y as f32 + (sy + 0.15 + 0.7 * jy) / grid as f32) / height as f32;
                 let mut color = background;
                 for plan in &plans {
                     let (layer_color, layer_alpha) =
                         execute_layer(&ctx, scratch, plan.layer, u, v, aspect, None);
-                    color = blend_pixel_op(
-                        color,
-                        layer_color,
-                        plan.blend,
-                        plan.opacity * layer_alpha,
-                    );
+                    color =
+                        blend_pixel_op(color, layer_color, plan.blend, plan.opacity * layer_alpha);
                 }
                 acc = acc + color.sanitized();
             }

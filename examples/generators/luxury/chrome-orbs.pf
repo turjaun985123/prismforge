@@ -153,7 +153,7 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    var scene = vec2hit(p.y, 0.22, 0.30, 0.55);
+    var scene = hit(p.y, 0.22, 0.30, 0.55);
     let centers = [
         vec3(-1.15, 0.62, 0.2),
         vec3(0.15, 0.92, -0.35),
@@ -166,7 +166,7 @@ fn map_scene(p: vec3) -> Hit {
         let r = radii[oi];
         scene = union_hit(
             scene,
-            vec2hit(sphere3(p - center, r), 0.72, 0.08, 1.0)
+            hit(sphere3(p - center, r), 0.72, 0.08, 1.0)
         );
     }
     return scene;

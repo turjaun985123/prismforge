@@ -156,8 +156,8 @@ fn map_scene(p: vec3) -> Hit {
     let period = 0.85;
     let z = (p.z % period) - period * 0.5;
     let q = vec3(p.x, p.y, z);
-    let ring = vec2hit_glow(torus3(rot_x(q, 1.5707963), 1.45, 0.075), 0.88, 0.9);
-    let floor_hit = vec2hit(p.y + 1.55, 0.08, 0.3, 0.5);
+    let ring = hit_glow(torus3(rot_x(q, 1.5707963), 1.45, 0.075), 0.88, 0.9);
+    let floor_hit = hit(p.y + 1.55, 0.08, 0.3, 0.5);
     return union_hit(ring, floor_hit);
 }
 

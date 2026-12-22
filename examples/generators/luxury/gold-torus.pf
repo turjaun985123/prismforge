@@ -153,7 +153,7 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    let floor_hit = vec2hit(p.y, 0.06, 0.28, 0.5);
+    let floor_hit = hit(p.y, 0.06, 0.28, 0.5);
     let plinth = hit(cylinder3(p - vec3(0.0, 0.22, 0.0), 0.22, 1.25), 0.12, 0.45, 0.2);
     let ring = hit(torus3(
             rot_x(rot_y(p - vec3(0.0, 1.75, 0.0), 0.5), 1.05),

@@ -156,9 +156,9 @@ fn map_scene(p: vec3) -> Hit {
     var scene = ground(p, 0.55);
     for i in 0..6 {
         let z = -float(i) * 1.9;
-        let frame = hit(box3(p - vec3(0.0, 1.55, z), vec3(1.9, 1.55, 0.22)), 0.62 - float(i) * 0.03, 0.8, 0.0);
+        let frame_hit = hit(box3(p - vec3(0.0, 1.55, z), vec3(1.9, 1.55, 0.22)), 0.62 - float(i) * 0.03, 0.8, 0.0);
         let opening = hit(capsule3(p, vec3(0.0, 0.0, z), vec3(0.0, 1.75, z), 1.05), 0.5, 0.8, 0.0);
-        scene = union_hit(scene, subtract_hit(frame, opening));
+        scene = union_hit(scene, subtract_hit(frame_hit, opening));
     }
     return scene;
 }

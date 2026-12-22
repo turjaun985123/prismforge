@@ -153,7 +153,7 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    var scene = vec2hit(p.y, 0.06, 0.25, 0.5);
+    var scene = hit(p.y, 0.06, 0.25, 0.5);
     let cell_x = int(round((p.x / 1.35)));
     let cell_z = int(round(((p.z + 0.6) / 1.35)));
     for gx in int(max(float((cell_x - 1)), float(-3)))..(int(min(float((cell_x + 1)), float(3))) + 1) {

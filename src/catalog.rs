@@ -52,106 +52,507 @@ pub struct CatalogDesign {
 /// Embedded example pack: (id, category, source). Text assets,
 /// not built-in generator code.
 pub static EMBEDDED_GENERATORS: &[(&str, &str, &str)] = &[
-    ("obsidian-gold", "luxury", include_str!("../examples/generators/luxury/obsidian-gold.pf")),
-    ("emerald-aurora", "cosmic", include_str!("../examples/generators/cosmic/emerald-aurora.pf")),
-    ("sunset-mountains", "nature", include_str!("../examples/generators/nature/sunset-mountains.pf")),
-    ("rose-gold-silk", "luxury", include_str!("../examples/generators/luxury/rose-gold-silk.pf")),
-    ("violet-nebula", "cosmic", include_str!("../examples/generators/cosmic/violet-nebula.pf")),
-    ("cyberpunk-horizon", "technology", include_str!("../examples/generators/technology/cyberpunk-horizon.pf")),
-    ("desert-dunes", "nature", include_str!("../examples/generators/nature/desert-dunes.pf")),
-    ("liquid-chrome", "abstract", include_str!("../examples/generators/abstract/liquid-chrome.pf")),
-    ("golden-guilloche", "geometric", include_str!("../examples/generators/geometric/golden-guilloche.pf")),
-    ("julia-sapphire", "optical", include_str!("../examples/generators/optical/julia-sapphire.pf")),
-    ("champagne-foil", "luxury", include_str!("../examples/generators/luxury/champagne-foil.pf")),
-    ("emerald-facets", "luxury", include_str!("../examples/generators/luxury/emerald-facets.pf")),
-    ("pearl-iridescence", "luxury", include_str!("../examples/generators/luxury/pearl-iridescence.pf")),
-    ("galaxy-spiral", "cosmic", include_str!("../examples/generators/cosmic/galaxy-spiral.pf")),
-    ("star-cluster", "cosmic", include_str!("../examples/generators/cosmic/star-cluster.pf")),
-    ("circuit-traces", "technology", include_str!("../examples/generators/technology/circuit-traces.pf")),
-    ("hex-grid-glow", "technology", include_str!("../examples/generators/technology/hex-grid-glow.pf")),
-    ("wireframe-terrain", "technology", include_str!("../examples/generators/technology/wireframe-terrain.pf")),
-    ("ocean-waves", "nature", include_str!("../examples/generators/nature/ocean-waves.pf")),
-    ("forest-mist", "nature", include_str!("../examples/generators/nature/forest-mist.pf")),
-    ("canyon-strata", "nature", include_str!("../examples/generators/nature/canyon-strata.pf")),
-    ("ink-reaction", "abstract", include_str!("../examples/generators/abstract/ink-reaction.pf")),
-    ("smoke-ribbons", "abstract", include_str!("../examples/generators/abstract/smoke-ribbons.pf")),
-    ("fluid-ink-marble", "abstract", include_str!("../examples/generators/abstract/fluid-ink-marble.pf")),
-    ("bauhaus-composition", "geometric", include_str!("../examples/generators/geometric/bauhaus-composition.pf")),
-    ("star-pattern", "geometric", include_str!("../examples/generators/geometric/star-pattern.pf")),
-    ("stained-glass", "geometric", include_str!("../examples/generators/geometric/stained-glass.pf")),
-    ("mandelbrot-gold", "optical", include_str!("../examples/generators/optical/mandelbrot-gold.pf")),
-    ("kaleidoscope", "optical", include_str!("../examples/generators/optical/kaleidoscope.pf")),
-    ("flow-field", "particles", include_str!("../examples/generators/particles/flow-field.pf")),
-    ("studio-podium", "architecture", include_str!("../examples/generators/architecture/studio-podium.pf")),
-    ("arch-colonnade", "architecture", include_str!("../examples/generators/architecture/arch-colonnade.pf")),
-    ("abstract-towers", "architecture", include_str!("../examples/generators/architecture/abstract-towers.pf")),
-    ("infinite-corridor", "architecture", include_str!("../examples/generators/architecture/infinite-corridor.pf")),
-    ("chrome-orbs", "luxury", include_str!("../examples/generators/luxury/chrome-orbs.pf")),
-    ("gold-torus", "luxury", include_str!("../examples/generators/luxury/gold-torus.pf")),
-    ("crystal-cluster", "luxury", include_str!("../examples/generators/luxury/crystal-cluster.pf")),
-    ("perfume-podium", "luxury", include_str!("../examples/generators/luxury/perfume-podium.pf")),
-    ("metaball-sculpture", "abstract", include_str!("../examples/generators/abstract/metaball-sculpture.pf")),
-    ("gyroid-lattice", "abstract", include_str!("../examples/generators/abstract/gyroid-lattice.pf")),
-    ("menger-sponge", "geometric", include_str!("../examples/generators/geometric/menger-sponge.pf")),
-    ("wave-surface", "abstract", include_str!("../examples/generators/abstract/wave-surface.pf")),
-    ("ribbon-wave", "abstract", include_str!("../examples/generators/abstract/ribbon-wave.pf")),
-    ("terrain-peaks", "nature", include_str!("../examples/generators/nature/terrain-peaks.pf")),
-    ("desert-arch", "nature", include_str!("../examples/generators/nature/desert-arch.pf")),
-    ("icebergs", "nature", include_str!("../examples/generators/nature/icebergs.pf")),
-    ("volcanic-island", "nature", include_str!("../examples/generators/nature/volcanic-island.pf")),
-    ("tunnel-rings", "technology", include_str!("../examples/generators/technology/tunnel-rings.pf")),
-    ("neon-grid-city", "technology", include_str!("../examples/generators/technology/neon-grid-city.pf")),
-    ("torus-sculpture", "abstract", include_str!("../examples/generators/abstract/torus-sculpture.pf")),
-    ("velvet-drape", "luxury", include_str!("../examples/generators/luxury/velvet-drape.pf")),
-    ("marble-columns", "luxury", include_str!("../examples/generators/luxury/marble-columns.pf")),
-    ("diamond-sparkle", "luxury", include_str!("../examples/generators/luxury/diamond-sparkle.pf")),
-    ("art-deco-sunburst", "luxury", include_str!("../examples/generators/luxury/art-deco-sunburst.pf")),
-    ("lacquer-waves", "luxury", include_str!("../examples/generators/luxury/lacquer-waves.pf")),
-    ("silk-gold-waves", "luxury", include_str!("../examples/generators/luxury/silk-gold-waves.pf")),
-    ("planet-rings", "cosmic", include_str!("../examples/generators/cosmic/planet-rings.pf")),
-    ("eclipse-corona", "cosmic", include_str!("../examples/generators/cosmic/eclipse-corona.pf")),
-    ("meteor-shower", "cosmic", include_str!("../examples/generators/cosmic/meteor-shower.pf")),
-    ("nebula-pillars", "cosmic", include_str!("../examples/generators/cosmic/nebula-pillars.pf")),
-    ("supernova-remnant", "cosmic", include_str!("../examples/generators/cosmic/supernova-remnant.pf")),
-    ("milky-way-band", "cosmic", include_str!("../examples/generators/cosmic/milky-way-band.pf")),
-    ("dna-helix", "technology", include_str!("../examples/generators/technology/dna-helix.pf")),
-    ("neural-network", "technology", include_str!("../examples/generators/technology/neural-network.pf")),
-    ("hologram-globe", "technology", include_str!("../examples/generators/technology/hologram-globe.pf")),
-    ("quantum-waves", "technology", include_str!("../examples/generators/technology/quantum-waves.pf")),
-    ("microchip-macro", "technology", include_str!("../examples/generators/technology/microchip-macro.pf")),
-    ("satellite-orbit", "technology", include_str!("../examples/generators/technology/satellite-orbit.pf")),
-    ("waterfall-cliff", "nature", include_str!("../examples/generators/nature/waterfall-cliff.pf")),
-    ("autumn-forest", "nature", include_str!("../examples/generators/nature/autumn-forest.pf")),
-    ("cherry-blossom", "nature", include_str!("../examples/generators/nature/cherry-blossom.pf")),
-    ("coral-reef", "nature", include_str!("../examples/generators/nature/coral-reef.pf")),
-    ("lightning-storm", "nature", include_str!("../examples/generators/nature/lightning-storm.pf")),
-    ("rainbow-valley", "nature", include_str!("../examples/generators/nature/rainbow-valley.pf")),
-    ("bamboo-grove", "nature", include_str!("../examples/generators/nature/bamboo-grove.pf")),
-    ("topographic-lines", "abstract", include_str!("../examples/generators/abstract/topographic-lines.pf")),
-    ("bubble-cluster", "abstract", include_str!("../examples/generators/abstract/bubble-cluster.pf")),
-    ("prism-refraction", "abstract", include_str!("../examples/generators/abstract/prism-refraction.pf")),
-    ("paint-splash", "abstract", include_str!("../examples/generators/abstract/paint-splash.pf")),
-    ("gradient-mesh", "abstract", include_str!("../examples/generators/abstract/gradient-mesh.pf")),
-    ("confetti-ribbons", "abstract", include_str!("../examples/generators/abstract/confetti-ribbons.pf")),
-    ("liquid-metal-waves", "abstract", include_str!("../examples/generators/abstract/liquid-metal-waves.pf")),
-    ("penrose-tiles", "geometric", include_str!("../examples/generators/geometric/penrose-tiles.pf")),
-    ("hex-mosaic", "geometric", include_str!("../examples/generators/geometric/hex-mosaic.pf")),
-    ("concentric-arcs", "geometric", include_str!("../examples/generators/geometric/concentric-arcs.pf")),
-    ("triangle-mesh", "geometric", include_str!("../examples/generators/geometric/triangle-mesh.pf")),
-    ("phyllotaxis-spiral", "geometric", include_str!("../examples/generators/geometric/phyllotaxis-spiral.pf")),
-    ("op-art-waves", "geometric", include_str!("../examples/generators/geometric/op-art-waves.pf")),
-    ("moire-pattern", "optical", include_str!("../examples/generators/optical/moire-pattern.pf")),
-    ("diffraction-grating", "optical", include_str!("../examples/generators/optical/diffraction-grating.pf")),
-    ("lens-flare-abstract", "optical", include_str!("../examples/generators/optical/lens-flare-abstract.pf")),
-    ("caustics-pool", "optical", include_str!("../examples/generators/optical/caustics-pool.pf")),
-    ("fireflies", "particles", include_str!("../examples/generators/particles/fireflies.pf")),
-    ("snow-globe", "particles", include_str!("../examples/generators/particles/snow-globe.pf")),
-    ("pollen-drift", "particles", include_str!("../examples/generators/particles/pollen-drift.pf")),
-    ("ember-rise", "particles", include_str!("../examples/generators/particles/ember-rise.pf")),
-    ("spiral-staircase", "architecture", include_str!("../examples/generators/architecture/spiral-staircase.pf")),
-    ("glass-dome", "architecture", include_str!("../examples/generators/architecture/glass-dome.pf")),
-    ("bridge-cables", "architecture", include_str!("../examples/generators/architecture/bridge-cables.pf")),
-    ("pagoda-silhouette", "architecture", include_str!("../examples/generators/architecture/pagoda-silhouette.pf")),];
+    (
+        "obsidian-gold",
+        "luxury",
+        include_str!("../examples/generators/luxury/obsidian-gold.pf"),
+    ),
+    (
+        "emerald-aurora",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/emerald-aurora.pf"),
+    ),
+    (
+        "sunset-mountains",
+        "nature",
+        include_str!("../examples/generators/nature/sunset-mountains.pf"),
+    ),
+    (
+        "rose-gold-silk",
+        "luxury",
+        include_str!("../examples/generators/luxury/rose-gold-silk.pf"),
+    ),
+    (
+        "violet-nebula",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/violet-nebula.pf"),
+    ),
+    (
+        "cyberpunk-horizon",
+        "technology",
+        include_str!("../examples/generators/technology/cyberpunk-horizon.pf"),
+    ),
+    (
+        "desert-dunes",
+        "nature",
+        include_str!("../examples/generators/nature/desert-dunes.pf"),
+    ),
+    (
+        "liquid-chrome",
+        "abstract",
+        include_str!("../examples/generators/abstract/liquid-chrome.pf"),
+    ),
+    (
+        "golden-guilloche",
+        "geometric",
+        include_str!("../examples/generators/geometric/golden-guilloche.pf"),
+    ),
+    (
+        "julia-sapphire",
+        "optical",
+        include_str!("../examples/generators/optical/julia-sapphire.pf"),
+    ),
+    (
+        "champagne-foil",
+        "luxury",
+        include_str!("../examples/generators/luxury/champagne-foil.pf"),
+    ),
+    (
+        "emerald-facets",
+        "luxury",
+        include_str!("../examples/generators/luxury/emerald-facets.pf"),
+    ),
+    (
+        "pearl-iridescence",
+        "luxury",
+        include_str!("../examples/generators/luxury/pearl-iridescence.pf"),
+    ),
+    (
+        "galaxy-spiral",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/galaxy-spiral.pf"),
+    ),
+    (
+        "star-cluster",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/star-cluster.pf"),
+    ),
+    (
+        "circuit-traces",
+        "technology",
+        include_str!("../examples/generators/technology/circuit-traces.pf"),
+    ),
+    (
+        "hex-grid-glow",
+        "technology",
+        include_str!("../examples/generators/technology/hex-grid-glow.pf"),
+    ),
+    (
+        "wireframe-terrain",
+        "technology",
+        include_str!("../examples/generators/technology/wireframe-terrain.pf"),
+    ),
+    (
+        "ocean-waves",
+        "nature",
+        include_str!("../examples/generators/nature/ocean-waves.pf"),
+    ),
+    (
+        "forest-mist",
+        "nature",
+        include_str!("../examples/generators/nature/forest-mist.pf"),
+    ),
+    (
+        "canyon-strata",
+        "nature",
+        include_str!("../examples/generators/nature/canyon-strata.pf"),
+    ),
+    (
+        "ink-reaction",
+        "abstract",
+        include_str!("../examples/generators/abstract/ink-reaction.pf"),
+    ),
+    (
+        "smoke-ribbons",
+        "abstract",
+        include_str!("../examples/generators/abstract/smoke-ribbons.pf"),
+    ),
+    (
+        "fluid-ink-marble",
+        "abstract",
+        include_str!("../examples/generators/abstract/fluid-ink-marble.pf"),
+    ),
+    (
+        "bauhaus-composition",
+        "geometric",
+        include_str!("../examples/generators/geometric/bauhaus-composition.pf"),
+    ),
+    (
+        "star-pattern",
+        "geometric",
+        include_str!("../examples/generators/geometric/star-pattern.pf"),
+    ),
+    (
+        "stained-glass",
+        "geometric",
+        include_str!("../examples/generators/geometric/stained-glass.pf"),
+    ),
+    (
+        "mandelbrot-gold",
+        "optical",
+        include_str!("../examples/generators/optical/mandelbrot-gold.pf"),
+    ),
+    (
+        "kaleidoscope",
+        "optical",
+        include_str!("../examples/generators/optical/kaleidoscope.pf"),
+    ),
+    (
+        "flow-field",
+        "particles",
+        include_str!("../examples/generators/particles/flow-field.pf"),
+    ),
+    (
+        "studio-podium",
+        "architecture",
+        include_str!("../examples/generators/architecture/studio-podium.pf"),
+    ),
+    (
+        "arch-colonnade",
+        "architecture",
+        include_str!("../examples/generators/architecture/arch-colonnade.pf"),
+    ),
+    (
+        "abstract-towers",
+        "architecture",
+        include_str!("../examples/generators/architecture/abstract-towers.pf"),
+    ),
+    (
+        "infinite-corridor",
+        "architecture",
+        include_str!("../examples/generators/architecture/infinite-corridor.pf"),
+    ),
+    (
+        "chrome-orbs",
+        "luxury",
+        include_str!("../examples/generators/luxury/chrome-orbs.pf"),
+    ),
+    (
+        "gold-torus",
+        "luxury",
+        include_str!("../examples/generators/luxury/gold-torus.pf"),
+    ),
+    (
+        "crystal-cluster",
+        "luxury",
+        include_str!("../examples/generators/luxury/crystal-cluster.pf"),
+    ),
+    (
+        "perfume-podium",
+        "luxury",
+        include_str!("../examples/generators/luxury/perfume-podium.pf"),
+    ),
+    (
+        "metaball-sculpture",
+        "abstract",
+        include_str!("../examples/generators/abstract/metaball-sculpture.pf"),
+    ),
+    (
+        "gyroid-lattice",
+        "abstract",
+        include_str!("../examples/generators/abstract/gyroid-lattice.pf"),
+    ),
+    (
+        "menger-sponge",
+        "geometric",
+        include_str!("../examples/generators/geometric/menger-sponge.pf"),
+    ),
+    (
+        "wave-surface",
+        "abstract",
+        include_str!("../examples/generators/abstract/wave-surface.pf"),
+    ),
+    (
+        "ribbon-wave",
+        "abstract",
+        include_str!("../examples/generators/abstract/ribbon-wave.pf"),
+    ),
+    (
+        "terrain-peaks",
+        "nature",
+        include_str!("../examples/generators/nature/terrain-peaks.pf"),
+    ),
+    (
+        "desert-arch",
+        "nature",
+        include_str!("../examples/generators/nature/desert-arch.pf"),
+    ),
+    (
+        "icebergs",
+        "nature",
+        include_str!("../examples/generators/nature/icebergs.pf"),
+    ),
+    (
+        "volcanic-island",
+        "nature",
+        include_str!("../examples/generators/nature/volcanic-island.pf"),
+    ),
+    (
+        "tunnel-rings",
+        "technology",
+        include_str!("../examples/generators/technology/tunnel-rings.pf"),
+    ),
+    (
+        "neon-grid-city",
+        "technology",
+        include_str!("../examples/generators/technology/neon-grid-city.pf"),
+    ),
+    (
+        "torus-sculpture",
+        "abstract",
+        include_str!("../examples/generators/abstract/torus-sculpture.pf"),
+    ),
+    (
+        "velvet-drape",
+        "luxury",
+        include_str!("../examples/generators/luxury/velvet-drape.pf"),
+    ),
+    (
+        "marble-columns",
+        "luxury",
+        include_str!("../examples/generators/luxury/marble-columns.pf"),
+    ),
+    (
+        "diamond-sparkle",
+        "luxury",
+        include_str!("../examples/generators/luxury/diamond-sparkle.pf"),
+    ),
+    (
+        "art-deco-sunburst",
+        "luxury",
+        include_str!("../examples/generators/luxury/art-deco-sunburst.pf"),
+    ),
+    (
+        "lacquer-waves",
+        "luxury",
+        include_str!("../examples/generators/luxury/lacquer-waves.pf"),
+    ),
+    (
+        "silk-gold-waves",
+        "luxury",
+        include_str!("../examples/generators/luxury/silk-gold-waves.pf"),
+    ),
+    (
+        "planet-rings",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/planet-rings.pf"),
+    ),
+    (
+        "eclipse-corona",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/eclipse-corona.pf"),
+    ),
+    (
+        "meteor-shower",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/meteor-shower.pf"),
+    ),
+    (
+        "nebula-pillars",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/nebula-pillars.pf"),
+    ),
+    (
+        "supernova-remnant",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/supernova-remnant.pf"),
+    ),
+    (
+        "milky-way-band",
+        "cosmic",
+        include_str!("../examples/generators/cosmic/milky-way-band.pf"),
+    ),
+    (
+        "dna-helix",
+        "technology",
+        include_str!("../examples/generators/technology/dna-helix.pf"),
+    ),
+    (
+        "neural-network",
+        "technology",
+        include_str!("../examples/generators/technology/neural-network.pf"),
+    ),
+    (
+        "hologram-globe",
+        "technology",
+        include_str!("../examples/generators/technology/hologram-globe.pf"),
+    ),
+    (
+        "quantum-waves",
+        "technology",
+        include_str!("../examples/generators/technology/quantum-waves.pf"),
+    ),
+    (
+        "microchip-macro",
+        "technology",
+        include_str!("../examples/generators/technology/microchip-macro.pf"),
+    ),
+    (
+        "satellite-orbit",
+        "technology",
+        include_str!("../examples/generators/technology/satellite-orbit.pf"),
+    ),
+    (
+        "waterfall-cliff",
+        "nature",
+        include_str!("../examples/generators/nature/waterfall-cliff.pf"),
+    ),
+    (
+        "autumn-forest",
+        "nature",
+        include_str!("../examples/generators/nature/autumn-forest.pf"),
+    ),
+    (
+        "cherry-blossom",
+        "nature",
+        include_str!("../examples/generators/nature/cherry-blossom.pf"),
+    ),
+    (
+        "coral-reef",
+        "nature",
+        include_str!("../examples/generators/nature/coral-reef.pf"),
+    ),
+    (
+        "lightning-storm",
+        "nature",
+        include_str!("../examples/generators/nature/lightning-storm.pf"),
+    ),
+    (
+        "rainbow-valley",
+        "nature",
+        include_str!("../examples/generators/nature/rainbow-valley.pf"),
+    ),
+    (
+        "bamboo-grove",
+        "nature",
+        include_str!("../examples/generators/nature/bamboo-grove.pf"),
+    ),
+    (
+        "topographic-lines",
+        "abstract",
+        include_str!("../examples/generators/abstract/topographic-lines.pf"),
+    ),
+    (
+        "bubble-cluster",
+        "abstract",
+        include_str!("../examples/generators/abstract/bubble-cluster.pf"),
+    ),
+    (
+        "prism-refraction",
+        "abstract",
+        include_str!("../examples/generators/abstract/prism-refraction.pf"),
+    ),
+    (
+        "paint-splash",
+        "abstract",
+        include_str!("../examples/generators/abstract/paint-splash.pf"),
+    ),
+    (
+        "gradient-mesh",
+        "abstract",
+        include_str!("../examples/generators/abstract/gradient-mesh.pf"),
+    ),
+    (
+        "confetti-ribbons",
+        "abstract",
+        include_str!("../examples/generators/abstract/confetti-ribbons.pf"),
+    ),
+    (
+        "liquid-metal-waves",
+        "abstract",
+        include_str!("../examples/generators/abstract/liquid-metal-waves.pf"),
+    ),
+    (
+        "penrose-tiles",
+        "geometric",
+        include_str!("../examples/generators/geometric/penrose-tiles.pf"),
+    ),
+    (
+        "hex-mosaic",
+        "geometric",
+        include_str!("../examples/generators/geometric/hex-mosaic.pf"),
+    ),
+    (
+        "concentric-arcs",
+        "geometric",
+        include_str!("../examples/generators/geometric/concentric-arcs.pf"),
+    ),
+    (
+        "triangle-mesh",
+        "geometric",
+        include_str!("../examples/generators/geometric/triangle-mesh.pf"),
+    ),
+    (
+        "phyllotaxis-spiral",
+        "geometric",
+        include_str!("../examples/generators/geometric/phyllotaxis-spiral.pf"),
+    ),
+    (
+        "op-art-waves",
+        "geometric",
+        include_str!("../examples/generators/geometric/op-art-waves.pf"),
+    ),
+    (
+        "moire-pattern",
+        "optical",
+        include_str!("../examples/generators/optical/moire-pattern.pf"),
+    ),
+    (
+        "diffraction-grating",
+        "optical",
+        include_str!("../examples/generators/optical/diffraction-grating.pf"),
+    ),
+    (
+        "lens-flare-abstract",
+        "optical",
+        include_str!("../examples/generators/optical/lens-flare-abstract.pf"),
+    ),
+    (
+        "caustics-pool",
+        "optical",
+        include_str!("../examples/generators/optical/caustics-pool.pf"),
+    ),
+    (
+        "fireflies",
+        "particles",
+        include_str!("../examples/generators/particles/fireflies.pf"),
+    ),
+    (
+        "snow-globe",
+        "particles",
+        include_str!("../examples/generators/particles/snow-globe.pf"),
+    ),
+    (
+        "pollen-drift",
+        "particles",
+        include_str!("../examples/generators/particles/pollen-drift.pf"),
+    ),
+    (
+        "ember-rise",
+        "particles",
+        include_str!("../examples/generators/particles/ember-rise.pf"),
+    ),
+    (
+        "spiral-staircase",
+        "architecture",
+        include_str!("../examples/generators/architecture/spiral-staircase.pf"),
+    ),
+    (
+        "glass-dome",
+        "architecture",
+        include_str!("../examples/generators/architecture/glass-dome.pf"),
+    ),
+    (
+        "bridge-cables",
+        "architecture",
+        include_str!("../examples/generators/architecture/bridge-cables.pf"),
+    ),
+    (
+        "pagoda-silhouette",
+        "architecture",
+        include_str!("../examples/generators/architecture/pagoda-silhouette.pf"),
+    ),
+];
 
 fn metadata_value<'a>(metadata: &'a [(String, String)], key: &str) -> Option<&'a str> {
     metadata
@@ -163,18 +564,33 @@ fn metadata_value<'a>(metadata: &'a [(String, String)], key: &str) -> Option<&'a
 /// Parse design metadata out of a `.pf` source by compiling it
 /// (metadata is part of the program). Falls back to the file
 /// stem for id/name when metadata is absent.
-pub fn design_from_source(source_text: &str, source: &str, fallback_id: &str) -> Result<CatalogDesign> {
-    let program = script::compile(source_text).with_context(|| {
-        format!("compiling design example '{fallback_id}' from {source}")
-    })?;
-    let get = |key: &str| metadata_value(&program.metadata, key).unwrap_or("").to_string();
+pub fn design_from_source(
+    source_text: &str,
+    source: &str,
+    fallback_id: &str,
+) -> Result<CatalogDesign> {
+    let program = script::compile(source_text)
+        .with_context(|| format!("compiling design example '{fallback_id}' from {source}"))?;
+    let get = |key: &str| {
+        metadata_value(&program.metadata, key)
+            .unwrap_or("")
+            .to_string()
+    };
     let id = {
         let id = get("id");
-        if id.is_empty() { fallback_id.to_string() } else { id }
+        if id.is_empty() {
+            fallback_id.to_string()
+        } else {
+            id
+        }
     };
     let name = {
         let name = get("name");
-        if name.is_empty() { program.name.clone() } else { name }
+        if name.is_empty() {
+            program.name.clone()
+        } else {
+            name
+        }
     };
     let keywords = get("keywords")
         .split(',')
@@ -187,7 +603,11 @@ pub fn design_from_source(source_text: &str, source: &str, fallback_id: &str) ->
             name,
             category: {
                 let category = get("category");
-                if category.is_empty() { "examples".to_string() } else { category }
+                if category.is_empty() {
+                    "examples".to_string()
+                } else {
+                    category
+                }
             },
             description: get("description"),
             default_palette: get("default_palette"),
@@ -251,8 +671,7 @@ pub fn discover_designs(root: &Path) -> Vec<CatalogDesign> {
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if let Ok(text) = std::fs::read_to_string(&path)
-                && let Ok(design) =
-                    design_from_source(&text, &path.display().to_string(), &stem)
+                && let Ok(design) = design_from_source(&text, &path.display().to_string(), &stem)
             {
                 designs.push(design);
             }
@@ -425,8 +844,8 @@ mod tests {
             };
             let (fb, _) = render_design_example(&design, settings.clone())
                 .unwrap_or_else(|error| panic!("{}: {error}", design.info.id));
-            let mean = fb.pixels.iter().map(|p| p.luminance()).sum::<f32>()
-                / fb.pixels.len() as f32;
+            let mean =
+                fb.pixels.iter().map(|p| p.luminance()).sum::<f32>() / fb.pixels.len() as f32;
             let variance = fb
                 .pixels
                 .iter()

@@ -157,9 +157,9 @@ fn map_scene(p: vec3) -> Hit {
         + sin((p.x * 1.5 + float(seed) * 0.0)) * 0.28
         + cos((p.z * 1.9)) * 0.22
         + sin(((p.x + p.z) * 0.8)) * 0.18;
-    let surface = vec2hit((p.y - h) * 0.62, 0.55, 0.32, 0.25);
+    let surface = hit((p.y - h) * 0.62, 0.55, 0.32, 0.25);
     let bounds = box3(p - vec3(0.0, 0.4, 0.0), vec3(3.4, 1.6, 2.6));
-    return vec2hit(max(surface.d, bounds), surface.t, surface.roughness, surface.metalness);
+    return hit(max(surface.d, bounds), surface.t, surface.roughness, surface.metalness);
 }
 
 fn camera_eye() -> vec3 { return vec3(0.0, 3.0, 6.0); }

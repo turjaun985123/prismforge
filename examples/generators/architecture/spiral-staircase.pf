@@ -153,7 +153,7 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    var scene = vec2hit(p.y, 0.70, 0.7, 0.0);
+    var scene = hit(p.y, 0.70, 0.7, 0.0);
     let column = hit(cylinder3(p - vec3(0.0, 1.9, -0.4), 1.9, 0.30), 0.78, 0.5, 0.05);
     scene = union_hit(scene, column);
     for i in 0..22 {

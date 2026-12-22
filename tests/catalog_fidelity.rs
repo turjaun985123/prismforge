@@ -110,8 +110,7 @@ fn before_after_contact_sheets() {
             for (dy, fb) in [(0usize, before), (tile_h + gap, after)] {
                 for y in 0..tile_h {
                     for x in 0..tile_w {
-                        sheet.pixels[(y0 + dy + y) * sheet_w + x0 + x] =
-                            fb.pixels[y * tile_w + x];
+                        sheet.pixels[(y0 + dy + y) * sheet_w + x0 + x] = fb.pixels[y * tile_w + x];
                     }
                 }
             }

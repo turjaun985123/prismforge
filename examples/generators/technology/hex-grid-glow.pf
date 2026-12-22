@@ -7,6 +7,12 @@
 // The palette below is the design's default; the host swaps in
 // another palette's stops when you pass --palette.
 
+fn hex_distance(px: float, py: float) -> float {
+    let x = abs(px);
+    let y = abs(py);
+    return max(x * 0.8660254 + y * 0.5, y);
+}
+
 // Per-pixel shading: u/v in [0, 1], origin top-left. `aspect`
 // is width/height; noise salts pick independent streams from
 // the scene seed, so --seed reshuffles the whole design.
