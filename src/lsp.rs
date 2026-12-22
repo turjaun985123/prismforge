@@ -214,9 +214,7 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
                 .symbols
                 .iter()
                 .filter(|symbol| symbol.kind == kind)
-                .map(|symbol| {
-                    json!({"label": symbol.name, "kind": 9, "detail": detail})
-                })
+                .map(|symbol| json!({"label": symbol.name, "kind": 9, "detail": detail}))
                 .collect(),
         )
     };
@@ -239,8 +237,15 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
     if head.ends_with("blend") {
         return Value::Array(
             [
-                "normal", "additive", "screen", "multiply", "overlay", "soft_light",
-                "difference", "lighten", "darken",
+                "normal",
+                "additive",
+                "screen",
+                "multiply",
+                "overlay",
+                "soft_light",
+                "difference",
+                "lighten",
+                "darken",
             ]
             .iter()
             .map(|mode| json!({"label": mode, "kind": 21, "detail": "blend mode"}))
@@ -1198,8 +1203,14 @@ scene \"Demo\" {
             .iter()
             .map(|s| (s.name.as_str(), s.kind))
             .collect();
-        assert!(kinds.contains(&("checker", SymbolKind::Texture)), "{kinds:?}");
-        assert!(kinds.contains(&("base", SymbolKind::RenderTarget)), "{kinds:?}");
+        assert!(
+            kinds.contains(&("checker", SymbolKind::Texture)),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.contains(&("base", SymbolKind::RenderTarget)),
+            "{kinds:?}"
+        );
         assert!(kinds.contains(&("draw", SymbolKind::Pass)), "{kinds:?}");
         let labels_at = |needle: &str| -> Vec<String> {
             for (line, text) in source.lines().enumerate() {
@@ -1224,7 +1235,10 @@ scene \"Demo\" {
         assert_eq!(labels_at("sample_target("), vec!["base"]);
         let after_arrow = labels_at("pass draw -> ");
         assert!(after_arrow.contains(&"base".to_string()), "{after_arrow:?}");
-        assert!(after_arrow.contains(&"screen".to_string()), "{after_arrow:?}");
+        assert!(
+            after_arrow.contains(&"screen".to_string()),
+            "{after_arrow:?}"
+        );
         let blends = labels_at("blend ");
         assert!(blends.contains(&"additive".to_string()), "{blends:?}");
         assert!(!blends.contains(&"checker".to_string()), "{blends:?}");

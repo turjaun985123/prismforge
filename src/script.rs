@@ -14273,8 +14273,8 @@ pub fn format_source(source: &str) -> Result<String> {
                 if is_close {
                     depth = depth.saturating_sub(1);
                 }
-                let break_before = force_break
-                    || (is_close && prev_text != "{" && !line_start && !out.is_empty());
+                let break_before =
+                    force_break || (is_close && prev_text != "{" && !line_start && !out.is_empty());
                 if break_before && !line_start {
                     out.push('\n');
                     line_start = true;
@@ -14305,12 +14305,7 @@ pub fn format_source(source: &str) -> Result<String> {
 }
 
 /// Canonical inter-token spacing for the formatter.
-fn needs_space(
-    prev: &str,
-    prev_kind: Option<&TokenKind>,
-    text: &str,
-    kind: &TokenKind,
-) -> bool {
+fn needs_space(prev: &str, prev_kind: Option<&TokenKind>, text: &str, kind: &TokenKind) -> bool {
     if prev.is_empty() {
         return false;
     }
@@ -14333,8 +14328,7 @@ fn needs_space(
         return !(prev_is_value && !keyword);
     }
     // Unary minus/plus after an operator or opener binds tight.
-    if matches!(prev, "=" | "," | "(" | "[" | "{" | ":" | "=>" | "->")
-        && matches!(text, "-" | "+")
+    if matches!(prev, "=" | "," | "(" | "[" | "{" | ":" | "=>" | "->") && matches!(text, "-" | "+")
     {
         return false;
     }
@@ -14530,13 +14524,16 @@ scene "Layers" {
 
     #[test]
     fn formatter_token_based_idempotent_comment_preserving() {
-        let messy = "// header comment\nscene   \"Fmt\"{resolution 64x36;seed 7;// trailing\nlayer main{let p=uv*2.0;/* block */color=mix(#000000,#FFFFFF,p.x);alpha=1.0;}\n\n// before export\nexport \"fmt.png\";}";
+        let messy = "// header comment\nscene   \"Fmt\"{resolution 64 x 36;seed 7;// trailing\nlayer main{let p=uv*2.0;/* block */color=mix(#000000,#FFFFFF,p.x);alpha=1.0;}\n\n// before export\nexport \"fmt.png\";}";
         let formatted = format_source(messy).expect("format messy");
         assert!(formatted.contains("// header comment"), "{formatted}");
         assert!(formatted.contains("// trailing"), "{formatted}");
         assert!(formatted.contains("/* block */"), "{formatted}");
         assert!(formatted.contains("// before export"), "{formatted}");
-        assert!(formatted.contains("    layer main {\n        let p = uv * 2.0;"), "{formatted}");
+        assert!(
+            formatted.contains("    layer main {\n        let p = uv * 2.0;"),
+            "{formatted}"
+        );
         assert_eq!(formatted, format_source(&formatted).unwrap(), "idempotent");
         // Render-identical to the unformatted source.
         let a = framebuffer_hash(&render_scaled(&compile(messy).unwrap(), 32, 18));
@@ -15605,10 +15602,15 @@ scene "LoopPalette" {
         // idents (24 GiB allocation). Must error and terminate.
         let (tokens, errors) = lex_recovering("\u{fffd}\u{fffd} scene \"x\" {}");
         assert!(!errors.is_empty(), "replacement chars are diagnostics");
-        assert!(tokens.iter().all(|t| t.span.end > t.span.start || matches!(t.kind, TokenKind::Eof)));
+        assert!(
+            tokens
+                .iter()
+                .all(|t| t.span.end > t.span.start || matches!(t.kind, TokenKind::Eof))
+        );
         assert!(token_dump("\u{fffd}").is_err());
         // Unicode identifiers and string contents lex cleanly.
-        let (tokens, errors) = lex_recovering("let \u{03b1}\u{03b2}\u{03b3} = \"\u{03b1}\u{03b2}\u{03b3}\";");
+        let (tokens, errors) =
+            lex_recovering("let \u{03b1}\u{03b2}\u{03b3} = \"\u{03b1}\u{03b2}\u{03b3}\";");
         assert!(errors.is_empty(), "{errors:?}");
         assert!(matches!(&tokens[1].kind, TokenKind::Ident(name) if name.chars().count() == 3));
         assert!(matches!(&tokens[3].kind, TokenKind::Str(text) if text.chars().count() == 3));

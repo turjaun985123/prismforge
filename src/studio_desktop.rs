@@ -225,8 +225,7 @@ impl StudioState {
             Err(error) => {
                 self.diagnostics = Some(format!("{error:#}"));
                 self.last_compile_ms = started.elapsed().as_secs_f64() * 1000.0;
-                self.status =
-                    "compile error — last-good preview kept, see diagnostics".to_string();
+                self.status = "compile error — last-good preview kept, see diagnostics".to_string();
             }
         }
     }
@@ -406,11 +405,7 @@ impl eframe::App for StudioApp {
                 .show_ui(ui, |ui| {
                     for backend in ["cpu", "gpu", "jit", "auto"] {
                         if ui
-                            .selectable_value(
-                                &mut self.state.backend,
-                                backend.to_string(),
-                                backend,
-                            )
+                            .selectable_value(&mut self.state.backend, backend.to_string(), backend)
                             .changed()
                         {
                             run = true;
@@ -584,7 +579,7 @@ mod tests {
         state.backend = "nope".to_string();
         state.run();
         assert!(state.diagnostics.is_some(), "unknown backend errors");
-        assert_eq!(state.preview.expect("last-good kept").rgba, good);
+        assert_eq!(state.preview.as_ref().expect("last-good kept").rgba, good);
         state.backend = "cpu".to_string();
         state.run();
         assert!(state.diagnostics.is_none());
