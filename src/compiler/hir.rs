@@ -137,8 +137,14 @@ fn dest(instr: Instr) -> Option<u16> {
         | PaletteSample(r, _, _)
         | SampleField(r, _)
         | SampleTexture(r, ..)
+        | SampleNamedField(r, ..)
         | SampleTarget(r, ..) => Some(r),
-        Jump(_) | JumpIfFalse(..) | StoreColor(_) | StoreAlpha(_) | StoreOutput(..) => None,
+        Jump(_)
+        | JumpIfFalse(..)
+        | StoreColor(_)
+        | StoreAlpha(_)
+        | Splat(..)
+        | StoreOutput(..) => None,
     }
 }
 
@@ -152,11 +158,13 @@ fn sources(instr: Instr) -> Vec<u16> {
         | PaletteSample(_, _, a)
         | SampleField(_, a)
         | SampleTexture(_, _, a, _)
+        | SampleNamedField(_, _, a)
         | SampleTarget(_, _, a, _)
         | JumpIfFalse(a, _)
         | StoreColor(a)
         | StoreAlpha(a)
         | StoreOutput(_, a) => vec![a],
+        Splat(a, b, c) => vec![a, b, c],
         Add(_, a, b)
         | Sub(_, a, b)
         | Mul(_, a, b)
@@ -179,7 +187,9 @@ fn infer_type(instr: Instr, types: &[HirType]) -> Option<HirType> {
             .unwrap_or(HirType::Unknown)
     };
     Some(match instr {
-        ConstFloat(..) | LoadSeed(_) | Member(..) | SampleField(..) => HirType::Float,
+        ConstFloat(..) | LoadSeed(_) | Member(..) | SampleField(..) | SampleNamedField(..) => {
+            HirType::Float
+        }
         LoadTime(_, 1) => HirType::Int,
         LoadTime(..) => HirType::Float,
         ConstColor(..) | PaletteSample(..) | SampleTexture(.., 0) | SampleTarget(.., 0) => {
@@ -216,7 +226,7 @@ fn infer_type(instr: Instr, types: &[HirType]) -> Option<HirType> {
                 None => HirType::Unknown,
             }
         }
-        Jump(_) | JumpIfFalse(..) | StoreColor(_) | StoreAlpha(_) | StoreOutput(..) => {
+        Jump(_) | JumpIfFalse(..) | StoreColor(_) | StoreAlpha(_) | Splat(..) | StoreOutput(..) => {
             return None;
         }
     })

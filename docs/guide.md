@@ -87,6 +87,21 @@ Expected: A noise-bent sunset gradient. Swap the palette stops and the whole moo
 
 The standard library is shader-style: sin/cos/exp/pow, clamp, smoothstep, mix, plus seeded noise — `noise`, `fbm` (fractal octaves), `ridged`, `worley`, `curl`, `domain_warp`, `random`. Noise is deterministic: same seed, same field, every machine.
 
+Every noise builtin takes an optional trailing `salt` that selects
+an independent stream from the same seed, so one design can layer
+several unrelated fields: `fbm(p, 5.0, 48879.0)`, `noise(p, 4660.0)`,
+`worley(p, 1234.0)`, `curl(p, 99.0)`, `domain_warp(p, 1.2, 7.0)`.
+Salt 0 (or omitted) is the default stream. Pass salt positionally:
+an omitted optional before it fills with 0.0, so
+`fbm(p, salt: 7.0)` would also zero the octave count.
+Cell helpers: `hash2(cell, [salt])` hashes integer cell coordinates
+to [0, 1) (stars, tiles, per-cell variation); `voronoi(p, [salt])`
+returns `vec3(f1, f2, id)` — nearest and second-nearest feature
+distances plus the owning cell's id in [0, 1). `cross(a, b)` is the
+vec3 cross product. `aspect` is the render width/height ratio as a
+float, for aspect-correct math at any resolution. Palette
+`gradient(name, t)` interpolates stops with smoothstep easing.
+
 Every builtin also has a stdlib namespace, usable qualified with
 no import — `noise.fbm(uv)`, `math.sin(x)`, `color.hsv(h, s, v)`,
 `sdf.sd_circle(p, r)`, `vector.length(p)`, `geometry.glow(d, w)`,
@@ -445,6 +460,42 @@ scene "Reaction Diffusion" {
 ```
 
 Expected: Teal coral-like reaction-diffusion with drifting dust particles.
+
+`simulation` also accepts a rectangular grid (`resolution 96 x 54;`),
+custom Gray-Scott diffusion (`diffusion_a 0.16; diffusion_b 0.08;`)
+and blob seeding (`seed_blobs 24;` places that many deterministic
+seed blobs instead of the default noise seeding).
+
+For particle-density designs (galaxies, smoke, fireflies), declare
+a named density `field`: its `splat` block runs once on the host
+with a particle seed stream derived from the scene seed, `emit(pos,
+radius_cells, amount)` splats a Gaussian into the grid, and layers
+read it back bilinearly with `field_sample(name, uv)`. Without an
+explicit `resolution W x H;` the grid scales with the render size.
+
+```prismscript
+scene "Starfield" {
+    resolution 1280 x 720;
+    seed 82931;
+    field stars {
+        splat {
+            for i in 0..4000 {
+                let h = hash2(vec2(float(i), 7.0));
+                emit(vec2(h, hash2(vec2(float(i), 13.0))), 1.6, 0.8);
+            }
+        }
+    }
+    layer main {
+        let d = field_sample(stars, uv);
+        color = mix(#02040A, #FFFFFF, clamp(d, 0.0, 1.0));
+    }
+    export "starfield.png";
+}
+```
+
+Expected: Four thousand deterministic stars splatted once, sampled
+per pixel. Up to 16 fields per scene; `emit` is only legal inside a
+`splat` block and `field_sample` only outside one.
 
 ### 14. Modules and projects
 

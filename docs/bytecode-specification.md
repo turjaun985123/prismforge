@@ -50,6 +50,7 @@ header+payload trails the file.
 | 16 textures | u32 count; name/path/procedural idx, u8 color-space/filter/wrap, u32 width/height/pixel-count, RGBA f32 pixels (embedded) |
 | 17 render targets | u32 count; name idx per target (absent in older v4 without a graph) |
 | 18 pass info | u32 count = layers; per layer target idx (empty = normal layer), u32 depends count + idx, mask idx |
+| 19 fields | u32 field count (max 16); per field name idx, u32 width, u32 height (0 = scale with render), u16 registers, u32 instruction count, instructions; then extended simulation: u32 height (0 = square), f32 diffusion_a, f32 diffusion_b, u32 seed_blobs |
 
 Limit keys: 1 string bytes (1 MiB), 2 modules (256),
 3 functions (4096), 4 instructions per stream (100000),
@@ -75,13 +76,19 @@ PaletteSample a,u8 palette,b · 22 SampleField a,b · 23 Jump
 u32 · 24 JumpIfFalse r,u32 · 25 StoreAlpha r · 26 StoreOutput
 u8 kind (0 height, 1 roughness, 2 metallic),r · 27
 LoadSurfacePos r · 28 LoadSurfaceNormal r · 29 LoadTime r,u8
-kind (0 time, 1 frame, 2 fps; v4 only) · 30 SampleTexture
+kind (0 time, 1 frame, 2 fps, 3 aspect; v4 only) · 30 SampleTexture
 r,u8 texture,uv,u8 kind (0 color, 1 vec4; v4 only) · 31
-SampleTarget r,u8 target,uv,u8 kind (v4 only).
+SampleTarget r,u8 target,uv,u8 kind (v4 only) · 32 Splat
+pos,radius,amount (density-field splat streams only) · 33
+SampleNamedField r,u8 field,uv.
 
 Builtin indices are append-only (BUILTIN_SIGS in
 src/script.rs); ids >= 67 are animation helpers (v4 feature
-bit0), ids >= 75 geometry helpers (feature bit3).
+bit0), ids >= 75 geometry helpers (feature bit3), ids >= 85
+(hash2/voronoi/cross/field_sample) plus salted noise calls and
+density fields are feature bit4. Programs using bit4 features
+cannot be exported as v3; the v3 exporter refuses them instead
+of dropping data.
 
 ## Verifier (both formats)
 

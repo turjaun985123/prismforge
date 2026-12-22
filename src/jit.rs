@@ -71,7 +71,10 @@ struct HostCtx {
     palette_meta: *const u32,
     palette_count: u32,
     field: *const f32,
-    field_res: u32,
+    field_width: u32,
+    field_height: u32,
+    fields: *const crate::script::FieldData,
+    field_count: u32,
     textures: *const crate::script::TextureResource,
     texture_count: u32,
 }
@@ -197,13 +200,41 @@ unsafe extern "C" fn pf_sample_field(
 ) {
     unsafe {
         let uv = read_reg(regs, uv_reg);
-        let value = if (*ctx).field.is_null() || (*ctx).field_res == 0 {
+        let value = if (*ctx).field.is_null() || (*ctx).field_width == 0 {
             0.0
         } else {
-            let res = (*ctx).field_res as usize;
-            let x = (uv[0].clamp(0.0, 0.999) * res as f32) as usize;
-            let y = (uv[1].clamp(0.0, 0.999) * res as f32) as usize;
-            *(*ctx).field.add(y * res + x)
+            let width = (*ctx).field_width as usize;
+            let height = (*ctx).field_height as usize;
+            let data = std::slice::from_raw_parts((*ctx).field, width * height);
+            crate::script::sample_field_data(data, width, height, uv[0], uv[1])
+        };
+        write_reg(regs, out, [value; 4]);
+    }
+}
+
+/// Host callback: `pf_sample_named_field(ctx, regs, out, field,
+/// uv_reg, ..)`, mirroring the VM `SampleNamedField` instruction.
+///
+/// # Safety
+/// Same contract as [`pf_builtin`]; the field index is verified
+/// against the program's field count before code generation.
+unsafe extern "C" fn pf_sample_named_field(
+    ctx: *const HostCtx,
+    regs: *mut f32,
+    out: i32,
+    field: i32,
+    uv_reg: i32,
+    _unused0: i32,
+    _unused1: i32,
+    _unused2: i32,
+    _unused3: i32,
+) {
+    unsafe {
+        let uv = read_reg(regs, uv_reg);
+        let value = if field >= 0 && (field as u32) < (*ctx).field_count {
+            (*(*ctx).fields.add(field as usize)).sample(uv[0], uv[1])
+        } else {
+            0.0
         };
         write_reg(regs, out, [value; 4]);
     }
@@ -308,8 +339,8 @@ pub struct JitProgram {
     layers: Vec<JitLayer>,
     palette_data: Vec<f32>,
     palette_meta: Vec<u32>,
-    field: Option<Vec<f32>>,
-    field_res: u32,
+    field: Option<crate::script::FieldData>,
+    fields: Vec<crate::script::FieldData>,
     textures: Vec<crate::script::TextureResource>,
     seed: u64,
     /// Wall-clock time spent in Cranelift code generation.
@@ -395,10 +426,11 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
         .finish(settings::Flags::new(flag_builder))
         .map_err(|e| anyhow::anyhow!("cranelift ISA: {e}"))?;
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-    let host_fns: [(&str, HostFn); 5] = [
+    let host_fns: [(&str, HostFn); 6] = [
         ("pf_builtin", pf_builtin),
         ("pf_palette", pf_palette),
         ("pf_sample_field", pf_sample_field),
+        ("pf_sample_named_field", pf_sample_named_field),
         ("pf_sample_texture", pf_sample_texture),
         ("pf_mod", pf_mod),
     ];
@@ -480,7 +512,9 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
         .simulation
         .as_ref()
         .map(crate::script::simulate_field);
-    let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
+    // Density fields are computed once at the program resolution;
+    // sampling is uv-based, so other render sizes share the grid.
+    let fields = crate::script::compute_fields(program, program.width, program.height);
 
     Ok(JitProgram {
         module,
@@ -488,7 +522,7 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
         palette_data,
         palette_meta,
         field,
-        field_res,
+        fields,
         textures: program.textures.clone(),
         seed: program.seed,
         compile_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -669,8 +703,14 @@ impl JitProgram {
             palette_data: self.palette_data.as_ptr(),
             palette_meta: self.palette_meta.as_ptr(),
             palette_count: (self.palette_meta.len() / 2) as u32,
-            field: self.field.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
-            field_res: self.field_res,
+            field: self
+                .field
+                .as_ref()
+                .map_or(std::ptr::null(), |f| f.data.as_ptr()),
+            field_width: self.field.as_ref().map_or(0, |f| f.width as u32),
+            field_height: self.field.as_ref().map_or(0, |f| f.height as u32),
+            fields: self.fields.as_ptr(),
+            field_count: self.fields.len() as u32,
             textures: self.textures.as_ptr(),
             texture_count: self.textures.len() as u32,
         };
@@ -910,6 +950,7 @@ impl Emitter<'_, '_> {
                 let value = match kind {
                     1 => self.frame,
                     2 => self.fps,
+                    3 => self.aspect,
                     _ => self.time,
                 };
                 self.store_splat(reg, value);
@@ -978,6 +1019,15 @@ impl Emitter<'_, '_> {
                     "pf_sample_field",
                     [out as i32, uv_reg as i32, 0, 0, 0, 0, 0],
                 );
+            }
+            Instr::SampleNamedField(out, field, uv_reg) => {
+                self.call_host(
+                    "pf_sample_named_field",
+                    [out as i32, field as i32, uv_reg as i32, 0, 0, 0, 0],
+                );
+            }
+            Instr::Splat(..) => {
+                bail!("JIT backend: emit/splat only runs in host field computation")
             }
             Instr::SampleTexture(out, texture, uv_reg, _kind) => {
                 self.call_host(
@@ -2068,14 +2118,27 @@ scene "Control" {
                 "sd_rounded_box",
                 "rgb(fill(sd_rounded_box(p, vec2(0.5, 0.3), 0.12), 0.02), uv.y, 0.25)",
             ),
+            (
+                "hash2",
+                "rgb(hash2(floor(p * 8.0), 4660.0), hash2(floor(p * 8.0)), uv.y)",
+            ),
+            (
+                "voronoi",
+                "rgb(voronoi(p * 3.0, 48879.0).z, voronoi(p * 3.0).x, voronoi(p * 3.0).y)",
+            ),
+            (
+                "cross",
+                "rgb(cross(vec3(p.x, p.y, 1.0), vec3(0.0, 1.0, 0.0)).z, uv.y, 0.25)",
+            ),
         ];
         // The table must cover the whole builtin table except
-        // sample_field, which needs a simulation (checked below).
+        // sample_field/field_sample, which need host fields
+        // (checked below).
         let covered: std::collections::HashSet<&str> =
             cases.iter().map(|(name, _)| *name).collect();
         for name in crate::script::builtin_names() {
             assert!(
-                covered.contains(name) || name == "sample_field",
+                covered.contains(name) || name == "sample_field" || name == "field_sample",
                 "builtin {name} missing from JIT differential table"
             );
         }
@@ -2093,6 +2156,15 @@ scene "Control" {
             simulation rd { resolution 64; iterations 60; feed 0.037; kill 0.060; } \
             layer main { color = mix(#041723, #36F4D1, sample_field(uv) * 2.0); } }";
         assert_jit_matches_vm_at(sim, "sample_field", 96, 54);
+        // field_sample through a named density field, plus salted
+        // noise and the aspect builtin.
+        let density = "scene \"Density\" { resolution 96 x 54; seed 4242; \
+            field glow { splat { for i in 0..200 { \
+            let h = hash2(vec2(float(i), 7.0)); \
+            emit(vec2(h, hash2(vec2(float(i), 13.0))), 6.0, 0.7); } } } \
+            layer main { let d = field_sample(glow, uv); \
+            color = rgb(d, fbm(centered_uv * 3.0, 5.0, 48879.0), aspect / 2.0); } }";
+        assert_jit_matches_vm_at(density, "field_sample", 96, 54);
         // Odd and square resolutions on a representative subset.
         for (name, expr) in &cases[..6] {
             let source = format!(

@@ -182,9 +182,19 @@ const VECTOR: &[&str] = &[
     "mat4_rotate_z",
     "mat4_scale",
     "transpose",
+    "cross",
 ];
 const COLOR: &[&str] = &["rgb", "hsv", "luminance", "gradient", "palette"];
-const NOISE: &[&str] = &["noise", "fbm", "worley", "ridged", "curl", "domain_warp"];
+const NOISE: &[&str] = &[
+    "noise",
+    "fbm",
+    "worley",
+    "ridged",
+    "curl",
+    "domain_warp",
+    "hash2",
+    "voronoi",
+];
 const SDF: &[&str] = &[
     "sd_circle",
     "sd_box",
@@ -213,7 +223,7 @@ const GEOMETRY: &[&str] = &[
     "sd_triangle",
     "sd_rounded_box",
 ];
-const SAMPLING: &[&str] = &["random", "sample_field"];
+const SAMPLING: &[&str] = &["random", "sample_field", "field_sample"];
 /// Easing/timing helpers for deterministic animation
 /// (time/frame/fps inputs, V3 P2 slice 6).
 const ANIMATION: &[&str] = &[

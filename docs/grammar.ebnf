@@ -16,7 +16,7 @@ scene          = "scene" string "{" { scene_item } "}" ;
 scene_item     = resolution | seed | background | palette | texture | layer | shape
                | render_target | pass | pass_template | animation | export_sequence
                | effects | export | metadata | particles | simulation
-               | camera | environment | object3d | light | material ;
+               | field | camera | environment | object3d | light | material ;
 resolution     = "resolution" int "x" int ";" ;
 seed           = "seed" int ";" ;
 background     = "background" color ";" ;
@@ -40,6 +40,15 @@ export         = "export" string ( ";" | block ) ;
 metadata       = "metadata" "{" { ident ( string | "[" { string } "]" | ident ) ";" } "}" ;
 particles      = "particles" ident "{" { ident ( number | color ) ";" } "}" ;
 simulation     = "simulation" ident "{" { sim_prop } "}" ;
+sim_prop       = "resolution" int [ "x" int ] ";" | "iterations" int ";"
+               | "feed" number ";" | "kill" number ";"
+               | "diffusion_a" number ";" | "diffusion_b" number ";"
+               | "seed_blobs" int ";" | "type" ident ";"
+               | "parameters" "{" { sim_prop } "}" ;
+field          = "field" ident "{" [ "resolution" int "x" int ";" ]
+                 "splat" block "}" ;
+                 (* emit(pos, radius, amount); only inside splat;
+                    field_sample(name, uv) reads it in layers *)
 statement      = let | var | assignment | color_assign | alpha_assign
                | texture_output | if_stmt | for_stmt | return_stmt ;
 let            = "let" ident [ ":" type ] "=" expr ";" ;

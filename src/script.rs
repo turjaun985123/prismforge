@@ -519,6 +519,9 @@ pub(crate) enum Stmt {
     Break(Span),
     Continue(Span),
     Return(Expr),
+    /// `emit(pos, radius, amount);` — splat into the enclosing
+    /// `field` declaration. Only valid inside a field block.
+    Emit(Vec<Expr>, Span),
 }
 
 #[derive(Clone, Debug)]
@@ -906,13 +909,145 @@ fn ensure_textures_loaded(program: &Program) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SimSpec {
     pub resolution: u32,
+    /// Grid height; 0 = square (`resolution` x `resolution`).
+    pub height: u32,
     pub iterations: u32,
     pub feed: f32,
     pub kill: f32,
     pub seed: u64,
+    /// Gray-Scott diffusion rates (defaults 0.16 / 0.08).
+    pub diffusion_a: f32,
+    pub diffusion_b: f32,
+    /// Seed with N random square blobs instead of the default
+    /// block-hash seeding (0 = block seeding).
+    pub seed_blobs: u32,
+}
+
+impl Default for SimSpec {
+    fn default() -> Self {
+        Self {
+            resolution: 256,
+            height: 0,
+            iterations: 800,
+            feed: 0.037,
+            kill: 0.060,
+            seed: 82_931,
+            diffusion_a: 0.16,
+            diffusion_b: 0.08,
+            seed_blobs: 0,
+        }
+    }
+}
+
+impl SimSpec {
+    pub fn grid_width(&self) -> u32 {
+        self.resolution.max(1)
+    }
+    pub fn grid_height(&self) -> u32 {
+        if self.height == 0 {
+            self.resolution.max(1)
+        } else {
+            self.height
+        }
+    }
+    /// True when the spec uses post-V3 simulation extensions
+    /// (rectangular grid, custom diffusion, blob seeding).
+    pub fn is_extended(&self) -> bool {
+        self.height != 0
+            || self.seed_blobs != 0
+            || self.diffusion_a != 0.16
+            || self.diffusion_b != 0.08
+    }
+}
+
+/// A declared scalar density field: user code in the `splat`
+/// block emits gaussian splats (`emit(pos, radius, amount)`)
+/// into a grid once per render; layers sample it bilinearly
+/// with `field_sample(name, uv)`. This is how particle-density
+/// designs (galaxies, smoke, embers) are written as editable
+/// PrismScript instead of hardcoded engine generators.
+#[derive(Clone, Debug)]
+pub struct FieldSpec {
+    pub name: String,
+    /// Fixed grid size; (0, 0) = proportional to the render
+    /// (half resolution, clamped 320..=960 x 180..=960).
+    pub width: u32,
+    pub height: u32,
+    pub instrs: Vec<Instr>,
+    pub registers: u16,
+}
+
+/// AST form of a `field` declaration (statements, pre-compile).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FieldAst {
+    pub(crate) name: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) statements: Vec<Stmt>,
+}
+
+/// A computed density grid, sampled bilinearly.
+#[derive(Clone, Debug)]
+pub struct FieldData {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<f32>,
+}
+
+impl FieldData {
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width: width.max(1),
+            height: height.max(1),
+            data: vec![0.0; width.max(1) * height.max(1)],
+        }
+    }
+    /// Gaussian splat, radius in grid cells.
+    pub fn splat(&mut self, u: f32, v: f32, radius: f32, amount: f32) {
+        if !u.is_finite() || !v.is_finite() || !amount.is_finite() {
+            return;
+        }
+        let cx = u * self.width as f32;
+        let cy = v * self.height as f32;
+        let r = radius.max(0.6);
+        let x0 = (cx - r * 2.0).floor().max(0.0) as usize;
+        let x1 = ((cx + r * 2.0).ceil() as usize).min(self.width - 1);
+        let y0 = (cy - r * 2.0).floor().max(0.0) as usize;
+        let y1 = ((cy + r * 2.0).ceil() as usize).min(self.height - 1);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let d2 = (x as f32 - cx).powi(2) + (y as f32 - cy).powi(2);
+                self.data[y * self.width + x] += amount * (-d2 / (r * r)).exp();
+            }
+        }
+    }
+    /// Bilinear sample at uv in [0, 1].
+    pub fn sample(&self, u: f32, v: f32) -> f32 {
+        sample_field_data(&self.data, self.width, self.height, u, v)
+    }
+}
+
+/// Bilinear sample of a row-major density grid at uv in [0, 1].
+/// Shared by the VM, JIT host callbacks and field packing so all
+/// backends agree exactly.
+pub(crate) fn sample_field_data(data: &[f32], width: usize, height: usize, u: f32, v: f32) -> f32 {
+    if width == 0 || height == 0 || data.len() < width * height {
+        return 0.0;
+    }
+    let x = (u.clamp(0.0, 1.0) * (width - 1) as f32).max(0.0);
+    let y = (v.clamp(0.0, 1.0) * (height - 1) as f32).max(0.0);
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let top = data[y0 * width + x0] * (1.0 - fx) + data[y0 * width + x1] * fx;
+    let bottom = data[y1 * width + x0] * (1.0 - fx) + data[y1 * width + x1] * fx;
+    top * (1.0 - fy) + bottom * fy
 }
 
 /// Compiled material texture program: same register IR as a layer,
@@ -995,6 +1130,7 @@ pub(crate) struct SceneAst {
     pub(crate) metadata: Vec<(String, String)>,
     pub(crate) particles: Option<ParticleSpec>,
     pub(crate) simulation: Option<SimSpec>,
+    pub(crate) fields: Vec<FieldAst>,
     pub(crate) animation: Option<AnimationSpec>,
     pub(crate) textures: Vec<TextureDecl>,
     pub(crate) render_targets: Vec<String>,
@@ -1745,6 +1881,16 @@ impl<'a> Parser<'a> {
                     let (_name, _) = self.expect_ident()?;
                     scene.simulation = Some(self.parse_simulation(scene.seed)?);
                 }
+                "field" => {
+                    let field = self.parse_field()?;
+                    if scene.fields.iter().any(|f| f.name == field.name) {
+                        return Err(self.error(
+                            span,
+                            &format!("duplicate field name '{}'", field.name),
+                        ));
+                    }
+                    scene.fields.push(field);
+                }
                 "texture" => {
                     let decl = self.parse_texture_decl()?;
                     if scene.textures.iter().any(|t| t.name == decl.name) {
@@ -1962,11 +2108,8 @@ impl<'a> Parser<'a> {
 
     fn parse_simulation(&mut self, scene_seed: u64) -> Result<SimSpec> {
         let mut spec = SimSpec {
-            resolution: 256,
-            iterations: 800,
-            feed: 0.037,
-            kill: 0.060,
             seed: scene_seed,
+            ..Default::default()
         };
         self.expect_symbol('{')?;
         while !self.accept_symbol('}') {
@@ -1979,12 +2122,15 @@ impl<'a> Parser<'a> {
                     spec.resolution = self.expect_int()?.clamp(16, 1024) as u32;
                     if self.peek_ident() == Some("x") {
                         self.next();
-                        let _ = self.expect_int()?;
+                        spec.height = self.expect_int()?.clamp(16, 1024) as u32;
                     }
                 }
                 "iterations" => spec.iterations = self.expect_int()?.clamp(0, 20_000) as u32,
                 "feed" => spec.feed = self.parse_number()?,
                 "kill" => spec.kill = self.parse_number()?,
+                "diffusion_a" => spec.diffusion_a = self.parse_number()?.clamp(0.0, 1.0),
+                "diffusion_b" => spec.diffusion_b = self.parse_number()?.clamp(0.0, 1.0),
+                "seed_blobs" => spec.seed_blobs = self.expect_int()?.clamp(0, 100_000) as u32,
                 "seed" => spec.seed = self.expect_int()? as u64,
                 "parameters" | "initial" => {
                     // Parse nested simple properties.
@@ -2010,6 +2156,48 @@ impl<'a> Parser<'a> {
             self.accept_symbol(';');
         }
         Ok(spec)
+    }
+
+    /// `field name { resolution W x H; splat { ... } }` — the
+    /// splat block is ordinary PrismScript statements plus
+    /// `emit(pos, radius, amount);`. Resolution is optional:
+    /// without it the grid is proportional to the render size.
+    fn parse_field(&mut self) -> Result<FieldAst> {
+        let (name, _) = self.expect_ident()?;
+        let mut field = FieldAst {
+            name,
+            ..Default::default()
+        };
+        self.expect_symbol('{')?;
+        while !self.accept_symbol('}') {
+            let (key, span) = self.expect_ident()?;
+            match key.as_str() {
+                "resolution" => {
+                    field.width = self.expect_int()?.clamp(16, 2048) as u32;
+                    self.expect_keyword("x")?;
+                    field.height = self.expect_int()?.clamp(16, 2048) as u32;
+                    self.expect_symbol(';')?;
+                }
+                "splat" => {
+                    field.statements = self.parse_block()?;
+                }
+                other => {
+                    return Err(self.error(
+                        span,
+                        &format!(
+                            "unknown field property '{other}' (resolution|splat)"
+                        ),
+                    ));
+                }
+            }
+        }
+        if field.statements.is_empty() {
+            return Err(self.error(
+                self.peek().span,
+                "field needs a splat block: field name { splat { emit(uv, 1.0, 0.1); } }",
+            ));
+        }
+        Ok(field)
     }
 
     fn parse_texture_decl(&mut self) -> Result<TextureDecl> {
@@ -2277,6 +2465,19 @@ impl<'a> Parser<'a> {
                 let expr = self.parse_expr(0)?;
                 self.expect_symbol(';')?;
                 Ok(Stmt::Return(expr))
+            }
+            "emit" => {
+                self.expect_symbol('(')?;
+                let mut args = Vec::new();
+                loop {
+                    args.push(self.parse_expr(0)?);
+                    if !self.accept_symbol(',') {
+                        break;
+                    }
+                }
+                self.expect_symbol(')')?;
+                self.expect_symbol(';')?;
+                Ok(Stmt::Emit(args, span))
             }
             "if" => {
                 let cond = self.parse_expr(0)?;
@@ -2908,6 +3109,13 @@ pub(crate) enum Instr {
     /// Sample a render target: out, target index, uv reg,
     /// kind (0 color, 1 vec4). Opcode 31, v4 only.
     SampleTarget(u16, u8, u16, u8),
+    /// Splat into the field being computed: pos (vec2) reg,
+    /// radius reg, amount reg. Only inside a field block.
+    /// Opcode 32, v4 only (FEATURE_FIELDS).
+    Splat(u16, u16, u16),
+    /// Sample a declared density field: out, field index,
+    /// uv reg. Opcode 33, v4 only (FEATURE_FIELDS).
+    SampleNamedField(u16, u8, u16),
 }
 
 /// Centralized builtin signatures (V3 PR5): parameter names,
@@ -2929,6 +3137,8 @@ enum ParamType {
     Any,
     /// A palette name, not an expression value (gradient/palette).
     Palette,
+    /// A field name, not an expression value (field_sample).
+    Field,
 }
 
 impl ParamType {
@@ -2942,6 +3152,7 @@ impl ParamType {
             ParamType::Vec => "vec2|vec3|vec4",
             ParamType::Any => "float|int|vec2|vec3|vec4|color",
             ParamType::Palette => "palette",
+            ParamType::Field => "field",
         }
     }
     fn accepts(self, ty: Type) -> bool {
@@ -2957,7 +3168,7 @@ impl ParamType {
                 ty,
                 Type::Float | Type::Int | Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color
             ),
-            ParamType::Palette => false,
+            ParamType::Palette | ParamType::Field => false,
         }
     }
 }
@@ -3134,12 +3345,16 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
     },
     BuiltinSig {
         name: "noise",
-        params: &[bp("p", PT::Vec2)],
+        params: &[bp("p", PT::Vec2), bpo("salt", PT::Float)],
         ret: RT::Float,
     },
     BuiltinSig {
         name: "fbm",
-        params: &[bp("p", PT::Vec2), bpo("octaves", PT::Float)],
+        params: &[
+            bp("p", PT::Vec2),
+            bpo("octaves", PT::Float),
+            bpo("salt", PT::Float),
+        ],
         ret: RT::Float,
     },
     BuiltinSig {
@@ -3245,17 +3460,21 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
     },
     BuiltinSig {
         name: "worley",
-        params: &[bp("p", PT::Vec2)],
+        params: &[bp("p", PT::Vec2), bpo("salt", PT::Float)],
         ret: RT::Float,
     },
     BuiltinSig {
         name: "ridged",
-        params: &[bp("p", PT::Vec2), bpo("octaves", PT::Float)],
+        params: &[
+            bp("p", PT::Vec2),
+            bpo("octaves", PT::Float),
+            bpo("salt", PT::Float),
+        ],
         ret: RT::Float,
     },
     BuiltinSig {
         name: "curl",
-        params: &[bp("p", PT::Vec2)],
+        params: &[bp("p", PT::Vec2), bpo("salt", PT::Float)],
         ret: RT::Vec2,
     },
     BuiltinSig {
@@ -3329,7 +3548,11 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
     },
     BuiltinSig {
         name: "domain_warp",
-        params: &[bp("p", PT::Vec2), bp("strength", PT::Float)],
+        params: &[
+            bp("p", PT::Vec2),
+            bp("strength", PT::Float),
+            bpo("salt", PT::Float),
+        ],
         ret: RT::Vec2,
     },
     BuiltinSig {
@@ -3550,6 +3773,29 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
         ],
         ret: RT::Float,
     },
+    // Density-field slice (ids 85+): salted lattice hash,
+    // voronoi F1/F2/id, vec3 cross, named-field sampling.
+    // Valid in .pfc v4 under FEATURE_FIELDS.
+    BuiltinSig {
+        name: "hash2",
+        params: &[bp("cell", PT::Vec2), bpo("salt", PT::Float)],
+        ret: RT::Float,
+    },
+    BuiltinSig {
+        name: "voronoi",
+        params: &[bp("p", PT::Vec2), bpo("salt", PT::Float)],
+        ret: RT::Vec3,
+    },
+    BuiltinSig {
+        name: "cross",
+        params: &[bp("a", PT::Vec3), bp("b", PT::Vec3)],
+        ret: RT::Vec3,
+    },
+    BuiltinSig {
+        name: "field_sample",
+        params: &[bp("field", PT::Field), bp("p", PT::Vec2)],
+        ret: RT::Float,
+    },
 ];
 
 fn builtin_sig(name: &str) -> Option<(usize, &'static BuiltinSig)> {
@@ -3677,6 +3923,13 @@ pub struct Program {
     pub metadata: Vec<(String, String)>,
     pub particles: Option<ParticleSpec>,
     pub simulation: Option<SimSpec>,
+    /// Declared density fields (computed once per render).
+    pub fields: Vec<FieldSpec>,
+    /// Seed stream for field splat blocks: derived from `seed`
+    /// (derive_seed(seed, "particle")) unless the host sets it.
+    /// Noise/hash inside a field block use this stream, so
+    /// particle placement is independent of layer shading.
+    pub particle_seed: u64,
     /// Declared animation timing; `None` renders frame 0 at the
     /// default 30 fps (`time`/`frame`/`fps` still work).
     pub animation: Option<AnimationSpec>,
@@ -3766,6 +4019,7 @@ fn stmt_span(stmt: &Stmt) -> Option<Span> {
         | Stmt::AssignPath(.., span)
         | Stmt::For(.., span)
         | Stmt::While(.., span)
+        | Stmt::Emit(_, span)
         | Stmt::Match(.., span)
         | Stmt::Break(span)
         | Stmt::Continue(span) => Some(*span),
@@ -3793,6 +4047,11 @@ struct Compiler<'a> {
     palettes: &'a [(String, Vec<[f32; 3]>)],
     textures: &'a [TextureResource],
     targets: &'a [String],
+    /// Declared field names, for `field_sample(name, uv)`.
+    field_names: &'a [String],
+    /// True while compiling a field splat block (`emit` valid,
+    /// `color`/`alpha` invalid).
+    field_mode: bool,
     call_stack: Vec<String>,
     loops: Vec<LoopCtx>,
     return_slot: Option<(u16, Type)>,
@@ -4113,6 +4372,41 @@ impl<'a> Compiler<'a> {
                 }
                 let (value_reg, value_ty) = self.compile_expr(expr)?;
                 self.assign_path(*span, reg, ty, &segments, op, (value_reg, value_ty))?;
+                Ok(None)
+            }
+            Stmt::Emit(args, span) => {
+                if !self.field_mode {
+                    return Err(self.error(
+                        *span,
+                        "E0901",
+                        "emit(...) is only valid inside a field splat block",
+                    ));
+                }
+                if args.len() != 3 {
+                    return Err(self.error(
+                        *span,
+                        "E0601",
+                        "emit needs 3 arguments: emit(pos: vec2, radius: float, amount: float)",
+                    ));
+                }
+                let (pos_reg, pos_ty) = self.compile_expr(&args[0])?;
+                if pos_ty != Type::Vec2 {
+                    return Err(self.error(
+                        args[0].span,
+                        "E0402",
+                        &format!("emit argument 'pos' expects vec2, got {}", pos_ty.name()),
+                    ));
+                }
+                let (radius_reg, radius_ty) = self.compile_expr(&args[1])?;
+                let (amount_reg, amount_ty) = self.compile_expr(&args[2])?;
+                if !Type::Float.accepts(radius_ty) || !Type::Float.accepts(amount_ty) {
+                    return Err(self.error(
+                        *span,
+                        "E0402",
+                        "emit radius and amount must be floats",
+                    ));
+                }
+                self.instrs.push(Instr::Splat(pos_reg, radius_reg, amount_reg));
                 Ok(None)
             }
             Stmt::AssignColor(expr) => {
@@ -4452,6 +4746,12 @@ impl<'a> Compiler<'a> {
                 "fps" => {
                     let reg = self.alloc();
                     self.instrs.push(Instr::LoadTime(reg, 2));
+                    Ok((reg, Type::Float))
+                }
+                "aspect" => {
+                    // Render width / height (LoadTime kind 3).
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadTime(reg, 3));
                     Ok((reg, Type::Float))
                 }
                 "surface_uv" => {
@@ -6272,6 +6572,50 @@ impl<'a> Compiler<'a> {
             self.instrs.push(Instr::SampleField(out, uv_reg));
             return Ok((out, Type::Float));
         }
+        if name == "field_sample" {
+            if self.field_mode {
+                return Err(self.error(
+                    span,
+                    "E0402",
+                    "field_sample cannot be used inside a field splat block",
+                ));
+            }
+            let slots = self.reorder_args(span, name, &[("field", false), ("p", false)], args)?;
+            let field_expr = slots[0].expect("required argument checked");
+            let field_name = match &field_expr.kind {
+                ExprKind::Ident(n) => n.clone(),
+                _ => {
+                    return Err(self.error(
+                        field_expr.span,
+                        "E0402",
+                        "argument 'field' must be a field name",
+                    ));
+                }
+            };
+            let Some(index) = self.field_names.iter().position(|n| n == &field_name) else {
+                return Err(self.error(
+                    field_expr.span,
+                    "E0301",
+                    &format!("unknown field '{field_name}'"),
+                ));
+            };
+            let p_expr = slots[1].expect("required argument checked");
+            let (uv_reg, uv_ty) = self.compile_expr(p_expr)?;
+            if uv_ty != Type::Vec2 {
+                return Err(self.error(
+                    p_expr.span,
+                    "E0402",
+                    &format!(
+                        "field_sample argument 'p' expects vec2, got {}",
+                        uv_ty.name()
+                    ),
+                ));
+            }
+            let out = self.alloc();
+            self.instrs
+                .push(Instr::SampleNamedField(out, index as u8, uv_reg));
+            return Ok((out, Type::Float));
+        }
         // User function: indexed lookup, inline with a fresh scope
         // (no cloning of the caller's variable map).
         if let Some(function) = self
@@ -6533,7 +6877,8 @@ pub fn compile_timed(source: &str, opt_level: u8) -> Result<(Program, CompileSta
 /// Total IR instructions across layers and material texture
 /// programs (the optimizer rewrites both).
 pub fn instruction_count(program: &Program) -> usize {
-    let layers: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
+    let layers: usize = program.layers.iter().map(|l| l.instrs.len()).sum::<usize>()
+        + program.fields.iter().map(|f| f.instrs.len()).sum::<usize>();
     let textures: usize = program
         .scene3d
         .as_ref()
@@ -7213,6 +7558,11 @@ fn substitute_target(stmts: &mut [Stmt], from: &str, to: &str) {
                 }
                 substitute_target(default, from, to);
             }
+            Stmt::Emit(args, _) => {
+                for arg in args {
+                    expr(arg, from, to);
+                }
+            }
             Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
@@ -7365,6 +7715,10 @@ pub(crate) fn compile_ast(
             });
         }
     }
+    if scene.fields.len() > 16 {
+        bail!("error[E0801]: too many fields (max 16)");
+    }
+    let field_names: Vec<String> = scene.fields.iter().map(|f| f.name.clone()).collect();
     let mut layers = Vec::new();
     let mut debug_source_map: Vec<SourceMapEntry> = Vec::new();
     for (layer_index, layer_ast) in scene.layers.iter().enumerate() {
@@ -7380,6 +7734,8 @@ pub(crate) fn compile_ast(
             palettes: &scene.palettes,
             textures: &textures,
             targets: &scene.render_targets,
+            field_names: &field_names,
+            field_mode: false,
             call_stack: Vec::new(),
             loops: Vec::new(),
             return_slot: None,
@@ -7447,6 +7803,8 @@ pub(crate) fn compile_ast(
                 palettes: &scene.palettes,
                 textures: &textures,
                 targets: &scene.render_targets,
+                field_names: &field_names,
+                field_mode: false,
                 call_stack: Vec::new(),
                 loops: Vec::new(),
                 return_slot: None,
@@ -7493,6 +7851,59 @@ pub(crate) fn compile_ast(
         }
     }
     validate_render_graph(scene, &layers)?;
+    // Compile field splat blocks with the same prelude
+    // (consts/params) and function/palette scope as layers.
+    let mut fields = Vec::new();
+    for field_ast in &scene.fields {
+        let mut compiler = Compiler {
+            source,
+            map: map.clone(),
+            instrs: Vec::new(),
+            scopes: vec![HashMap::new()],
+            next_reg: 0,
+            functions: &ast.functions,
+            structs: &ast.structs,
+            function_index: &function_index,
+            palettes: &scene.palettes,
+            textures: &textures,
+            targets: &scene.render_targets,
+            field_names: &field_names,
+            field_mode: true,
+            call_stack: Vec::new(),
+            loops: Vec::new(),
+            return_slot: None,
+            return_jumps: Vec::new(),
+            texture_mode: false,
+            source_map: Vec::new(),
+            used_vars: HashSet::new(),
+            declared: Vec::new(),
+        };
+        compile_prelude(&mut compiler, ast, &validated_overrides)?;
+        compiler.compile_stmts(&field_ast.statements)?;
+        if !compiler
+            .instrs
+            .iter()
+            .any(|i| matches!(i, Instr::Splat(..)))
+        {
+            bail!(
+                "error[E0901]: field '{}' never emits a splat",
+                field_ast.name
+            );
+        }
+        if compiler.instrs.len() > 100_000 {
+            bail!(
+                "error[E0801]: field '{}' exceeds instruction limit",
+                field_ast.name
+            );
+        }
+        fields.push(FieldSpec {
+            name: field_ast.name.clone(),
+            width: field_ast.width,
+            height: field_ast.height,
+            registers: compiler.next_reg,
+            instrs: compiler.instrs,
+        });
+    }
     Ok(Program {
         name: scene.name.clone(),
         width: scene.width,
@@ -7507,6 +7918,8 @@ pub(crate) fn compile_ast(
         metadata: scene.metadata.clone(),
         particles: scene.particles.clone(),
         simulation: scene.simulation.clone(),
+        fields,
+        particle_seed: crate::noise::derive_seed(scene.seed, "particle"),
         animation: scene.animation,
         export_sequence: scene.export_sequence.clone(),
         scene3d,
@@ -7560,6 +7973,15 @@ pub fn print_ir(program: &Program) -> String {
         "{}\n",
         crate::compiler::hir::verify(program).summary()
     ));
+    for field in &program.fields {
+        out.push_str(&format!(
+            "field {} {}x{} registers={}\n",
+            field.name, field.width, field.height, field.registers
+        ));
+        for (i, instr) in field.instrs.iter().enumerate() {
+            out.push_str(&format!("{i:>4}  {instr:?}\n"));
+        }
+    }
     for layer in &program.layers {
         out.push_str(&format!(
             "layer {} blend={} opacity={} registers={}\n",
@@ -7587,6 +8009,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             ..Default::default()
         })
         .collect();
+    let field_names: Vec<String> = ast.scene.fields.iter().map(|f| f.name.clone()).collect();
     let mut warnings = Vec::new();
     for layer in &ast.scene.layers {
         let mut compiler = Compiler {
@@ -7601,6 +8024,8 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             palettes: &ast.scene.palettes,
             textures: &textures,
             targets: &ast.scene.render_targets,
+            field_names: &field_names,
+            field_mode: false,
             call_stack: Vec::new(),
             loops: Vec::new(),
             return_slot: None,
@@ -7717,11 +8142,13 @@ fn instr_dest(instr: Instr) -> Option<u16> {
         | Instr::PaletteSample(r, _, _)
         | Instr::SampleField(r, _)
         | Instr::SampleTexture(r, ..)
+        | Instr::SampleNamedField(r, ..)
         | Instr::SampleTarget(r, ..) => Some(r),
         Instr::Jump(_)
         | Instr::JumpIfFalse(..)
         | Instr::StoreColor(_)
         | Instr::StoreAlpha(_)
+        | Instr::Splat(..)
         | Instr::StoreOutput(..) => None,
     }
 }
@@ -7744,11 +8171,13 @@ fn instr_sources(instr: Instr) -> Vec<u16> {
         | Instr::PaletteSample(_, _, a)
         | Instr::SampleField(_, a)
         | Instr::SampleTexture(_, _, a, _)
+        | Instr::SampleNamedField(_, _, a)
         | Instr::SampleTarget(_, _, a, _)
         | Instr::JumpIfFalse(a, _)
         | Instr::StoreColor(a)
         | Instr::StoreAlpha(a)
         | Instr::StoreOutput(_, a) => vec![a],
+        Instr::Splat(a, b, c) => vec![a, b, c],
         Instr::Add(_, a, b)
         | Instr::Sub(_, a, b)
         | Instr::Mul(_, a, b)
@@ -7770,11 +8199,17 @@ fn rewrite_sources(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
         | Instr::PaletteSample(_, _, a)
         | Instr::SampleField(_, a)
         | Instr::SampleTexture(_, _, a, _)
+        | Instr::SampleNamedField(_, _, a)
         | Instr::SampleTarget(_, _, a, _)
         | Instr::JumpIfFalse(a, _)
         | Instr::StoreColor(a)
         | Instr::StoreAlpha(a)
         | Instr::StoreOutput(_, a) => *a = map(*a),
+        Instr::Splat(a, b, c) => {
+            *a = map(*a);
+            *b = map(*b);
+            *c = map(*c);
+        }
         Instr::Add(_, a, b)
         | Instr::Sub(_, a, b)
         | Instr::Mul(_, a, b)
@@ -7820,7 +8255,9 @@ fn rewrite_dest(instr: &mut Instr, map: &dyn Fn(u16) -> u16) {
         | Instr::CallBuiltin(r, _, _, _)
         | Instr::PaletteSample(r, _, _)
         | Instr::SampleField(r, _) => *r = map(*r),
-        Instr::SampleTexture(r, ..) | Instr::SampleTarget(r, ..) => *r = map(*r),
+        Instr::SampleTexture(r, ..)
+        | Instr::SampleNamedField(r, ..)
+        | Instr::SampleTarget(r, ..) => *r = map(*r),
         _ => {}
     }
 }
@@ -7832,6 +8269,7 @@ fn is_side_effect(instr: Instr) -> bool {
             | Instr::JumpIfFalse(..)
             | Instr::StoreColor(_)
             | Instr::StoreAlpha(_)
+            | Instr::Splat(..)
             | Instr::StoreOutput(..)
     )
 }
@@ -8128,6 +8566,7 @@ fn eval_const(instr: Instr, state: &[Lattice], seed: u64) -> Option<Lattice> {
                         | Instr::PaletteSample(..)
                         | Instr::SampleField(..)
                         | Instr::SampleTexture(..)
+                        | Instr::SampleNamedField(..)
                         | Instr::SampleTarget(..)
                 )
             {
@@ -8867,6 +9306,7 @@ fn pass_register_compaction(instrs: &mut [Instr], registers: &mut u16) -> usize 
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn optimize_instrs(
     instrs: &mut Vec<Instr>,
     registers: &mut u16,
@@ -8875,6 +9315,7 @@ fn optimize_instrs(
     palette_count: usize,
     texture_count: usize,
     target_count: usize,
+    field_count: usize,
     allow_surface_output: bool,
 ) -> Vec<PassStats> {
     let mut report = Vec::new();
@@ -8886,6 +9327,7 @@ fn optimize_instrs(
             palette_count,
             texture_count,
             target_count,
+            field_count,
             allow_surface_output,
         );
         report.push(PassStats {
@@ -8909,6 +9351,7 @@ fn optimize_instrs(
                 palette_count,
                 texture_count,
                 target_count,
+                field_count,
                 allow_surface_output,
             ) {
                 Ok(()) => report.push(PassStats {
@@ -8968,6 +9411,7 @@ fn optimize_instrs(
                 palette_count,
                 texture_count,
                 target_count,
+                field_count,
                 allow_surface_output,
             )
             .is_err()
@@ -9018,6 +9462,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
     let palette_count = program.palettes.len();
     let texture_count = program.textures.len();
     let target_count = program.render_targets.len();
+    let field_count = program.fields.len();
     let seed = program.seed;
     for layer in &mut program.layers {
         let stats = optimize_instrs(
@@ -9028,6 +9473,21 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
             palette_count,
             texture_count,
             target_count,
+            field_count,
+            false,
+        );
+        merge(stats);
+    }
+    for field in &mut program.fields {
+        let stats = optimize_instrs(
+            &mut field.instrs,
+            &mut field.registers,
+            level,
+            program.particle_seed,
+            palette_count,
+            texture_count,
+            target_count,
+            field_count,
             false,
         );
         merge(stats);
@@ -9043,6 +9503,7 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
                     palette_count,
                     texture_count,
                     target_count,
+                    field_count,
                     true,
                 );
                 texture.has_height = texture
@@ -9282,6 +9743,17 @@ pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
              use the default v4 format"
         );
     }
+    if !program.fields.is_empty()
+        || program
+            .simulation
+            .as_ref()
+            .is_some_and(|sim| sim.is_extended())
+    {
+        bail!(
+            "error[E0801]: density fields / extended simulation cannot be \
+             exported to .pfc v3; use the default v4 format"
+        );
+    }
     if program.animation.is_some() || program.export_sequence.is_some() {
         bail!(
             "error[E0801]: animation/export_sequence cannot be exported to \
@@ -9308,6 +9780,10 @@ pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
                     "error[E0801]: animation helper builtin {builtin} cannot be \
                      exported to .pfc v3; use the default v4 format"
                 ),
+                Instr::Splat(..) | Instr::SampleNamedField(..) => bail!(
+                    "error[E0801]: density field instruction cannot be \
+                     exported to .pfc v3; use the default v4 format"
+                ),
                 _ => {}
             }
         }
@@ -9315,6 +9791,9 @@ pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
     };
     for layer in &program.layers {
         check_instrs(&layer.instrs)?;
+    }
+    for field in &program.fields {
+        check_instrs(&field.instrs)?;
     }
     if let Some(scene) = &program.scene3d {
         for material in &scene.materials {
@@ -9454,6 +9933,18 @@ fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
             out.push(target);
             reg(out, uv);
             out.push(kind);
+        }
+        Instr::Splat(pos, radius, amount) => {
+            out.push(32);
+            reg(out, pos);
+            reg(out, radius);
+            reg(out, amount);
+        }
+        Instr::SampleNamedField(r, field, uv) => {
+            out.push(33);
+            reg(out, r);
+            out.push(field);
+            reg(out, uv);
         }
     }
 }
@@ -9624,6 +10115,7 @@ fn decode_v3(data: &[u8]) -> Result<Program> {
             feed,
             kill,
             seed: sim_seed,
+            ..Default::default()
         })
     } else {
         None
@@ -9802,6 +10294,8 @@ fn decode_v3(data: &[u8]) -> Result<Program> {
         metadata,
         particles,
         simulation,
+        fields: Vec::new(),
+        particle_seed: crate::noise::derive_seed(seed, "particle"),
         animation: None,
         export_sequence: None,
         scene3d,
@@ -9865,6 +10359,10 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
         }
         27 => Instr::LoadSurfacePos(r.u16()?),
         28 => Instr::LoadSurfaceNormal(r.u16()?),
+        32 | 33 => bail!(
+            "density field opcode in .pfc v3 file \
+             (requires bytecode v4); render from the .pf source"
+        ),
         31 => bail!(
             "render target sample opcode in .pfc v3 file \
              (requires bytecode v4); render from the .pf source"
@@ -9882,13 +10380,41 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
 }
 
 pub(crate) fn verify(program: &Program) -> Result<()> {
+    if program.fields.len() > bl::MAX_FIELDS {
+        bail!("too many fields (max {})", bl::MAX_FIELDS);
+    }
+    for field in &program.fields {
+        verify_instrs(
+            &field.instrs,
+            field.registers,
+            program.palettes.len(),
+            program.textures.len(),
+            program.render_targets.len(),
+            program.fields.len(),
+            false,
+        )?;
+        if !field.instrs.iter().any(|i| matches!(i, Instr::Splat(..))) {
+            bail!("field '{}' never emits a splat", field.name);
+        }
+        if field
+            .instrs
+            .iter()
+            .any(|i| matches!(i, Instr::StoreColor(_) | Instr::StoreAlpha(_)))
+        {
+            bail!("field '{}' stores a color (use emit)", field.name);
+        }
+    }
     for layer in &program.layers {
+        if layer.instrs.iter().any(|i| matches!(i, Instr::Splat(..))) {
+            bail!("layer '{}' emits a splat outside a field block", layer.name);
+        }
         verify_instrs(
             &layer.instrs,
             layer.registers,
             program.palettes.len(),
             program.textures.len(),
             program.render_targets.len(),
+            program.fields.len(),
             false,
         )?;
         if !layer
@@ -9951,6 +10477,7 @@ pub(crate) fn verify(program: &Program) -> Result<()> {
                     program.palettes.len(),
                     program.textures.len(),
                     program.render_targets.len(),
+                    program.fields.len(),
                     true,
                 )?;
                 if !texture
@@ -9975,6 +10502,7 @@ fn verify_instrs(
     palette_count: usize,
     texture_count: usize,
     target_count: usize,
+    field_count: usize,
     allow_surface_output: bool,
 ) -> Result<()> {
     let check = |reg: u16| -> Result<()> {
@@ -9994,8 +10522,22 @@ fn verify_instrs(
             | Instr::LoadSeed(r) => check(r)?,
             Instr::LoadTime(r, kind) => {
                 check(r)?;
-                if kind > 2 {
-                    bail!("invalid animation input kind {kind} (0=time, 1=frame, 2=fps)");
+                if kind > 3 {
+                    bail!(
+                        "invalid input kind {kind} (0=time, 1=frame, 2=fps, 3=aspect)"
+                    );
+                }
+            }
+            Instr::Splat(a, b, c) => {
+                check(a)?;
+                check(b)?;
+                check(c)?;
+            }
+            Instr::SampleNamedField(a, field, b) => {
+                check(a)?;
+                check(b)?;
+                if field as usize >= field_count {
+                    bail!("field index {field} out of range");
                 }
             }
             Instr::SampleTexture(a, texture, b, kind) => {
@@ -10235,8 +10777,14 @@ pub const FEATURE_ANIMATION: u32 = 1 << 0;
 pub const FEATURE_TEXTURES: u32 = 1 << 1;
 pub const FEATURE_RENDER_GRAPH: u32 = 1 << 2;
 pub const FEATURE_GEOMETRY: u32 = 1 << 3;
-const FEATURE_KNOWN: u32 =
-    FEATURE_ANIMATION | FEATURE_TEXTURES | FEATURE_RENDER_GRAPH | FEATURE_GEOMETRY;
+/// Density fields, extended simulation, salted-noise builtins
+/// (ids >= 85) and the `aspect` input (LoadTime kind 3).
+pub const FEATURE_FIELDS: u32 = 1 << 4;
+const FEATURE_KNOWN: u32 = FEATURE_ANIMATION
+    | FEATURE_TEXTURES
+    | FEATURE_RENDER_GRAPH
+    | FEATURE_GEOMETRY
+    | FEATURE_FIELDS;
 /// Target requirement bit 0: the CPU register VM semantics.
 const TARGET_CPU_VM: u32 = 1 << 0;
 const TARGET_KNOWN: u32 = TARGET_CPU_VM;
@@ -10259,6 +10807,7 @@ pub mod bytecode_limits {
     pub const MAX_METADATA: usize = 256;
     pub const MAX_TEXTURES: usize = 64;
     pub const MAX_RENDER_TARGETS: usize = 32;
+    pub const MAX_FIELDS: usize = 16;
     pub const MAX_ARRAY_LEN: usize = 64;
     pub const MAX_SIM_RESOLUTION: u32 = 1_024;
     pub const MAX_SIM_ITERATIONS: u32 = 20_000;
@@ -10291,17 +10840,43 @@ pub fn program_features(program: &Program) -> u32 {
     if !program.render_targets.is_empty() || program.layers.iter().any(|l| l.target.is_some()) {
         features |= FEATURE_RENDER_GRAPH;
     }
+    if !program.fields.is_empty()
+        || program
+            .simulation
+            .as_ref()
+            .is_some_and(|sim| sim.is_extended())
+    {
+        features |= FEATURE_FIELDS;
+    }
     let mut scan = |instrs: &[Instr]| {
         for instr in instrs {
             match instr {
+                Instr::LoadTime(_, 3) => features |= FEATURE_FIELDS,
                 Instr::LoadTime(..) => features |= FEATURE_ANIMATION,
                 Instr::SampleTexture(..) => features |= FEATURE_TEXTURES,
                 Instr::SampleTarget(..) => features |= FEATURE_RENDER_GRAPH,
+                Instr::Splat(..) | Instr::SampleNamedField(..) => {
+                    features |= FEATURE_FIELDS;
+                }
+                Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 85 => {
+                    features |= FEATURE_FIELDS;
+                }
                 Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 75 => {
                     features |= FEATURE_GEOMETRY;
                 }
                 Instr::CallBuiltin(_, builtin, _, _) if *builtin >= 67 => {
                     features |= FEATURE_ANIMATION;
+                }
+                // Salted noise calls (argc beyond the original
+                // signature) need the fields feature so older
+                // decoders reject instead of misreading.
+                Instr::CallBuiltin(_, builtin, _, argc)
+                    if matches!(
+                        (*builtin, *argc),
+                        (15, 2) | (16, 3) | (36, 2) | (37, 3) | (38, 2) | (51, 3)
+                    ) =>
+                {
+                    features |= FEATURE_FIELDS;
                 }
                 _ => {}
             }
@@ -10309,6 +10884,9 @@ pub fn program_features(program: &Program) -> u32 {
     };
     for layer in &program.layers {
         scan(&layer.instrs);
+    }
+    for field in &program.fields {
+        scan(&field.instrs);
     }
     if let Some(scene) = &program.scene3d {
         for material in &scene.materials {
@@ -10413,6 +10991,9 @@ fn collect_constants(program: &Program) -> Vec<TypedConst> {
     };
     for layer in &program.layers {
         scan(&layer.instrs, &mut constants);
+    }
+    for field in &program.fields {
+        scan(&field.instrs, &mut constants);
     }
     if let Some(scene) = &program.scene3d {
         for material in &scene.materials {
@@ -10553,6 +11134,11 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
         .render_targets
         .iter()
         .map(|t| intern(t, &mut strings))
+        .collect();
+    let field_strings: Vec<u32> = program
+        .fields
+        .iter()
+        .map(|f| intern(&f.name, &mut strings))
         .collect();
     let pass_strings: Vec<(u32, Vec<u32>, u32)> = program
         .layers
@@ -10841,6 +11427,31 @@ pub fn encode_v4(program: &Program) -> Vec<u8> {
         w.u32(*mask);
     }
     sections.push((18, w.0));
+    // 19 density fields + extended simulation parameters.
+    // Always written (possibly empty) so decoders can tell a
+    // fields-aware file from an older v4 file.
+    let mut w = BWriter::default();
+    w.u32(program.fields.len() as u32);
+    for (index, field) in program.fields.iter().enumerate() {
+        w.u32(field_strings[index]);
+        w.u32(field.width);
+        w.u32(field.height);
+        w.u16(field.registers);
+        w.u32(field.instrs.len() as u32);
+        for instr in &field.instrs {
+            encode_instr_v4(&mut w, instr, &constants);
+        }
+    }
+    match &program.simulation {
+        None => w.u8(0),
+        Some(sim) => {
+            w.u8(1);
+            w.u32(sim.height);
+            w.u32(sim.seed_blobs);
+            w.f32s(&[sim.diffusion_a, sim.diffusion_b]);
+        }
+    }
+    sections.push((19, w.0));
     sections.sort_by_key(|(id, _)| *id);
     let payload_len: usize = sections.iter().map(|(_, body)| 8 + body.len()).sum();
     let mut out = Vec::with_capacity(32 + payload_len + 32);
@@ -10912,10 +11523,16 @@ fn decode_instr_v4(r: &mut Reader, constants: &[TypedConst]) -> Result<Instr> {
         29 => {
             let reg = r.u16()?;
             let kind = r.u8()?;
-            if kind > 2 {
-                bail!("error[E0801]: invalid animation input kind {kind} in .pfc v4");
+            if kind > 3 {
+                bail!("error[E0801]: invalid input kind {kind} in .pfc v4");
             }
             Instr::LoadTime(reg, kind)
+        }
+        32 => Instr::Splat(r.u16()?, r.u16()?, r.u16()?),
+        33 => {
+            let reg = r.u16()?;
+            let field = r.u8()?;
+            Instr::SampleNamedField(reg, field, r.u16()?)
         }
         30 => {
             let reg = r.u16()?;
@@ -11016,7 +11633,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         if id & 0x8000_0000 != 0 {
             continue; // optional section: skip when unknown
         }
-        if !(1..=18).contains(&id) {
+        if !(1..=19).contains(&id) {
             bail!("error[E0801]: unknown required .pfc v4 section {id}");
         }
         if sections.insert(id, section).is_some() {
@@ -11215,7 +11832,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         metadata
     };
     // 8 resources.
-    let (particles, simulation, declared_textures, declared_targets) = {
+    let (particles, mut simulation, declared_textures, declared_targets) = {
         let mut r = section(8)?;
         let palette_count = r.u32()? as usize;
         let texture_count = r.u32()? as usize;
@@ -11276,6 +11893,7 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
                     feed,
                     kill,
                     seed: sim_seed,
+                    ..Default::default()
                 })
             }
             other => bail!("error[E0801]: invalid simulation flag {other} in .pfc v4"),
@@ -11619,6 +12237,65 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         }
         r.done("pass info")?;
     }
+    // 19 density fields + extended simulation (absent in
+    // older v4 files without fields).
+    let fields: Vec<FieldSpec> = match sections.get(&19) {
+        None => Vec::new(),
+        Some(bytes) => {
+            let mut r = Reader {
+                data: bytes,
+                pos: 0,
+            };
+            let count = r.count(bl::MAX_FIELDS, 18, "fields")?;
+            let mut fields = Vec::with_capacity(count);
+            for _ in 0..count {
+                let field_name = text(r.u32()?)?;
+                let field_width = r.u32()?;
+                let field_height = r.u32()?;
+                if field_width > 2048 || field_height > 2048 {
+                    bail!(
+                        "error[E0801]: field dimensions {field_width}x{field_height} exceed limits"
+                    );
+                }
+                let registers = r.u16()?;
+                if registers == 0 || registers > bl::MAX_REGISTERS {
+                    bail!("error[E0801]: invalid field register count in .pfc: {registers}");
+                }
+                let instr_count = r.count(bl::MAX_INSTRUCTIONS, 1, "instructions")?;
+                let mut instrs = Vec::with_capacity(instr_count);
+                for _ in 0..instr_count {
+                    instrs.push(decode_instr_v4(&mut r, &constants)?);
+                }
+                fields.push(FieldSpec {
+                    name: field_name,
+                    width: field_width,
+                    height: field_height,
+                    instrs,
+                    registers,
+                });
+            }
+            match r.u8()? {
+                0 => {}
+                1 => {
+                    let sim_height = r.u32()?;
+                    let seed_blobs = r.u32()?;
+                    let [diffusion_a, diffusion_b] = r.f32s::<2>()?;
+                    if sim_height > bl::MAX_SIM_RESOLUTION || seed_blobs > 100_000 {
+                        bail!("error[E0801]: extended simulation limits exceeded in .pfc");
+                    }
+                    if let Some(sim) = &mut simulation {
+                        sim.height = sim_height;
+                        sim.seed_blobs = seed_blobs;
+                        sim.diffusion_a = diffusion_a;
+                        sim.diffusion_b = diffusion_b;
+                    }
+                }
+                other => bail!("error[E0801]: invalid extended simulation flag {other}"),
+            }
+            r.done("fields")?;
+            fields
+        }
+    };
     let program = Program {
         name,
         width,
@@ -11633,6 +12310,8 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         metadata,
         particles,
         simulation,
+        fields,
+        particle_seed: crate::noise::derive_seed(seed, "particle"),
         animation,
         export_sequence,
         scene3d,
@@ -11766,8 +12445,10 @@ struct ExecContext<'a> {
     /// Hoisted out of `program` so the pixel loop does not chase
     /// the program pointer for every builtin call.
     seed: u64,
-    field: Option<&'a [f32]>,
-    field_res: u32,
+    /// Simulation field for `sample_field(uv)`.
+    field: Option<&'a FieldData>,
+    /// Computed density fields for `field_sample(name, uv)`.
+    fields: &'a [FieldData],
     /// Animation inputs: time = frame / fps exactly (f32).
     time: f32,
     frame: f32,
@@ -11791,20 +12472,15 @@ pub fn frame_time(program: &Program, frame: u32) -> f32 {
 }
 
 impl<'a> ExecContext<'a> {
-    fn new(program: &'a Program, field: Option<&'a [f32]>, field_res: u32) -> Self {
-        Self::with_frame(program, field, field_res, 0)
+    fn new(program: &'a Program, field: Option<&'a FieldData>) -> Self {
+        Self::with_frame(program, field, 0)
     }
-    fn with_frame(
-        program: &'a Program,
-        field: Option<&'a [f32]>,
-        field_res: u32,
-        frame: u32,
-    ) -> Self {
+    fn with_frame(program: &'a Program, field: Option<&'a FieldData>, frame: u32) -> Self {
         Self {
             program,
             seed: program.seed,
             field,
-            field_res,
+            fields: &[],
             time: frame_time(program, frame),
             frame: frame as f32,
             fps: program_fps(program),
@@ -11815,18 +12491,21 @@ impl<'a> ExecContext<'a> {
     }
     fn with_targets(
         program: &'a Program,
-        field: Option<&'a [f32]>,
-        field_res: u32,
+        field: Option<&'a FieldData>,
         frame: u32,
         targets: &'a [Vec<[f32; 4]>],
         target_width: u32,
         target_height: u32,
     ) -> Self {
-        let mut ctx = Self::with_frame(program, field, field_res, frame);
+        let mut ctx = Self::with_frame(program, field, frame);
         ctx.targets = targets;
         ctx.target_width = target_width;
         ctx.target_height = target_height;
         ctx
+    }
+    fn with_fields(mut self, fields: &'a [FieldData]) -> Self {
+        self.fields = fields;
+        self
     }
 }
 
@@ -11881,6 +12560,20 @@ impl VmScratch {
         aspect: f32,
         trace: Option<&mut Vec<String>>,
     ) -> ExecOutputs {
+        self.execute_splat(ctx, instrs, registers, surface, aspect, trace, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_splat(
+        &mut self,
+        ctx: &ExecContext,
+        instrs: &[Instr],
+        registers: u16,
+        surface: SurfaceInputs,
+        aspect: f32,
+        trace: Option<&mut Vec<String>>,
+        splat: Option<&mut FieldData>,
+    ) -> ExecOutputs {
         if (registers as usize) <= STACK_REGISTERS {
             // Only the registers this program uses are initialized
             // (zeroing all 64 slots per pixel would cost more than
@@ -11897,7 +12590,7 @@ impl VmScratch {
                 &mut *(&mut stack[..registers as usize] as *mut [std::mem::MaybeUninit<Value>]
                     as *mut [Value])
             };
-            execute_instrs(ctx, instrs, registers, regs, surface, aspect, trace)
+            execute_instrs(ctx, instrs, registers, regs, surface, aspect, trace, splat)
         } else {
             if self.heap.len() < registers as usize {
                 self.heap.resize(registers as usize, Value::default());
@@ -11910,6 +12603,7 @@ impl VmScratch {
                 surface,
                 aspect,
                 trace,
+                splat,
             )
         }
     }
@@ -11970,6 +12664,7 @@ fn execute_instrs(
     surface: SurfaceInputs,
     aspect: f32,
     trace: Option<&mut Vec<String>>,
+    mut splat: Option<&mut FieldData>,
 ) -> ExecOutputs {
     let (u, v) = (surface.uv[0], surface.uv[1]);
     debug_assert!(regs.len() >= registers as usize);
@@ -12010,6 +12705,7 @@ fn execute_instrs(
                 regs[r as usize] = Value::scalar(match kind {
                     1 => ctx.frame,
                     2 => ctx.fps,
+                    3 => aspect,
                     _ => ctx.time,
                 })
             }
@@ -12075,16 +12771,27 @@ fn execute_instrs(
             }
             Instr::SampleField(out, uv_reg) => {
                 let uv = regs[uv_reg as usize].v;
-                let value = match ctx.field {
-                    Some(field) => {
-                        let res = ctx.field_res as usize;
-                        let x = (uv[0].clamp(0.0, 0.999) * res as f32) as usize;
-                        let y = (uv[1].clamp(0.0, 0.999) * res as f32) as usize;
-                        field[y * res + x]
-                    }
-                    None => 0.0,
-                };
+                let value = ctx.field.map_or(0.0, |field| field.sample(uv[0], uv[1]));
                 regs[out as usize] = Value::scalar(value);
+            }
+            Instr::SampleNamedField(out, field, uv_reg) => {
+                let uv = regs[uv_reg as usize].v;
+                let value = ctx
+                    .fields
+                    .get(field as usize)
+                    .map_or(0.0, |data| data.sample(uv[0], uv[1]));
+                regs[out as usize] = Value::scalar(value);
+            }
+            Instr::Splat(pos_reg, radius_reg, amount_reg) => {
+                if let Some(data) = splat.as_deref_mut() {
+                    let pos = regs[pos_reg as usize].v;
+                    data.splat(
+                        pos[0],
+                        pos[1],
+                        regs[radius_reg as usize].v[0],
+                        regs[amount_reg as usize].v[0],
+                    );
+                }
             }
             Instr::SampleTexture(out, texture, uv_reg, _kind) => {
                 let uv = regs[uv_reg as usize].v;
@@ -12187,9 +12894,12 @@ pub(crate) fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
     if stops.len() == 1 {
         return stops[0];
     }
-    let scaled = t * (stops.len() - 1) as f32;
+    let scaled = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
     let index = (scaled.floor() as usize).min(stops.len() - 2);
-    let frac = scaled - index as f32;
+    // Smoothstep interpolation between stops (same curve as the
+    // engine palette gradient, so designs keep their tonal shape).
+    let f = scaled - index as f32;
+    let frac = f * f * (3.0 - 2.0 * f);
     let (a, b) = (stops[index], stops[index + 1]);
     [
         a[0] + (b[0] - a[0]) * frac,
@@ -12205,6 +12915,17 @@ pub(crate) fn sample_stops(stops: &[[f32; 3]], t: f32) -> [f32; 3] {
 /// (remap), 49 (gradient), 50 (sample_field) and 52 (palette) are
 /// lowered to other instructions at compile time and never reach
 /// here; they return the zero value if a hostile .pfc asks.
+/// Optional salt argument at position `index`: present only
+/// when argc passes it; salts are small integers XORed into
+/// the seed (exact in f32 up to 2^24).
+fn salt_of(argc: usize, index: usize, value: f32) -> u64 {
+    if argc > index && value.is_finite() && value > 0.0 {
+        value as u64
+    } else {
+        0
+    }
+}
+
 fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Value {
     let (a, b, c, d) = (args[0], args[1], args[2], args[3]);
     match id {
@@ -12306,11 +13027,17 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
             (a[1] * 1024.0) as i64,
             seed ^ (b[0] as u64),
         )),
-        15 /* noise */ => Value::scalar(crate::noise::value_noise(a[0], a[1], seed)),
+        // Noise family: optional trailing salt XORs the seed, so
+        // layered fields stay independent (fbm(p, 6, 0xB0D1)).
+        15 /* noise */ => Value::scalar(crate::noise::value_noise(
+            a[0],
+            a[1],
+            seed ^ salt_of(argc, 1, b[0]),
+        )),
         16 /* fbm */ => Value::scalar(crate::noise::fbm(
             a[0],
             a[1],
-            seed,
+            seed ^ salt_of(argc, 2, c[0]),
             if argc > 1 {
                 b[0].clamp(1.0, 12.0) as u32
             } else {
@@ -12320,26 +13047,49 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
         37 /* ridged */ => Value::scalar(crate::noise::ridged(
             a[0],
             a[1],
-            seed,
+            seed ^ salt_of(argc, 2, c[0]),
             if argc > 1 {
                 b[0].clamp(1.0, 12.0) as u32
             } else {
                 5
             },
         )),
-        36 /* worley */ => Value::scalar(crate::noise::worley(a[0], a[1], seed).0),
+        36 /* worley */ => {
+            Value::scalar(crate::noise::worley(a[0], a[1], seed ^ salt_of(argc, 1, b[0])).0)
+        }
         38 /* curl */ => {
-            let (x, y) = crate::noise::curl(a[0], a[1], seed);
+            let (x, y) = crate::noise::curl(a[0], a[1], seed ^ salt_of(argc, 1, b[0]));
             Value {
                 v: [x, y, 0.0, 0.0],
             }
         }
         51 /* domain_warp */ => {
-            let (x, y) = crate::noise::domain_warp(a[0], a[1], seed, b[0]);
+            let (x, y) =
+                crate::noise::domain_warp(a[0], a[1], seed ^ salt_of(argc, 2, c[0]), b[0]);
             Value {
                 v: [x, y, 0.0, 0.0],
             }
         }
+        85 /* hash2 */ => Value::scalar(crate::noise::hash01(
+            a[0] as i64,
+            a[1] as i64,
+            seed ^ salt_of(argc, 1, b[0]),
+        )),
+        86 /* voronoi */ => {
+            let (f1, f2, id) =
+                crate::noise::voronoi_cell(a[0], a[1], seed ^ salt_of(argc, 1, b[0]));
+            Value {
+                v: [f1, f2, id, 0.0],
+            }
+        }
+        87 /* cross */ => Value {
+            v: [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+                0.0,
+            ],
+        },
         39 /* glow */ => Value::scalar((-a[0].abs() / b[0].max(1e-6)).exp()),
         40 /* sd_circle */ => Value::scalar(a[0].hypot(a[1]) - b[0]),
         41 /* sd_box */ => {
@@ -12535,34 +13285,52 @@ pub(crate) fn builtin_value(id: usize, seed: u64, args: &[[f32; 4]; 4], argc: us
 // ---------------------------------------------------------------------------
 // Simulation field (Gray-Scott), particles, 3D scene
 // ---------------------------------------------------------------------------
-pub(crate) fn simulate_field(spec: &SimSpec) -> Vec<f32> {
-    let res = spec.resolution as usize;
-    let mut a = vec![1.0f32; res * res];
-    let mut b = vec![0.0f32; res * res];
-    for y in 0..res {
-        for x in 0..res {
-            if crate::noise::hash01(x as i64 / 8, y as i64 / 8, spec.seed) > 0.72 {
-                b[y * res + x] = 0.5;
+pub(crate) fn simulate_field(spec: &SimSpec) -> FieldData {
+    let w = spec.grid_width() as usize;
+    let h = spec.grid_height() as usize;
+    let mut a = vec![1.0f32; w * h];
+    let mut b = vec![0.0f32; w * h];
+    if spec.seed_blobs > 0 {
+        // Random square blobs (ink-reaction style seeding).
+        for i in 0..i64::from(spec.seed_blobs) {
+            let cx = (crate::noise::hash01(i, 31, spec.seed) * w as f32) as usize;
+            let cy = (crate::noise::hash01(i, 37, spec.seed) * h as f32) as usize;
+            let r = 3 + (crate::noise::hash01(i, 41, spec.seed) * 7.0) as usize;
+            for y in cy.saturating_sub(r)..=(cy + r).min(h - 1) {
+                for x in cx.saturating_sub(r)..=(cx + r).min(w - 1) {
+                    b[y * w + x] = 0.9;
+                    a[y * w + x] = 0.4;
+                }
+            }
+        }
+    } else {
+        for y in 0..h {
+            for x in 0..w {
+                if crate::noise::hash01(x as i64 / 8, y as i64 / 8, spec.seed) > 0.72 {
+                    b[y * w + x] = 0.5;
+                }
             }
         }
     }
     let mut next_a = a.clone();
     let mut next_b = b.clone();
     for _ in 0..spec.iterations {
-        for y in 0..res {
-            for x in 0..res {
-                let idx = y * res + x;
+        for y in 0..h {
+            let yu = if y == 0 { h - 1 } else { y - 1 };
+            let yd = if y + 1 == h { 0 } else { y + 1 };
+            for x in 0..w {
+                let xl = if x == 0 { w - 1 } else { x - 1 };
+                let xr = if x + 1 == w { 0 } else { x + 1 };
+                let idx = y * w + x;
                 let lap = |grid: &[f32]| {
-                    let left = grid[y * res + (x + res - 1) % res];
-                    let right = grid[y * res + (x + 1) % res];
-                    let up = grid[((y + res - 1) % res) * res + x];
-                    let down = grid[((y + 1) % res) * res + x];
-                    left + right + up + down - 4.0 * grid[idx]
+                    grid[y * w + xl] + grid[y * w + xr] + grid[yu * w + x] + grid[yd * w + x]
+                        - 4.0 * grid[idx]
                 };
                 let reaction = a[idx] * b[idx] * b[idx];
-                next_a[idx] = (a[idx] + 0.16 * lap(&a) - reaction + spec.feed * (1.0 - a[idx]))
+                next_a[idx] = (a[idx] + spec.diffusion_a * lap(&a) - reaction
+                    + spec.feed * (1.0 - a[idx]))
                     .clamp(0.0, 1.0);
-                next_b[idx] = (b[idx] + 0.08 * lap(&b) + reaction
+                next_b[idx] = (b[idx] + spec.diffusion_b * lap(&b) + reaction
                     - (spec.kill + spec.feed) * b[idx])
                     .clamp(0.0, 1.0);
             }
@@ -12570,7 +13338,52 @@ pub(crate) fn simulate_field(spec: &SimSpec) -> Vec<f32> {
         std::mem::swap(&mut a, &mut next_a);
         std::mem::swap(&mut b, &mut next_b);
     }
-    b
+    FieldData {
+        width: w,
+        height: h,
+        data: b,
+    }
+}
+
+/// Compute every declared density field for a render of
+/// `width` x `height`. Splat blocks run once, single-threaded
+/// in declaration order (deterministic), with the particle
+/// seed stream. Proportional grids are half the render size,
+/// clamped to 320..=960 x 180..=960.
+pub(crate) fn compute_fields(program: &Program, width: u32, height: u32) -> Vec<FieldData> {
+    let aspect = width as f32 / height.max(1) as f32;
+    program
+        .fields
+        .iter()
+        .map(|field| {
+            let (grid_w, grid_h) = if field.width > 0 && field.height > 0 {
+                (field.width as usize, field.height as usize)
+            } else {
+                let w = (width / 2).clamp(320, 960) as usize;
+                let h = ((w as f32 / aspect) as usize).clamp(180, 960);
+                (w, h)
+            };
+            let mut data = FieldData::new(grid_w, grid_h);
+            let mut ctx = ExecContext::new(program, None);
+            ctx.seed = program.particle_seed;
+            let mut scratch = VmScratch::new();
+            let surface = SurfaceInputs {
+                uv: [0.5, 0.5],
+                pos: [0.5, 0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+            };
+            scratch.execute_splat(
+                &ctx,
+                &field.instrs,
+                field.registers,
+                surface,
+                aspect,
+                None,
+                Some(&mut data),
+            );
+            data
+        })
+        .collect()
 }
 
 pub(crate) fn splat_particles(fb: &mut Framebuffer, spec: &ParticleSpec) {
@@ -13248,8 +14061,8 @@ fn render_graph_pixels(
     width: u32,
     height: u32,
     frame: u32,
-    field: Option<&[f32]>,
-    field_res: u32,
+    field: Option<&FieldData>,
+    fields: &[FieldData],
     parallel: bool,
 ) -> Vec<LinearRgb> {
     let aspect = width as f32 / height as f32;
@@ -13265,8 +14078,8 @@ fn render_graph_pixels(
         .map(|_| vec![[0.0; 4]; (width * height) as usize])
         .collect();
     for layer in program.layers.iter().filter(|l| l.target.is_some()) {
-        let ctx =
-            ExecContext::with_targets(program, field, field_res, frame, &targets, width, height);
+        let ctx = ExecContext::with_targets(program, field, frame, &targets, width, height)
+            .with_fields(fields);
         let mask_index = layer
             .mask
             .as_ref()
@@ -13331,7 +14144,8 @@ fn render_graph_pixels(
         }
     }
     // Normal layers composite over the graph result.
-    let ctx = ExecContext::with_targets(program, field, field_res, frame, &targets, width, height);
+    let ctx = ExecContext::with_targets(program, field, frame, &targets, width, height)
+        .with_fields(fields);
     let plans: Vec<LayerPlan> = program
         .layers
         .iter()
@@ -13365,15 +14179,15 @@ fn render_graph_pixels(
 fn render_scaled_inner(program: &Program, width: u32, height: u32, frame: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
-    let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
+    let fields = compute_fields(program, width, height);
     if program.layers.iter().any(|l| l.target.is_some()) {
         let pixels = render_graph_pixels(
             program,
             width,
             height,
             frame,
-            field.as_deref(),
-            field_res,
+            field.as_ref(),
+            &fields,
             true,
         );
         let mut fb = Framebuffer {
@@ -13387,7 +14201,7 @@ fn render_scaled_inner(program: &Program, width: u32, height: u32, frame: u32) -
         apply_effects(&mut fb, &program.effects);
         return fb;
     }
-    let ctx = ExecContext::with_frame(program, field.as_deref(), field_res, frame);
+    let ctx = ExecContext::with_frame(program, field.as_ref(), frame).with_fields(&fields);
     let plans = layer_plans(program);
     let mut pixels = vec![LinearRgb::new(0.0, 0.0, 0.0); (width * height) as usize];
     #[cfg(not(target_arch = "wasm32"))]
@@ -13532,14 +14346,15 @@ pub(crate) fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
 pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
+    let fields = compute_fields(program, width, height);
     if program.layers.iter().any(|l| l.target.is_some()) {
         let pixels = render_graph_pixels(
             program,
             width,
             height,
             0,
-            field.as_deref(),
-            program.simulation.as_ref().map_or(0, |s| s.resolution),
+            field.as_ref(),
+            &fields,
             false,
         );
         return Framebuffer {
@@ -13548,11 +14363,7 @@ pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer 
             pixels,
         };
     }
-    let ctx = ExecContext::new(
-        program,
-        field.as_deref(),
-        program.simulation.as_ref().map_or(0, |s| s.resolution),
-    );
+    let ctx = ExecContext::new(program, field.as_ref()).with_fields(&fields);
     let plans = layer_plans(program);
     let mut scratch = VmScratch::new();
     let mut pixels = Vec::with_capacity((width * height) as usize);
@@ -13585,11 +14396,8 @@ pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {
     let u = (x as f32 + 0.5) / program.width as f32;
     let v = (y as f32 + 0.5) / program.height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
-    let ctx = ExecContext::new(
-        program,
-        field.as_deref(),
-        program.simulation.as_ref().map_or(0, |s| s.resolution),
-    );
+    let fields = compute_fields(program, program.width, program.height);
+    let ctx = ExecContext::new(program, field.as_ref()).with_fields(&fields);
     let mut scratch = VmScratch::new();
     let mut out = format!("Pixel: ({x}, {y})\nuv = vec2({u:.5}, {v:.5})\n");
     for layer in &program.layers {
@@ -13631,6 +14439,18 @@ pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static
             "simulation fields (sample_field)",
             "yes",
             "yes (host field)",
+            "yes",
+        ),
+        (
+            "density fields (field/emit/field_sample)",
+            "yes",
+            "yes (host field)",
+            "yes (host field)",
+        ),
+        (
+            "salted noise + hash2/voronoi/cross/aspect",
+            "yes",
+            "yes (exact hash port)",
             "yes",
         ),
         (
@@ -13709,6 +14529,8 @@ fn pf_seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 { let pa = p - a
 fn pf_bezier_point(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, t: f32) -> vec2<f32> { let u = 1.0 - t; return u * u * a + 2.0 * u * t * b + t * t * c; }\n\
 fn pf_sd_bezier(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 { var best = 3.4028235e38; var prev = pf_bezier_point(a, b, c, 0.0); for (var i = 1; i <= 24; i++) { let next = pf_bezier_point(a, b, c, f32(i) / 24.0); best = min(best, pf_seg_dist(p, prev, next)); prev = next; } return best; }\n\
 fn pf_sd_triangle(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> f32 { let dist = min(pf_seg_dist(p, a, b), min(pf_seg_dist(p, b, c), pf_seg_dist(p, c, a))); let s1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y); let s2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y); let s3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y); let inside = !((s1 < 0.0 || s2 < 0.0 || s3 < 0.0) && (s1 > 0.0 || s2 > 0.0 || s3 > 0.0)); return select(dist, -dist, inside); }\n\
+fn pf_voronoi(x: f32, y: f32, seed: U64) -> vec3<f32> { let cx = i32(floor(x)); let cy = i32(floor(y)); var f1 = 3.4028235e38; var f2 = 3.4028235e38; var id = 0.0; for (var j = cy - 1; j <= cy + 1; j++) { for (var i = cx - 1; i <= cx + 1; i++) { let px = f32(i) + hash01(i, j, seed); let py = f32(j) + hash01(i, j, u64_xor(seed, U64(0x5eedu, 0u))); let d = sqrt((x - px) * (x - px) + (y - py) * (y - py)); if (d < f1) { f2 = f1; f1 = d; id = hash01(i, j, u64_xor(seed, U64(0xce11u, 0u))); } else if (d < f2) { f2 = d; } } } return vec3<f32>(f1, f2, id); }\n\
+fn pf_field_sample(offset: u32, w: u32, h: u32, p: vec2<f32>) -> f32 { if (w == 0u || h == 0u) { return 0.0; } let x = max(clamp(p.x, 0.0, 1.0) * f32(w - 1u), 0.0); let y = max(clamp(p.y, 0.0, 1.0) * f32(h - 1u), 0.0); let x0 = u32(floor(x)); let y0 = u32(floor(y)); let x1 = min(x0 + 1u, w - 1u); let y1 = min(y0 + 1u, h - 1u); let fx = x - f32(x0); let fy = y - f32(y0); let top = field[offset + y0 * w + x0] * (1.0 - fx) + field[offset + y0 * w + x1] * fx; let bottom = field[offset + y1 * w + x0] * (1.0 - fx) + field[offset + y1 * w + x1] * fx; return top * (1.0 - fy) + bottom * fy; }\n\
 fn pf_blend(base: vec3<f32>, top: vec3<f32>, mode: u32, alpha: f32) -> vec3<f32> { var blended = top; if (mode == 1u) { blended = base + top; } else if (mode == 2u) { blended = vec3<f32>(1.0) - (vec3<f32>(1.0) - base) * (vec3<f32>(1.0) - top); } else if (mode == 3u) { blended = base * top; } else if (mode == 4u) { blended = vec3<f32>(select(1.0 - 2.0 * (1.0 - base.x) * (1.0 - top.x), 2.0 * base.x * top.x, base.x < 0.5), select(1.0 - 2.0 * (1.0 - base.y) * (1.0 - top.y), 2.0 * base.y * top.y, base.y < 0.5), select(1.0 - 2.0 * (1.0 - base.z) * (1.0 - top.z), 2.0 * base.z * top.z, base.z < 0.5)); } else if (mode == 5u) { blended = (vec3<f32>(1.0) - 2.0 * top) * base * base + 2.0 * top * base; } else if (mode == 6u) { blended = abs(base - top); } else if (mode == 7u) { blended = max(base, top); } else if (mode == 8u) { blended = min(base, top); } let a = clamp(alpha, 0.0, 1.0); return base + (blended - base) * a; }\n";
 
 fn blend_mode_code(blend: &str) -> u32 {
@@ -13757,7 +14579,7 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
     let mut body = String::new();
     body.push_str(
         "@group(0) @binding(0) var<storage, read_write> output: array<vec4<f32>>;\n\
-         struct Uniforms { width: u32, height: u32, seed_lo: u32, seed_hi: u32, field_res: u32, time: f32, frame: f32, fps: f32, background: vec4<f32> }\n\
+         struct Uniforms { width: u32, height: u32, seed_lo: u32, seed_hi: u32, field_res: u32, field_height: u32, time: f32, frame: f32, fps: f32, pad0: u32, pad1: u32, pad2: u32, background: vec4<f32>, field_meta: array<vec4<u32>, 16> }\n\
          @group(0) @binding(1) var<uniform> uniforms: Uniforms;\n\
          @group(0) @binding(2) var<storage, read> field: array<f32>;\n",
     );
@@ -13778,7 +14600,7 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
             continue;
         }
         body.push_str(&format!(
-            "let t = clamp(t0, 0.0, 1.0) * {:?};\nlet idx = min(u32(floor(t)), {}u);\nlet frac = t - f32(idx);\nvar a = vec3<f32>(0.0);\nvar b = vec3<f32>(0.0);\n",
+            "let t = clamp(t0, 0.0, 1.0) * {:?};\nlet idx = min(u32(floor(t)), {}u);\nlet ff = t - f32(idx); let frac = ff * ff * (3.0 - 2.0 * ff);\nvar a = vec3<f32>(0.0);\nvar b = vec3<f32>(0.0);\n",
             (stops.len() - 1) as f32,
             stops.len() - 2
         ));
@@ -13944,11 +14766,18 @@ fn emit_wgsl_layer(body: &mut String, program: &Program, layer: &Layer) -> Resul
                 ));
             }
             Instr::SampleField(out, uv_reg) => body.push_str(&format!(
-                "{{ let res = f32(uniforms.field_res); let fx = u32(clamp({}.x, 0.0, 0.999) * res); let fy = u32(clamp({}.y, 0.0, 0.999) * res); {} = vec4<f32>(select(0.0, field[fy * uniforms.field_res + fx], uniforms.field_res > 0u)); }}\npc = {next}u;\n",
-                reg(uv_reg),
-                reg(uv_reg),
-                reg(out)
+                "{} = vec4<f32>(pf_field_sample(0u, uniforms.field_res, uniforms.field_height, {}.xy));\npc = {next}u;\n",
+                reg(out),
+                reg(uv_reg)
             )),
+            Instr::SampleNamedField(out, field, uv_reg) => body.push_str(&format!(
+                "{{ let meta = uniforms.field_meta[{field}u]; {} = vec4<f32>(pf_field_sample(meta.x, meta.y, meta.z, {}.xy)); }}\npc = {next}u;\n",
+                reg(out),
+                reg(uv_reg)
+            )),
+            Instr::Splat(..) => {
+                bail!("WGSL backend: emit/splat only runs in host field computation")
+            }
             Instr::SampleTexture(..) => {
                 bail!("WGSL backend does not support texture resources yet; use cpu/jit or auto")
             }
@@ -13979,15 +14808,22 @@ fn emit_wgsl_layer(body: &mut String, program: &Program, layer: &Layer) -> Resul
                 reg(r)
             )),
             Instr::LoadTime(r, kind) => {
-                let field = match kind {
-                    1 => "frame",
-                    2 => "fps",
-                    _ => "time",
-                };
-                body.push_str(&format!(
-                    "{} = vec4<f32>(uniforms.{field});\npc = {next}u;\n",
-                    reg(r)
-                ));
+                if *kind == 3 {
+                    body.push_str(&format!(
+                        "{} = vec4<f32>(aspect);\npc = {next}u;\n",
+                        reg(r)
+                    ));
+                } else {
+                    let field = match kind {
+                        1 => "frame",
+                        2 => "fps",
+                        _ => "time",
+                    };
+                    body.push_str(&format!(
+                        "{} = vec4<f32>(uniforms.{field});\npc = {next}u;\n",
+                        reg(r)
+                    ));
+                }
             }
         }
         body.push_str("}\n");
@@ -14069,26 +14905,85 @@ fn wgsl_builtin_expr(
         "random" => format!(
             "vec4<f32>(hash01(i32(trunc({a}.x * 1024.0)), i32(trunc({a}.y * 1024.0)), u64_xor(pf_seed(), pf_salt({b}.x))))"
         ),
-        "noise" => format!("vec4<f32>(value_noise({a}.x, {a}.y, pf_seed()))"),
-        "fbm" => {
+        "noise" => {
             if argc > 1 {
+                format!("vec4<f32>(value_noise({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({b}.x))))")
+            } else {
+                format!("vec4<f32>(value_noise({a}.x, {a}.y, pf_seed()))")
+            }
+        }
+        "fbm" => {
+            if argc > 2 {
+                format!(
+                    "vec4<f32>(pf_fbm({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({c}.x)), {b}.x))"
+                )
+            } else if argc > 1 {
                 format!("vec4<f32>(pf_fbm({a}.x, {a}.y, pf_seed(), {b}.x))")
             } else {
                 format!("vec4<f32>(pf_fbm({a}.x, {a}.y, pf_seed(), 5.0))")
             }
         }
         "ridged" => {
-            if argc > 1 {
+            if argc > 2 {
+                format!(
+                    "vec4<f32>(pf_ridged({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({c}.x)), {b}.x))"
+                )
+            } else if argc > 1 {
                 format!("vec4<f32>(pf_ridged({a}.x, {a}.y, pf_seed(), {b}.x))")
             } else {
                 format!("vec4<f32>(pf_ridged({a}.x, {a}.y, pf_seed(), 5.0))")
             }
         }
-        "worley" => format!("vec4<f32>(pf_worley({a}.x, {a}.y, pf_seed()))"),
-        "curl" => format!("vec4<f32>(pf_curl({a}.x, {a}.y, pf_seed()), 0.0, 0.0)"),
-        "domain_warp" => {
-            format!("vec4<f32>(pf_warp({a}.x, {a}.y, pf_seed(), {b}.x), 0.0, 0.0)")
+        "worley" => {
+            if argc > 1 {
+                format!(
+                    "vec4<f32>(pf_worley({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({b}.x))))"
+                )
+            } else {
+                format!("vec4<f32>(pf_worley({a}.x, {a}.y, pf_seed()))")
+            }
         }
+        "curl" => {
+            if argc > 1 {
+                format!(
+                    "vec4<f32>(pf_curl({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({b}.x))), 0.0, 0.0)"
+                )
+            } else {
+                format!("vec4<f32>(pf_curl({a}.x, {a}.y, pf_seed()), 0.0, 0.0)")
+            }
+        }
+        "domain_warp" => {
+            if argc > 2 {
+                format!(
+                    "vec4<f32>(pf_warp({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({c}.x)), {b}.x), 0.0, 0.0)"
+                )
+            } else {
+                format!("vec4<f32>(pf_warp({a}.x, {a}.y, pf_seed(), {b}.x), 0.0, 0.0)")
+            }
+        }
+        "hash2" => {
+            if argc > 1 {
+                format!(
+                    "vec4<f32>(hash01(i32(trunc({a}.x)), i32(trunc({a}.y)), u64_xor(pf_seed(), pf_salt({b}.x))))"
+                )
+            } else {
+                format!(
+                    "vec4<f32>(hash01(i32(trunc({a}.x)), i32(trunc({a}.y)), pf_seed()))"
+                )
+            }
+        }
+        "voronoi" => {
+            if argc > 1 {
+                format!(
+                    "vec4<f32>(pf_voronoi({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({b}.x))), 0.0)"
+                )
+            } else {
+                format!("vec4<f32>(pf_voronoi({a}.x, {a}.y, pf_seed()), 0.0)")
+            }
+        }
+        "cross" => format!(
+            "vec4<f32>({a}.y * {b}.z - {a}.z * {b}.y, {a}.z * {b}.x - {a}.x * {b}.z, {a}.x * {b}.y - {a}.y * {b}.x, 0.0)"
+        ),
         "glow" => format!("vec4<f32>(exp(-abs({a}.x) / max({b}.x, 0.000001)))"),
         "sd_circle" => format!("vec4<f32>(length({a}.xy) - {b}.x)"),
         "sd_box" => format!(
@@ -15279,6 +16174,10 @@ scene "LoopPalette" {
             ("repeat_id", "repeat_id(uv, 3.0)"),
             ("sd_triangle", "sd_triangle(uv, uv, uv, uv)"),
             ("sd_rounded_box", "sd_rounded_box(uv, uv, 0.1)"),
+            ("hash2", "hash2(uv)"),
+            ("voronoi", "voronoi(uv)"),
+            ("cross", "cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0))"),
+            ("field_sample", "field_sample(glow, uv)"),
         ];
         let invalid: &[(&str, &str)] = &[
             ("sin", "sin(uv)"),
@@ -15366,6 +16265,10 @@ scene "LoopPalette" {
             ("repeat_id", "repeat_id(0.5, 3.0)"),
             ("sd_triangle", "sd_triangle(uv, uv, uv, 0.5)"),
             ("sd_rounded_box", "sd_rounded_box(uv, uv, uv)"),
+            ("hash2", "hash2(0.5)"),
+            ("voronoi", "voronoi(0.5)"),
+            ("cross", "cross(uv, uv)"),
+            ("field_sample", "field_sample(glow, 0.5)"),
         ];
         let table_names = builtin_names();
         assert_eq!(
@@ -15382,6 +16285,7 @@ scene "LoopPalette" {
             format!(
                 "scene \"t\" {{ resolution 8 x 8; seed 1; \
                  palette ramp {{ #000000, #FFFFFF }} \
+                 field glow {{ splat {{ emit(vec2(0.5, 0.5), 4.0, 1.0); }} }} \
                  layer m {{ let v = {expr}; color = rgb(0.1, 0.2, 0.3); }} }}"
             )
         };
@@ -15400,9 +16304,152 @@ scene "LoopPalette" {
             );
         }
         // Signature table sanity: labels the LSP shows.
-        assert_eq!(builtin_param_labels("fbm"), vec!["p", "[octaves]"]);
+        assert_eq!(builtin_param_labels("fbm"), vec!["p", "[octaves]", "[salt]"]);
         assert_eq!(builtin_param_labels("random"), vec!["p", "[salt]"]);
         assert_eq!(builtin_param_labels("hsv"), vec!["h", "s", "v"]);
+    }
+
+    #[test]
+    fn salted_noise_hash2_voronoi_cross_aspect() {
+        // Generator-migration language slice: independent noise
+        // streams via salt, cell hash, voronoi cells, cross
+        // product and the aspect builtin.
+        let render_src = |body: &str| {
+            let source = format!(
+                "scene \"t\" {{ resolution 32 x 18; seed 99; \
+                 layer m {{ color = {body}; }} }}"
+            );
+            let program = compile(&source).unwrap();
+            render_scaled(&program, 32, 18)
+        };
+        let plain = render_src("rgb(fbm(centered_uv * 3.0, 5.0), noise(centered_uv * 4.0), 0.0)");
+        let salted =
+            render_src("rgb(fbm(centered_uv * 3.0, 5.0, 48879.0), noise(centered_uv * 4.0, 4660.0), 0.0)");
+        let salt_zero =
+            render_src("rgb(fbm(centered_uv * 3.0, 5.0, 0.0), noise(centered_uv * 4.0, 0.0), 0.0)");
+        let differs = plain
+            .pixels
+            .iter()
+            .zip(&salted.pixels)
+            .any(|(a, b)| (a.r - b.r).abs() > 1e-4 || (a.g - b.g).abs() > 1e-4);
+        assert!(differs, "salt must select an independent noise stream");
+        for (a, b) in plain.pixels.iter().zip(&salt_zero.pixels) {
+            assert!((a.r - b.r).abs() < 1e-6 && (a.g - b.g).abs() < 1e-6);
+        }
+        // Deterministic: same source, same pixels.
+        let again =
+            render_src("rgb(fbm(centered_uv * 3.0, 5.0, 48879.0), noise(centered_uv * 4.0, 4660.0), 0.0)");
+        for (a, b) in salted.pixels.iter().zip(&again.pixels) {
+            assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b));
+        }
+        // hash2 is a cell hash in [0, 1); voronoi f1 <= f2, id in
+        // [0, 1); cross(x, y) = z; aspect = width / height.
+        let cells = render_src(
+            "rgb(hash2(floor(uv * 8.0), 4660.0), voronoi(centered_uv * 3.0, 48879.0).z, \
+             cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0)).z)",
+        );
+        for pixel in &cells.pixels {
+            assert!((0.0..1.0).contains(&pixel.r), "hash2 {}", pixel.r);
+            assert!((0.0..1.0).contains(&pixel.g), "voronoi id {}", pixel.g);
+            assert!((pixel.b - 1.0).abs() < 1e-6, "cross z {}", pixel.b);
+        }
+        let aspect_fb = render_src("rgb(aspect / 2.0, 0.0, 0.0)");
+        let expected = (32.0f32 / 18.0) / 2.0;
+        assert!((aspect_fb.pixels[0].r - expected).abs() < 1e-5);
+        // Palette stops interpolate with smoothstep, matching the
+        // design engine gradient (t=0.25 -> 0.15625, not 0.25).
+        let stops = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+        let sampled = sample_stops(&stops, 0.25);
+        assert!((sampled[0] - 0.15625).abs() < 1e-6, "smooth palette {sampled:?}");
+    }
+
+    #[test]
+    fn density_fields_emit_sample_and_bytecode() {
+        let source = "scene \"t\" { resolution 64 x 36; seed 4242; \
+            field glow { splat { for i in 0..300 { \
+            let h = hash2(vec2(float(i), 7.0)); \
+            emit(vec2(h, hash2(vec2(float(i), 13.0))), 6.0, 0.7); } } } \
+            layer m { let d = field_sample(glow, uv); \
+            color = rgb(d, d * 0.5, 0.1); } }";
+        let program = compile(source).unwrap();
+        assert_eq!(program.fields.len(), 1);
+        let first = render_scaled(&program, 64, 36);
+        let second = render_scaled(&program, 64, 36);
+        let mean = first.pixels.iter().map(|p| p.r).sum::<f32>() / first.pixels.len() as f32;
+        let variance = first
+            .pixels
+            .iter()
+            .map(|p| (p.r - mean) * (p.r - mean))
+            .sum::<f32>()
+            / first.pixels.len() as f32;
+        assert!(variance.sqrt() > 0.01, "field image must vary, stddev {}", variance.sqrt());
+        for (a, b) in first.pixels.iter().zip(&second.pixels) {
+            assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b), "field render deterministic");
+        }
+        // Fixed-resolution field + .pfc v4 round-trip; v3 export
+        // must refuse fields instead of dropping them.
+        let fixed = compile(
+            "scene \"t\" { resolution 16 x 16; seed 1; \
+             field g { resolution 32 x 24; splat { emit(vec2(0.5, 0.5), 5.0, 1.0); } } \
+             layer m { color = rgb(field_sample(g, uv), 0.0, 0.0); } }",
+        )
+        .unwrap();
+        assert_eq!((fixed.fields[0].width, fixed.fields[0].height), (32, 24));
+        let decoded = decode(&encode(&fixed)).unwrap();
+        assert_eq!(decoded.fields.len(), 1);
+        assert_eq!(decoded.fields[0].name, "g");
+        let decoded_fb = render_scaled(&decoded, 16, 16);
+        let fixed_fb = render_scaled(&fixed, 16, 16);
+        for (a, b) in decoded_fb.pixels.iter().zip(&fixed_fb.pixels) {
+            assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b));
+        }
+        assert!(encode_v3_checked(&fixed).is_err(), "v3 must reject fields");
+        // Errors: unknown field, emit outside a splat block,
+        // field_sample inside a splat block, duplicate field.
+        assert!(compile(
+            "scene \"t\" { layer m { color = rgb(field_sample(nope, uv), 0.0, 0.0); } }"
+        )
+        .is_err());
+        assert!(compile(
+            "scene \"t\" { layer m { emit(vec2(0.5, 0.5), 4.0, 1.0); color = #FF0000; } }"
+        )
+        .is_err());
+        assert!(compile(
+            "scene \"t\" { field a { splat { emit(vec2(field_sample(a, uv), 0.5), 4.0, 1.0); } } \
+             layer m { color = #FF0000; } }"
+        )
+        .is_err());
+        assert!(compile(
+            "scene \"t\" { field a { splat { emit(vec2(0.5, 0.5), 4.0, 1.0); } } \
+             field a { splat { emit(vec2(0.5, 0.5), 4.0, 1.0); } } \
+             layer m { color = #FF0000; } }"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn extended_simulation_rect_diffusion_blobs() {
+        // Reaction-diffusion with rectangular grid, custom
+        // diffusion and blob seeding (ink-reaction port surface).
+        let source = "scene \"t\" { resolution 64 x 36; seed 7; \
+            simulation rd { resolution 96 x 54; iterations 120; \
+            feed 0.037; kill 0.060; diffusion_a 0.16; diffusion_b 0.08; \
+            seed_blobs 24; } \
+            layer m { color = mix(#041723, #36F4D1, clamp(sample_field(uv) * 2.0, 0.0, 1.0)); } }";
+        let program = compile(source).unwrap();
+        let spec = program.simulation.as_ref().unwrap();
+        assert_eq!((spec.resolution, spec.height), (96, 54));
+        assert!(spec.is_extended());
+        let first = render_scaled(&program, 64, 36);
+        let second = render_scaled(&program, 64, 36);
+        for (a, b) in first.pixels.iter().zip(&second.pixels) {
+            assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b));
+        }
+        let decoded = decode(&encode(&program)).unwrap();
+        let decoded_spec = decoded.simulation.as_ref().unwrap();
+        assert_eq!((decoded_spec.resolution, decoded_spec.height), (96, 54));
+        assert_eq!(decoded_spec.seed_blobs, 24);
+        assert!(encode_v3_checked(&program).is_err(), "v3 must reject extended sim");
     }
 
     #[test]
@@ -15413,6 +16460,7 @@ scene "LoopPalette" {
             format!(
                 "scene \"t\" {{ resolution 8 x 8; seed 1; \
                  palette ramp {{ #000000, #FFFFFF }} \
+                 field glow {{ splat {{ emit(vec2(0.5, 0.5), 4.0, 1.0); }} }} \
                  layer m {{ let v = {expr}; color = rgb(0.1, 0.2, 0.3); }} }}"
             )
         };

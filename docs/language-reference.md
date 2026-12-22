@@ -239,14 +239,23 @@ type. Parameter names: `random(p, [salt])`, `hsv(h, s, v)`,
 `sample_field(p)`.
 Math: sin cos tan atan2 abs exp log sqrt pow min max clamp saturate
 floor ceil round fract sign step smoothstep mix lerp remap int trunc
-Vector: length distance dot normalize rotate vec2 vec3 vec4 mat3 mat4
-mat3_translate/rotate/scale mat4_translate/rotate_x/rotate_y/rotate_z/
-scale transpose
-Color: rgb hsv luminance gradient(palette, t)
-Noise: noise fbm ridged worley curl domain_warp random(p, [salt])
+Vector: length distance dot normalize rotate cross vec2 vec3 vec4 mat3
+mat4 mat3_translate/rotate/scale mat4_translate/rotate_x/rotate_y/
+rotate_z/scale transpose
+Color: rgb hsv luminance gradient(palette, t) — stops interpolate
+with smoothstep easing
+Noise: noise(p, [salt]) fbm(p, [octaves], [salt])
+ridged(p, [octaves], [salt]) worley(p, [salt]) curl(p, [salt])
+domain_warp(p, strength, [salt]) random(p, [salt]) hash2(cell, [salt])
+voronoi(p, [salt]) -> vec3(f1, f2, id). Salt selects an independent
+noise stream from the scene seed (0/omitted = default stream); pass
+it positionally, since an omitted optional before it fills with 0.0.
 SDF: sd_circle sd_box sd_ring sd_segment sdf_union
 sdf_intersection sdf_difference sdf_smooth_union glow
-Field: sample_field(uv) for simulation declarations
+Field: sample_field(uv) for simulation declarations;
+field_sample(name, uv) for named density fields (below).
+Built-in variables: uv, centered_uv, seed, time, frame, fps, aspect
+(render width/height).
 
 Namespaces (qualified access, no import needed; flat names keep
 working, identical lowering): `math.*` (sin/cos/.../mix/remap),
@@ -263,7 +272,17 @@ Unknown namespace/member: E0302 with the valid list.
 - `particles name { count; seed; size; opacity; steps; flow; color }`
   deterministic spawn, curl-noise advection, additive splat
 - `simulation name { resolution; iterations; feed; kill; }`
-  Gray-Scott reaction diffusion, sampled with sample_field(uv)
+  Gray-Scott reaction diffusion, sampled with sample_field(uv).
+  Extended form: `resolution W x H;` (rectangular grid),
+  `diffusion_a`/`diffusion_b`, `seed_blobs N` (deterministic blob
+  seeding instead of noise seeding)
+- `field name { [resolution W x H;] splat { statements } }`
+  named density field (max 16): the splat block runs once on the
+  host with a particle seed stream derived from the scene seed;
+  `emit(pos, radius_cells, amount);` splats a Gaussian; layers read
+  it bilinearly with `field_sample(name, uv)`. Default grid scales
+  with render size. `emit` outside a splat block and
+  `field_sample` inside one are compile errors
 - 3D: `camera`, `environment`, `plane|sphere|box|cylinder|torus`,
   `area_light|point_light`, `material` assignment; ray-marched SDF
   with soft shadows and specular

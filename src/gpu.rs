@@ -165,10 +165,17 @@ struct ScriptUniforms {
     seed_lo: u32,
     seed_hi: u32,
     field_res: u32,
+    field_height: u32,
     time: f32,
     frame: f32,
     fps: f32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
     background: [f32; 4],
+    /// Per named field: (offset, width, height, unused) into the
+    /// packed field buffer (simulation field first at offset 0).
+    field_meta: [[u32; 4]; 16],
 }
 
 /// wgpu version the pipeline-cache key is bound to; bump with
@@ -477,28 +484,53 @@ impl GpuContext {
                 return Err(error);
             }
         };
-        let field = program
+        let sim_field = program
             .simulation
             .as_ref()
             .map(crate::script::simulate_field);
+        let fields =
+            crate::script::compute_fields(program, program.width, program.height);
+        // Packed field buffer: simulation field at offset 0, then
+        // each named density field; field_meta indexes into it.
+        let mut packed: Vec<f32> = Vec::new();
+        if let Some(field) = &sim_field {
+            packed.extend_from_slice(&field.data);
+        }
+        let mut field_meta = [[0u32; 4]; 16];
+        for (index, field) in fields.iter().enumerate().take(16) {
+            field_meta[index] = [
+                packed.len() as u32,
+                field.width as u32,
+                field.height as u32,
+                0,
+            ];
+            packed.extend_from_slice(&field.data);
+        }
+        if packed.is_empty() {
+            packed.push(0.0);
+        }
         let uniforms = ScriptUniforms {
             width: program.width,
             height: program.height,
             seed_lo: program.seed as u32,
             seed_hi: (program.seed >> 32) as u32,
-            field_res: program.simulation.as_ref().map_or(0, |s| s.resolution),
+            field_res: sim_field.as_ref().map_or(0, |f| f.width as u32),
+            field_height: sim_field.as_ref().map_or(0, |f| f.height as u32),
             time: crate::script::frame_time(program, frame),
             frame: frame as f32,
             fps: crate::script::program_fps(program),
+            pad0: 0,
+            pad1: 0,
+            pad2: 0,
             background: [
                 program.background[0],
                 program.background[1],
                 program.background[2],
                 1.0,
             ],
+            field_meta,
         };
         let ir_hash = crate::script::program_ir_hash(program);
-        let dummy = [0.0f32];
         let mut framebuffer = self
             .dispatch(
                 &wgsl,
@@ -507,7 +539,7 @@ impl GpuContext {
                 program.width,
                 program.height,
                 false,
-                Some(field.as_deref().unwrap_or(&dummy)),
+                Some(&packed),
             )
             .await?;
         // Effects/particles: same host post-processing as CPU.

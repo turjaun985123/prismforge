@@ -166,6 +166,32 @@ pub fn worley(x: f32, y: f32, seed: u64) -> (f32, f32) {
     (best, cell)
 }
 
+/// Voronoi distances plus a stable hash of the nearest cell:
+/// (F1, F2, cell id). Flat per-cell shading follows the cell
+/// shape instead of the grid square.
+pub fn voronoi_cell(x: f32, y: f32, seed: u64) -> (f32, f32, f32) {
+    let cx = x.floor() as i64;
+    let cy = y.floor() as i64;
+    let mut f1 = f32::MAX;
+    let mut f2 = f32::MAX;
+    let mut id = 0.0;
+    for j in (cy - 1)..=(cy + 1) {
+        for i in (cx - 1)..=(cx + 1) {
+            let px = i as f32 + hash01(i, j, seed);
+            let py = j as f32 + hash01(i, j, seed ^ 0x5EED);
+            let d = (x - px).hypot(y - py);
+            if d < f1 {
+                f2 = f1;
+                f1 = d;
+                id = hash01(i, j, seed ^ 0xCE11);
+            } else if d < f2 {
+                f2 = d;
+            }
+        }
+    }
+    (f1, f2, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
