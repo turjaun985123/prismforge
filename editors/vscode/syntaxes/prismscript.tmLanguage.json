@@ -1,0 +1,13 @@
+{
+  "name": "PrismScript",
+  "scopeName": "source.prismscript",
+  "patterns": [
+    { "match": "//.*$", "name": "comment.line.double-slash.prismscript" },
+    { "match": "#[0-9A-Fa-f]{3,8}\\b", "name": "constant.other.color.prismscript" },
+    { "match": "\"[^\"]*\"", "name": "string.quoted.double.prismscript" },
+    { "match": "\\b(scene|layer|fn|let|var|const|param|if|else|for|in|return|import|palette|material|camera|environment|particles|simulation|effects|export|metadata|background|resolution|seed|blend|opacity|color|alpha|true|false)\\b", "name": "keyword.control.prismscript" },
+    { "match": "\\b(float|int|bool|vec2|vec3|vec4|color)\\b", "name": "storage.type.prismscript" },
+    { "match": "\\b[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?\\b", "name": "constant.numeric.prismscript" },
+    { "match": "\\b(uv|centered_uv|seed|pi)\\b", "name": "variable.language.prismscript" }
+  ]
+}

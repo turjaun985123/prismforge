@@ -7,6 +7,8 @@ on:
       - "src/script.rs"
       - "src/serve.rs"
       - "src/gpu.rs"
+      - "src/lsp.rs"
+      - "editors/**"
       - "src/main.rs"
       - "examples/**"
       - "Cargo.toml"
@@ -62,6 +64,17 @@ jobs:
           ./target/release/prismforge profile examples/nebula.pf
           ./target/release/prismforge emit-wgsl examples/first.pf | head -8
           ./target/release/prismforge compile examples/first.pf -O3 -o /tmp/first-o3.pfc
+          ./target/release/prismforge watch examples/first.pf --max-renders 1 --debounce-ms 10
+          ./target/release/prismforge sweep examples/warp.pf --param strength=1.0,2.0,3.0 --dry-run
+          ./target/release/prismforge compile-dir examples -o /tmp/compiled-all
+          mkdir -p /tmp/pf-project && cd /tmp/pf-project
+          $GITHUB_WORKSPACE/target/release/prismforge init demo
+          cd demo
+          $GITHUB_WORKSPACE/target/release/prismforge build
+          $GITHUB_WORKSPACE/target/release/prismforge package
+          $GITHUB_WORKSPACE/target/release/prismforge clean
+          cd $GITHUB_WORKSPACE
+          printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | ./target/release/prismforge lsp | head -c 300; echo
           ls -lh output/script output/script/images
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,17 @@
+{
+  "Scene": {
+    "prefix": "scene",
+    "body": ["scene \"$1\" {", "    resolution 1280 x 720;", "    layer main {", "        color = $2;", "    }", "    export \"$3.png\";", "}"],
+    "description": "PrismScript scene"
+  },
+  "Layer": {
+    "prefix": "layer",
+    "body": ["layer $1 {", "    color = $2;", "}"],
+    "description": "Shader layer"
+  },
+  "Palette": {
+    "prefix": "palette",
+    "body": ["palette $1 { #$2, #$3, #$4 }"],
+    "description": "Color palette"
+  }
+}

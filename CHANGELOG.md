@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.0 — PrismForge V2 Milestone 7 (productivity tools)
+
+- watch mode with debounce and last-good-preview preservation
+- Prism.toml projects: init/build/clean/package
+- import modules with cycle detection, parameter sweep,
+  compile-dir batch compilation, metadata sidecar JSON on render
+- VS Code extension files (grammar, snippets, language config)
+- Minimal LSP server over stdio (diagnostics + hover)
+
 ## 0.14.0 — PrismForge V2 Milestones 5+6 (simulations, materials, 3D)
 
 - Particle systems: deterministic spawn, curl-noise advection,

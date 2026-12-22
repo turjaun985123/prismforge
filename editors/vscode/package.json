@@ -1,0 +1,25 @@
+{
+  "name": "prismscript",
+  "displayName": "PrismScript",
+  "description": "PrismScript (.pf) language support for PrismForge",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [{
+      "id": "prismscript",
+      "aliases": ["PrismScript", "prismscript"],
+      "extensions": [".pf"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "prismscript",
+      "scopeName": "source.prismscript",
+      "path": "./syntaxes/prismscript.tmLanguage.json"
+    }],
+    "snippets": [{
+      "language": "prismscript",
+      "path": "./snippets/prismscript.json"
+    }]
+  }
+}

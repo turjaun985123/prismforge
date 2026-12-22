@@ -1,0 +1,9 @@
+import "lib/helpers.pf";
+scene "Imported Helpers" {
+    resolution 1280 x 720;
+    background #050510;
+    layer main {
+        color = mix(#050510, #FFB347, glow_band(centered_uv, 6.0));
+    }
+    export "imported.png";
+}

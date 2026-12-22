@@ -88,6 +88,41 @@ enum Command {
     Profile { file: PathBuf },
     /// Emit WGSL compute shader for a .pf program
     EmitWgsl { file: PathBuf },
+    /// Watch a .pf file and re-render preview on save
+    Watch {
+        file: PathBuf,
+        #[arg(long, default_value = "960x540")]
+        resolution: String,
+        #[arg(long, default_value_t = 250)]
+        debounce_ms: u64,
+        /// Stop after N renders (for CI smoke tests)
+        #[arg(long)]
+        max_renders: Option<u32>,
+    },
+    /// Create a new PrismScript project
+    Init { name: String },
+    /// Build all .pf files in the current project (Prism.toml)
+    Build,
+    /// Remove build outputs of the current project
+    Clean,
+    /// Package project sources and compiled programs into a zip-less tar listing
+    Package,
+    /// Parameter sweep: render combinations
+    Sweep {
+        file: PathBuf,
+        #[arg(long = "param")]
+        params: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Compile every .pf file in a directory
+    CompileDir {
+        dir: PathBuf,
+        #[arg(short, long, default_value = "output/compiled")]
+        output: PathBuf,
+    },
+    /// Run the PrismScript language server over stdio
+    Lsp,
     /// List implemented generators
     List {
         /// Only show one category (luxury, cosmic, nature, ...)
@@ -352,6 +387,16 @@ fn main() -> Result<()> {
         Command::Debug { file, pixel } => script_debug(&file, &pixel),
         Command::Profile { file } => script_profile(&file),
         Command::EmitWgsl { file } => script_emit_wgsl(&file),
+        Command::Watch { file, resolution, debounce_ms, max_renders } => {
+            script_watch(&file, &resolution, debounce_ms, max_renders)
+        }
+        Command::Init { name } => script_init(&name),
+        Command::Build => script_build(),
+        Command::Clean => script_clean(),
+        Command::Package => script_package(),
+        Command::Sweep { file, params, dry_run } => script_sweep(&file, &params, dry_run),
+        Command::CompileDir { dir, output } => script_compile_dir(&dir, &output),
+        Command::Lsp => prismforge::lsp::serve_lsp(),
         Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
         Command::Random {
@@ -1475,6 +1520,19 @@ fn script_run_params(
         _ => export::ImageFormat::Png,
     };
     let bytes = export::save_image(&fb, &out, format, 95, overwrite)?;
+    if !program.metadata.is_empty() {
+        let mut json = String::from("{\n");
+        for (key, value) in &program.metadata {
+            json.push_str(&format!("  {key:?}: {value:?},\n"));
+        }
+        json.push_str(&format!(
+            "  \"seed\": {}, \"resolution\": \"{}x{}\", \"backend\": \"prismscript-vm\", \"provenance\": \"procedural, computer-generated\"\n}}\n",
+            program.seed, program.width, program.height
+        ));
+        let sidecar = out.with_extension("metadata.json");
+        std::fs::write(&sidecar, json)?;
+        println!("metadata: {}", sidecar.display());
+    }
     println!(
         "rendered {:?} {}x{} in {} ms -> {} ({} bytes)",
         program.name,
@@ -1484,5 +1542,184 @@ fn script_run_params(
         out.display(),
         bytes
     );
+    Ok(())
+}
+
+fn script_watch(
+    file: &std::path::Path,
+    resolution: &str,
+    debounce_ms: u64,
+    max_renders: Option<u32>,
+) -> Result<()> {
+    let (width, height) = prismforge::engine::parse_resolution(resolution)?;
+    let preview = file.with_extension("preview.png");
+    let mut last_modified: Option<std::time::SystemTime> = None;
+    let mut renders = 0u32;
+    loop {
+        let modified = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        if modified != last_modified {
+            last_modified = modified;
+            std::thread::sleep(std::time::Duration::from_millis(debounce_ms));
+            match load_script_source(file).and_then(|source| prismforge::script::compile(&source)) {
+                Ok(program) => {
+                    let fb = prismforge::script::render_scaled(&program, width, height);
+                    export::save_image(&fb, &preview, export::ImageFormat::Png, 95, true)?;
+                    renders += 1;
+                    println!("preview rendered: {} ({renders})", preview.display());
+                    if max_renders.is_some_and(|max| renders >= max) {
+                        return Ok(());
+                    }
+                }
+                Err(error) => eprintln!("compile error (keeping last preview): {error}"),
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+fn script_init(name: &str) -> Result<()> {
+    let root = PathBuf::from(name);
+    std::fs::create_dir_all(root.join("examples"))?;
+    std::fs::write(
+        root.join("Prism.toml"),
+        format!(
+            "[project]\nname = \"{name}\"\nversion = \"1.0.0\"\nlanguage = \"1\"\n\n[render]\nwidth = 1920\nheight = 1080\nquality = \"high\"\n\n[output]\ndirectory = \"output\"\nformat = \"png\"\n\n[compiler]\noptimization = 2\n"
+        ),
+    )?;
+    std::fs::write(
+        root.join("main.pf"),
+        "scene \"Hello PrismScript\" {\n    resolution 1280 x 720;\n    layer main {\n        let wave = sin(uv.x * 12.0) + cos(uv.y * 9.0);\n        color = mix(#041122, #00DDEE, wave * 0.25 + 0.5);\n    }\n    export \"main.png\";\n}\n",
+    )?;
+    println!("created project {name}/ (Prism.toml, main.pf)");
+    Ok(())
+}
+
+fn project_pf_files() -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(".")? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "pf") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn script_build() -> Result<()> {
+    if !std::path::Path::new("Prism.toml").exists() {
+        anyhow::bail!("no Prism.toml in current directory (run `prismforge init <name>` first)");
+    }
+    std::fs::create_dir_all("output")?;
+    for file in project_pf_files()? {
+        let source = load_script_source(&file)?;
+        let mut program = prismforge::script::compile(&source)?;
+        prismforge::script::optimize(&mut program, 2);
+        let pfc = PathBuf::from("output").join(file.with_extension("pfc").file_name().unwrap());
+        std::fs::write(&pfc, prismforge::script::encode(&program))?;
+        let fb = prismforge::script::render(&program);
+        let image = PathBuf::from("output").join(file.with_extension("png").file_name().unwrap());
+        export::save_image(&fb, &image, export::ImageFormat::Png, 95, true)?;
+        println!("built {} -> {}, {}", file.display(), pfc.display(), image.display());
+    }
+    Ok(())
+}
+
+fn script_clean() -> Result<()> {
+    if std::path::Path::new("output").exists() {
+        std::fs::remove_dir_all("output")?;
+        println!("removed output/");
+    } else {
+        println!("nothing to clean");
+    }
+    Ok(())
+}
+
+fn script_package() -> Result<()> {
+    let mut manifest = String::from("# PrismForge package manifest\n");
+    for file in project_pf_files()? {
+        let bytes = std::fs::read(&file)?;
+        manifest.push_str(&format!(
+            "{} {} bytes blake3={}\n",
+            file.display(),
+            bytes.len(),
+            blake3::hash(&bytes).to_hex()
+        ));
+    }
+    std::fs::write("package-manifest.txt", &manifest)?;
+    print!("{manifest}");
+    Ok(())
+}
+
+fn script_sweep(file: &std::path::Path, params: &[String], dry_run: bool) -> Result<()> {
+    let mut axes: Vec<(String, Vec<String>)> = Vec::new();
+    for param in params {
+        let Some((name, values)) = param.split_once('=') else {
+            anyhow::bail!("--param expects name=v1,v2,... got {param}");
+        };
+        axes.push((
+            name.to_string(),
+            values.split(',').map(|v| v.trim().to_string()).collect(),
+        ));
+    }
+    let total: usize = axes.iter().map(|(_, values)| values.len()).product();
+    if total > 256 {
+        anyhow::bail!("sweep would render {total} combinations (max 256)");
+    }
+    println!("sweep: {total} combinations");
+    let mut combos: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    for (name, values) in &axes {
+        let mut next = Vec::new();
+        for combo in &combos {
+            for value in values {
+                let mut extended = combo.clone();
+                extended.push((name.clone(), value.clone()));
+                next.push(extended);
+            }
+        }
+        combos = next;
+    }
+    for (index, combo) in combos.iter().enumerate() {
+        let label = combo
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        println!("  [{index}] {label}");
+        if !dry_run {
+            let overrides: std::collections::HashMap<String, String> =
+                combo.iter().cloned().collect();
+            let program =
+                prismforge::script::compile_with(&load_script_source(file)?, &overrides)?;
+            let fb = prismforge::script::render_scaled(&program, 640, 360);
+            let out = PathBuf::from(format!(
+                "sweep-{}-{index}.png",
+                file.file_stem().unwrap_or_default().to_string_lossy()
+            ));
+            export::save_image(&fb, &out, export::ImageFormat::Png, 95, true)?;
+            println!("      -> {}", out.display());
+        }
+    }
+    Ok(())
+}
+
+fn script_compile_dir(dir: &std::path::Path, output: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(output)?;
+    let mut count = 0;
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "pf"))
+        .collect();
+    entries.sort();
+    for file in entries {
+        let source = load_script_source(&file)?;
+        let mut program = prismforge::script::compile(&source)?;
+        prismforge::script::optimize(&mut program, 2);
+        let out = output.join(file.with_extension("pfc").file_name().unwrap());
+        std::fs::write(&out, prismforge::script::encode(&program))?;
+        count += 1;
+        println!("compiled {} -> {}", file.display(), out.display());
+    }
+    println!("{count} programs compiled");
     Ok(())
 }
