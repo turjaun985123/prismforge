@@ -16394,7 +16394,6 @@ scene "LoopPalette" {
     }
 
     #[test]
-    #[test]
     fn local_var_named_color_shadows_layer_output() {
         // `color = ...` inside a function assigns a local variable
         // named color when one is in scope (generator examples
