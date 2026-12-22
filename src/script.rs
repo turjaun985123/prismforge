@@ -1660,6 +1660,8 @@ struct Compiler<'a> {
     functions: &'a [Function],
     palettes: &'a [(String, Vec<[f32; 3]>)],
     call_stack: Vec<String>,
+    return_slot: Option<(u16, Type)>,
+    return_jumps: Vec<usize>,
     used_vars: HashSet<String>,
     declared: Vec<(String, Span)>,
 }
@@ -1762,6 +1764,13 @@ impl<'a> Compiler<'a> {
             }
             Stmt::Return(expr) => {
                 let result = self.compile_expr(expr)?;
+                if self.return_slot.is_none() {
+                    self.return_slot = Some(result);
+                } else if let Some((slot_reg, _)) = self.return_slot {
+                    self.instrs.push(Instr::Move(slot_reg, result.0));
+                }
+                self.return_jumps.push(self.instrs.len());
+                self.instrs.push(Instr::Jump(0));
                 Ok(Some(result))
             }
             Stmt::If(cond, then, otherwise) => {
@@ -2061,10 +2070,20 @@ impl<'a> Compiler<'a> {
                 self.vars.insert(param_name, (reg, ty, false));
             }
             self.call_stack.push(name.to_string());
+            let saved_slot = self.return_slot.take();
+            let saved_jumps = std::mem::take(&mut self.return_jumps);
             let result = self.compile_stmts(&function.body);
             self.call_stack.pop();
             self.vars = saved_vars;
-            let (reg, ty) = result?.ok_or_else(|| {
+            let end = self.instrs.len() as u32;
+            for jump_at in std::mem::take(&mut self.return_jumps) {
+                self.instrs[jump_at] = Instr::Jump(end);
+            }
+            let slot = self.return_slot.take();
+            self.return_slot = saved_slot;
+            self.return_jumps = saved_jumps;
+            result?;
+            let (reg, ty) = slot.ok_or_else(|| {
                 self.error(
                     span,
                     "E0901",
@@ -2180,6 +2199,8 @@ fn compile_ast(
             functions: &ast.functions,
             palettes: &scene.palettes,
             call_stack: Vec::new(),
+            return_slot: None,
+            return_jumps: Vec::new(),
             used_vars: HashSet::new(),
             declared: Vec::new(),
         };
@@ -2286,6 +2307,8 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             functions: &ast.functions,
             palettes: &ast.scene.palettes,
             call_stack: Vec::new(),
+            return_slot: None,
+            return_jumps: Vec::new(),
             used_vars: HashSet::new(),
             declared: Vec::new(),
         };
