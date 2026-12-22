@@ -3671,7 +3671,7 @@ impl<'a> Compiler<'a> {
         match (ty, first) {
             (Type::Struct(index), CompiledSeg::Field(field)) => {
                 let (offset, field_ty) = self.struct_field(span, index, field)?;
-                self.assign_path(span, reg + offset, field_ty, rest, op, value.0, value.1)
+                self.assign_path(span, reg + offset, field_ty, rest, op, value)
             }
             (Type::Array(_, _), CompiledSeg::Field(field)) if field == "len" => {
                 Err(self.error(span, "E0504", "array length is read-only"))
@@ -3702,14 +3702,7 @@ impl<'a> Compiler<'a> {
                     let is_element = self.compare_const(clamped, f32::from(element));
                     let next = self.instrs.len();
                     self.instrs.push(Instr::JumpIfFalse(is_element, 0));
-                    self.assign_path(
-                        span,
-                        reg + element * width,
-                        elem_ty,
-                        rest,
-                        op,
-                        value,
-                    )?;
+                    self.assign_path(span, reg + element * width, elem_ty, rest, op, value)?;
                     end_jumps.push(self.instrs.len());
                     self.instrs.push(Instr::Jump(0));
                     let after = self.instrs.len();
@@ -3737,7 +3730,7 @@ impl<'a> Compiler<'a> {
                     }
                 };
                 let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
-                self.assign_path(span, reg + column, column_ty, rest, op, value.0, value.1)
+                self.assign_path(span, reg + column, column_ty, rest, op, value)
             }
             (Type::Mat3 | Type::Mat4, CompiledSeg::Index(index_reg, constant)) => {
                 let dim = ty.mat_dim().expect("matrix") as u16;
@@ -3761,7 +3754,7 @@ impl<'a> Compiler<'a> {
                     let is_column = self.compare_const(clamped, f32::from(column));
                     let next = self.instrs.len();
                     self.instrs.push(Instr::JumpIfFalse(is_column, 0));
-                    self.assign_path(span, reg + column, column_ty, rest, op, value.0, value.1)?;
+                    self.assign_path(span, reg + column, column_ty, rest, op, value)?;
                     end_jumps.push(self.instrs.len());
                     self.instrs.push(Instr::Jump(0));
                     let after = self.instrs.len();
