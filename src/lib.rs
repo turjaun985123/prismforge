@@ -5,6 +5,7 @@
 //! linear-RGB lighting. No image models, no external assets, no network.
 
 pub mod batch;
+pub mod bench;
 pub mod color;
 pub mod config;
 pub mod engine;

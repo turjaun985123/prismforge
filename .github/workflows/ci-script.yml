@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "src/script.rs"
+      - "src/bench.rs"
+      - "src/lib.rs"
       - "src/serve.rs"
       - "src/gpu.rs"
       - "src/lsp.rs"
@@ -192,6 +194,26 @@ jobs:
                 "definition, symbols, references, rename, formatting, "
                 "signatureHelp, hover, -32601, shutdown")
           PY
+      - name: Benchmark corpus (V3 PR1 baselines, report-only)
+        run: |
+          ./target/release/prismforge bench --resolution 256x144 \
+            --iterations 5 --warmup 1 \
+            --output output/script/bench.json
+          python3 - <<'PY'
+          import json
+          report = json.load(open("output/script/bench.json"))
+          env = report["environment"]
+          print(f"bench env: {env['cpu']} | {env['os']} {env['arch']} | "
+                f"{env['rustc']} | threads={env['threads']} "
+                f"{env['width']}x{env['height']} -O{env['opt_level']}")
+          for e in report["entries"]:
+              r = e["render_vm"]
+              print(f"{e['name']:<16} instrs={e['instructions']:<5} "
+                    f"render_vm median={r['median_ms']:.3f}ms p95={r['p95_ms']:.3f}ms "
+                    f"px/s={e['render_vm_pixels_per_sec_median']:.0f} "
+                    f"hash={e['pixel_hash'][:16]}")
+          PY
+          cat output/script/bench.json
       - uses: actions/upload-artifact@v4
         with:
           name: prismforge-script

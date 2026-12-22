@@ -1523,7 +1523,10 @@ impl<'a> Parser<'a> {
 }
 
 fn parse(source: &str) -> Result<ProgramAst> {
-    let tokens = lex(source)?;
+    parse_tokens(source, lex(source)?)
+}
+
+fn parse_tokens(source: &str, tokens: Vec<Token>) -> Result<ProgramAst> {
     let mut parser = Parser {
         source,
         tokens,
@@ -2280,6 +2283,97 @@ pub fn compile_with(source: &str, overrides: &HashMap<String, String>) -> Result
     compile_ast(source, &ast, overrides)
 }
 
+/// Wall-clock time spent in each compiler stage, measured inside
+/// [`compile_timed`]. `typecheck_lower` is AST -> typed register IR
+/// (name resolution, type checking and lowering are one pass today).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompileStageTimings {
+    pub lex: std::time::Duration,
+    pub parse: std::time::Duration,
+    pub typecheck_lower: std::time::Duration,
+    pub optimize: std::time::Duration,
+}
+
+/// Compile + optimize with per-stage timings, for `prismforge bench`
+/// and profiling. Semantically identical to `compile` followed by
+/// `optimize(program, opt_level)`.
+pub fn compile_timed(source: &str, opt_level: u8) -> Result<(Program, CompileStageTimings)> {
+    let started = std::time::Instant::now();
+    let tokens = lex(source)?;
+    let lex_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let ast = parse_tokens(source, tokens)?;
+    let parse_time = started.elapsed();
+    let started = std::time::Instant::now();
+    let mut program = compile_ast(source, &ast, &HashMap::new())?;
+    let lower_time = started.elapsed();
+    let started = std::time::Instant::now();
+    optimize(&mut program, opt_level);
+    let optimize_time = started.elapsed();
+    Ok((
+        program,
+        CompileStageTimings {
+            lex: lex_time,
+            parse: parse_time,
+            typecheck_lower: lower_time,
+            optimize: optimize_time,
+        },
+    ))
+}
+
+/// Total IR instructions across layers and material texture
+/// programs (the optimizer currently rewrites layers only).
+pub fn instruction_count(program: &Program) -> usize {
+    let layers: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
+    let textures: usize = program
+        .scene3d
+        .as_ref()
+        .map(|scene| {
+            scene
+                .materials
+                .iter()
+                .filter_map(|m| m.texture.as_ref())
+                .map(|t| t.instrs.len())
+                .sum()
+        })
+        .unwrap_or(0);
+    layers + textures
+}
+
+/// Largest register file any layer or texture program needs.
+pub fn max_registers(program: &Program) -> u16 {
+    let layers = program.layers.iter().map(|l| l.registers).max().unwrap_or(0);
+    let textures = program
+        .scene3d
+        .as_ref()
+        .map(|scene| {
+            scene
+                .materials
+                .iter()
+                .filter_map(|m| m.texture.as_ref())
+                .map(|t| t.registers)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    layers.max(textures)
+}
+
+/// Deterministic BLAKE3 hash of a framebuffer's exact f32 pixels
+/// (plus dimensions). Golden/determinism checks and the benchmark
+/// correctness gate compare this, never a lossy image encoding.
+pub fn framebuffer_hash(fb: &Framebuffer) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&fb.width.to_le_bytes());
+    hasher.update(&fb.height.to_le_bytes());
+    for pixel in &fb.pixels {
+        hasher.update(&pixel.r.to_bits().to_le_bytes());
+        hasher.update(&pixel.g.to_bits().to_le_bytes());
+        hasher.update(&pixel.b.to_bits().to_le_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 fn compile_ast(
     source: &str,
     ast: &ProgramAst,
@@ -2551,6 +2645,18 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
 
 // ---------------------------------------------------------------------------
 // Optimizer: constant folding + dead instruction elimination
+//
+// Current (V2) level semantics, locked by tests before the V3
+// optimizer rewrite (PR4):
+// - O0: identity; instruction stream untouched.
+// - O1: scalar constant folding only. Neg/Add/Sub/Mul/Div with both
+//   operands known-constant (finite result) fold in place, so the
+//   instruction count does not change. Constant knowledge is
+//   dropped at jumps, so nothing folds across control flow.
+// - O2: O1 plus dead-instruction elimination, but only for layers
+//   with no jumps at all; branch/loop layers keep every instruction.
+// - O3: currently identical to O2 (no extra pass yet).
+// Material texture programs are not optimized at any level yet.
 // ---------------------------------------------------------------------------
 pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
     let before: usize = program.layers.iter().map(|l| l.instrs.len()).sum();
@@ -2569,6 +2675,8 @@ pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
                     if let Some(&v) = consts.get(&a) {
                         *instr = Instr::ConstFloat(out, -v);
                         consts.insert(out, -v);
+                    } else {
+                        consts.remove(&out);
                     }
                 }
                 Instr::Add(out, a, b)
@@ -2585,7 +2693,15 @@ pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
                         if value.is_finite() {
                             *instr = Instr::ConstFloat(out, value);
                             consts.insert(out, value);
+                        } else {
+                            consts.remove(&out);
                         }
+                    } else {
+                        // The destination may be a mutable variable's
+                        // register (e.g. `x += uv.x`): its previous
+                        // constant value is gone either way. Keeping
+                        // it would miscompile later folds.
+                        consts.remove(&out);
                     }
                 }
                 Instr::Move(out, a) => {
@@ -4514,6 +4630,37 @@ fn render_row(
 }
 
 pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer {
+    render_scaled_inner(program, width, height)
+}
+
+/// Render inside a dedicated rayon pool of `threads` workers.
+/// Output must be bit-identical for every pool size (determinism
+/// tests lock this); on wasm32 the pool is ignored and rendering
+/// is sequential.
+pub fn render_with_threads(
+    program: &Program,
+    width: u32,
+    height: u32,
+    threads: usize,
+) -> Framebuffer {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.max(1))
+            .build()
+        {
+            Ok(pool) => pool.install(|| render_scaled_inner(program, width, height)),
+            Err(_) => render_scaled_inner(program, width, height),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = threads;
+        render_scaled_inner(program, width, height)
+    }
+}
+
+fn render_scaled_inner(program: &Program, width: u32, height: u32) -> Framebuffer {
     let aspect = width as f32 / height as f32;
     let field = program.simulation.as_ref().map(simulate_field);
     let field_res = program.simulation.as_ref().map_or(0, |s| s.resolution);
@@ -5249,5 +5396,158 @@ scene "DOF" {
         assert_eq!(pixels_differ(&dof_fb, &render(&program)), 0);
         let decoded = decode(&encode(&program)).expect("decode dof");
         assert_eq!(pixels_differ(&dof_fb, &render(&decoded)), 0);
+    }
+
+    // ---- V3 PR1: determinism + O-level locks --------------------
+
+    const LOOP_PALETTE: &str = r#"
+scene "LoopPalette" {
+    resolution 96 x 54;
+    seed 1234;
+    background #050510;
+    palette ocean { #041122, #0A5C7A, #00DDEE, #FFF3D6 }
+    layer main {
+        var total = 0.0;
+        for i in 0..6 {
+            let wave = sin(centered_uv.x * 4.0 + float(i) * 1.7)
+                + cos(centered_uv.y * 3.0 - float(i));
+            if wave > 0.0 {
+                total += exp(-abs(wave) * 2.0);
+            } else {
+                total += fbm(centered_uv * 2.0 + vec2(float(i) * 0.31), 4) * 0.4;
+            }
+        }
+        let t = clamp(total * 0.22 + noise(uv * 9.0) * 0.15, 0.0, 1.0);
+        color = gradient(ocean, t);
+        alpha = 0.9;
+    }
+    layer glow {
+        blend additive;
+        opacity 0.4;
+        color = #224466 * exp(-length(centered_uv) * 2.5);
+    }
+}
+"#;
+
+    #[test]
+    fn determinism_repeated_threads_and_bytecode() {
+        for source in [FIRST, LOOP_PALETTE] {
+            let program = compile(source).expect("compile determinism corpus");
+            let reference = framebuffer_hash(&render_scaled(&program, 96, 54));
+            // Repeated runs.
+            for _ in 0..2 {
+                assert_eq!(
+                    framebuffer_hash(&render_scaled(&program, 96, 54)),
+                    reference
+                );
+            }
+            // Rayon pool sizes must not change a single bit.
+            for threads in [1usize, 2, 4] {
+                assert_eq!(
+                    framebuffer_hash(&render_with_threads(&program, 96, 54, threads)),
+                    reference,
+                    "threads={threads} changed pixels"
+                );
+            }
+            // Scalar reference path agrees with the parallel VM.
+            assert_eq!(
+                framebuffer_hash(&render_scalar(&program, 96, 54)),
+                reference
+            );
+            // Fresh compile (cache miss) vs .pfc decode (cache hit
+            // analogue): identical pixels.
+            let decoded = decode(&encode(&program)).expect("decode determinism");
+            assert_eq!(
+                framebuffer_hash(&render_scaled(&decoded, 96, 54)),
+                reference
+            );
+            let recompiled = compile(source).expect("recompile determinism");
+            assert_eq!(
+                framebuffer_hash(&render_scaled(&recompiled, 96, 54)),
+                reference
+            );
+        }
+        // 3D + material texture path is deterministic too.
+        let program = compile(TEXTURED).expect("compile textured determinism");
+        let reference = framebuffer_hash(&render_scaled(&program, 64, 36));
+        assert_eq!(
+            framebuffer_hash(&render_with_threads(&program, 64, 36, 1)),
+            reference
+        );
+        assert_eq!(
+            framebuffer_hash(&render_with_threads(&program, 64, 36, 4)),
+            reference
+        );
+    }
+
+    fn opt_counts_and_hashes(source: &str) -> Vec<(usize, String)> {
+        (0..=3u8)
+            .map(|level| {
+                let mut program = compile(source).expect("compile opt corpus");
+                optimize(&mut program, level);
+                let count = instruction_count(&program);
+                let hash = framebuffer_hash(&render_scaled(&program, 64, 36));
+                (count, hash)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn opt_levels_current_semantics_locked() {
+        // Jump-free layer with dead code and foldable constants.
+        let straight = "scene \"s\" { resolution 64 x 36; layer m { \
+            let a = 2.0 * 3.0 + 1.0; let dead = sin(1.0) * 4.0; \
+            let dead2 = dead + 2.0; \
+            color = mix(#000000, #FFFFFF, a * uv.x * 0.1); } }";
+        let levels = opt_counts_and_hashes(straight);
+        // O1 folds in place: same count as O0. O2 DCE removes the
+        // dead chain. O3 is currently identical to O2.
+        assert_eq!(levels[1].0, levels[0].0, "O1 must not change count");
+        assert!(levels[2].0 < levels[1].0, "O2 DCE must shrink jump-free layer");
+        assert_eq!(levels[3].0, levels[2].0, "O3 == O2 today");
+        for level in &levels {
+            assert_eq!(level.1, levels[0].1, "O-level changed pixels");
+        }
+
+        // Layer with jumps: DCE is skipped entirely today, so
+        // O2/O3 keep exactly the O1 instruction count.
+        let levels = opt_counts_and_hashes(LOOP_PALETTE);
+        assert_eq!(levels[1].0, levels[0].0);
+        assert_eq!(levels[2].0, levels[1].0, "O2 DCE skips jump layers today");
+        assert_eq!(levels[3].0, levels[1].0, "O3 == O2 today");
+        for level in &levels {
+            assert_eq!(level.1, levels[0].1, "O-level changed pixels");
+        }
+
+        // Material texture programs are not optimized at any level.
+        let mut program = compile(TEXTURED).expect("compile textured opt");
+        let texture_before = program.scene3d.as_ref().unwrap().materials[0]
+            .texture
+            .as_ref()
+            .unwrap()
+            .instrs
+            .len();
+        optimize(&mut program, 3);
+        let texture_after = program.scene3d.as_ref().unwrap().materials[0]
+            .texture
+            .as_ref()
+            .unwrap()
+            .instrs
+            .len();
+        assert_eq!(texture_before, texture_after);
+    }
+
+    #[test]
+    fn optimizer_does_not_fold_stale_mutable_constant() {
+        // Regression: `x += uv.x` overwrites x's register with a
+        // non-constant; a later `x + 2.0` must not fold using x's
+        // initializer value.
+        let source = "scene \"s\" { resolution 64 x 36; layer m { \
+            var x = 1.0; x += uv.x; \
+            color = mix(#000000, #FFFFFF, (x + 2.0) * 0.2); } }";
+        let levels = opt_counts_and_hashes(source);
+        for level in &levels {
+            assert_eq!(level.1, levels[0].1, "stale-constant fold changed pixels");
+        }
     }
 }

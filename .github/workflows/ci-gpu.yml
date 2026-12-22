@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "src/gpu.rs"
+      - "src/bench.rs"
+      - "src/lib.rs"
       - "src/script.rs"
       - "examples/**"
       - "src/main.rs"
@@ -52,6 +54,22 @@ jobs:
           ./target/release/prismforge run examples/energy.pf --backend gpu -o output/gpu/energy-gpu.png --overwrite
           ./target/release/prismforge run examples/first.pf --backend auto -o output/gpu/first-auto.png --overwrite
           file output/gpu/first-gpu.png output/gpu/energy-gpu.png
+      - name: Benchmark corpus with GPU stages (report-only)
+        run: |
+          ./target/release/prismforge bench --resolution 160x90 \
+            --iterations 3 --warmup 1 \
+            --output output/gpu/bench-gpu.json
+          python3 -c "
+          import json
+          for e in json.load(open('output/gpu/bench-gpu.json'))['entries']:
+              g = e['gpu']
+              if g['status'] == 'ok':
+                  print(e['name'], 'gpu first %.3fms repeat median %.3fms vm median %.3fms' % (
+                      g['first_call_ms'], g['render']['median_ms'],
+                      e['render_vm']['median_ms']))
+              else:
+                  print(e['name'], 'gpu', g['status'])
+          "
       - uses: actions/upload-artifact@v4
         with:
           name: prismforge-gpu

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "src/jit.rs"
+      - "src/bench.rs"
       - "src/script.rs"
       - "src/main.rs"
       - "src/lib.rs"
@@ -40,6 +41,23 @@ jobs:
         run: |
           cargo test --release --features jit jit_benchmark_report -- --nocapture
           ./target/release/prismforge profile examples/marble.pf
+      - name: Benchmark corpus with JIT stages (report-only)
+        run: |
+          mkdir -p output/jit
+          ./target/release/prismforge bench --resolution 160x90 \
+            --iterations 3 --warmup 1 \
+            --output output/jit/bench-jit.json
+          python3 -c "
+          import json
+          for e in json.load(open('output/jit/bench-jit.json'))['entries']:
+              j = e['jit']
+              if j['status'] == 'ok':
+                  print(e['name'], 'jit compile median %.3fms render median %.3fms vm median %.3fms' % (
+                      j['compile']['median_ms'], j['render']['median_ms'],
+                      e['render_vm']['median_ms']))
+              else:
+                  print(e['name'], 'jit', j['status'])
+          "
       - name: Render examples via CPU and JIT backends
         run: |
           mkdir -p output/jit

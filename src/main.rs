@@ -89,6 +89,36 @@ enum Command {
     },
     /// Profile compile and render stages
     Profile { file: PathBuf },
+    /// Benchmark the PrismScript corpus (stage medians + p95, JSON)
+    Bench {
+        /// Directory holding the corpus example .pf files
+        #[arg(long, default_value = "examples")]
+        examples_dir: PathBuf,
+        /// Render resolution for the corpus, e.g. 320x180
+        #[arg(long, default_value = "320x180")]
+        resolution: String,
+        /// Timed iterations per stage (after warmup)
+        #[arg(long, default_value_t = 7)]
+        iterations: usize,
+        /// Warmup iterations per stage
+        #[arg(long, default_value_t = 2)]
+        warmup: usize,
+        /// Optimization level 0-3
+        #[arg(short = 'O', long, default_value_t = 2)]
+        opt_level: u8,
+        /// Rayon worker threads (default: all cores)
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Comma-separated corpus entries (default: whole corpus)
+        #[arg(long)]
+        only: Option<String>,
+        /// Print the machine-readable JSON report instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Also write the JSON report to this file
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Emit WGSL compute shader for a .pf program
     EmitWgsl { file: PathBuf },
     /// Watch a .pf file and re-render preview on save
@@ -390,6 +420,27 @@ fn main() -> Result<()> {
         Command::Lint { file } => script_lint(&file),
         Command::Debug { file, pixel } => script_debug(&file, &pixel),
         Command::Profile { file } => script_profile(&file),
+        Command::Bench {
+            examples_dir,
+            resolution,
+            iterations,
+            warmup,
+            opt_level,
+            threads,
+            only,
+            json,
+            output,
+        } => script_bench(
+            &examples_dir,
+            &resolution,
+            iterations,
+            warmup,
+            opt_level,
+            threads,
+            only.as_deref(),
+            json,
+            output.as_deref(),
+        ),
         Command::EmitWgsl { file } => script_emit_wgsl(&file),
         Command::Watch {
             file,
@@ -1525,6 +1576,59 @@ fn script_profile(file: &std::path::Path) -> Result<()> {
     }
     #[cfg(not(feature = "jit"))]
     println!("jit: not compiled in (rebuild with --features jit)");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn script_bench(
+    examples_dir: &std::path::Path,
+    resolution: &str,
+    iterations: usize,
+    warmup: usize,
+    opt_level: u8,
+    threads: Option<usize>,
+    only: Option<&str>,
+    json: bool,
+    output: Option<&std::path::Path>,
+) -> Result<()> {
+    let (width, height) = prismforge::engine::parse_resolution(resolution)?;
+    let config = prismforge::bench::BenchConfig {
+        examples_dir: examples_dir.to_path_buf(),
+        width,
+        height,
+        iterations: iterations.max(1),
+        warmup,
+        opt_level: opt_level.min(3),
+        only: only
+            .map(|list| {
+                list.split(',')
+                    .map(|name| name.trim().to_string())
+                    .filter(|name| !name.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let run = || prismforge::bench::run_bench(&config, &load_script_source);
+    let report = match threads {
+        Some(threads) => rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.max(1))
+            .build()
+            .map_err(|error| anyhow::anyhow!("thread pool: {error}"))?
+            .install(run)?,
+        None => run()?,
+    };
+    let json_text = prismforge::bench::report_json(&report)?;
+    if let Some(path) = output {
+        std::fs::write(path, &json_text)?;
+    }
+    if json {
+        println!("{json_text}");
+    } else {
+        prismforge::bench::print_report(&report);
+        if let Some(path) = output {
+            println!("json report written to {}", path.display());
+        }
+    }
     Ok(())
 }
 

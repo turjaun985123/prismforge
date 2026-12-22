@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased — V3 sprint PR1: baselines and correctness locks
+
+- `prismforge bench`: fixed benchmark corpus (embedded tiny +
+  generated stress + examples first/energy/warp/aurora/nebula/
+  marble/glass-sphere/textured-marble) with per-stage timings
+  (load/import, lex, parse, typecheck/lower, optimize, encode,
+  decode+verify, VM render; JIT compile vs render and GPU first
+  call vs repeat call when those features are compiled in).
+  Warmup + repeated iterations, median + p95 + samples, `--json`
+  / `--output` machine-readable report with environment metadata
+  (CPU/OS/arch/rustc/features/threads/resolution/opt level).
+  Every timed VM render is hash-checked against the setup frame,
+  so different output is never benchmarked silently. Hand-rolled
+  harness, no new dependency. CI runs the corpus at small
+  resolution and uploads/prints the JSON (report-only, no timing
+  gate).
+- Determinism locks: representative 2D and 3D-texture scripts
+  render bit-identical hashes across repeated runs, rayon pool
+  sizes 1/2/4, scalar vs parallel VM, fresh compile vs `.pfc`
+  decode. `script::framebuffer_hash`, `render_with_threads`,
+  `compile_timed`, `instruction_count`, `max_registers` added.
+- O-level semantics documented and locked by tests: O0 identity;
+  O1 scalar constant folding in place (count unchanged, nothing
+  folds across jumps); O2 adds dead-instruction elimination only
+  for jump-free layers; O3 currently identical to O2; material
+  texture programs not optimized yet. Pixel equivalence across
+  O0-O3 asserted on the lock corpus.
+- Bugfix found by the O-level locks: constant folding kept a
+  mutable register's stale constant after `x += <non-constant>`,
+  so a later `x + c` could miscompile at O1+. The destination's
+  constant knowledge is now dropped whenever an arithmetic
+  instruction does not fold.
+
 ## 1.1.0 — V2 honest limits closed (2026-12-22)
 
 - Desktop Studio: native `prismforge-studio` app behind the optional

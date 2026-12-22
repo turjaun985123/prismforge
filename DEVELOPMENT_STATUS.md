@@ -1,5 +1,16 @@
 # Development Status
 
+## V3 compiler upgrade sprint (in progress)
+PR1 (baselines and correctness locks) landed first: `prismforge
+bench` corpus + JSON stage timings, determinism hash locks across
+runs/thread counts/bytecode roundtrip, and documented+tested
+O0/O1/O2/O3 semantics (O1 folding only, O2 DCE only without
+jumps, O3 == O2 today, texture programs unoptimized). The V2 VM
+baseline medians from the PR1 CI bench run are recorded below;
+the V3 goal is >=2x median CPU VM throughput on representative
+2D scripts versus this baseline, same machine class, plus no
+per-pixel heap allocation in the VM hot path (PR2).
+
 ## V1 (complete, CI-verified)
 100 procedural generators, 50 palettes, batch/resume/similarity,
 contact sheets, metadata, SDF ray marching, formats
