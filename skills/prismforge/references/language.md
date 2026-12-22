@@ -91,6 +91,10 @@ as host post. 3D scenes/material textures: cpu only, explicit
 error on gpu/jit, `auto` falls back. `prismforge capabilities`
 prints the matrix from code.
 
+JIT: same 2D surface, differential <=1e-4 vs VM; inline
+Cranelift builtins except noise family/random/palette/field/mod
+(exact VM host code).
+
 ## Standard library
 
 - Math: sin cos tan atan2 abs exp log sqrt pow min max clamp

@@ -189,6 +189,11 @@ programs; they cover every feature and all render in CI.
   3D/material textures = explicit error in gpu mode, fallback
   in auto. `prismforge capabilities` prints the matrix.
   Example: `examples/gpu-parity.pf`.
+- JIT parity: full 2D differential vs VM <=1e-4 (every builtin,
+  blends/effects/palettes/fields/particles/P2 examples). Inline
+  Cranelift for common builtins incl. length/dot/normalize/
+  rotate/hsv/glow/SDF; host fallback only noise family+random+
+  palette/field/mod.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.

@@ -9,6 +9,13 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P2 slice 5: JIT 2D parity (landed)
+Inline Cranelift: length/distance/dot/normalize/rotate/hsv/
+luminance/round/glow/SDF shapes/smooth-union. Host fallback
+only noise family + random + palette/field/mod (exact VM code).
+Differential <=1e-4: every builtin, blends, effects, palettes,
+fields, particles, P2 examples.
+
 ### V3 P2 slice 4: full 2D GPU parity (landed)
 WGSL: multi-layer blend/opacity/background, pc state machine
 control flow, palettes, simulation field buffer, exact

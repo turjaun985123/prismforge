@@ -155,6 +155,15 @@ in CI (llvmpipe, max channel diff <= 0.02; the SplitMix64 hash
 is emulated exactly in WGSL, so noise matches bit-for-bit in
 the hash). See `examples/gpu-parity.pf`.
 
+JIT parity: differential vs VM <= 1e-4 over every builtin,
+blend modes, effects, palettes, simulation fields, particles
+and the P2 examples. Inline in Cranelift: arithmetic/control
+flow plus common builtins (length/distance/dot/normalize/
+rotate/hsv/luminance/round/glow/SDF shapes/smooth-union and
+the earlier math set); host fallback (exact VM code) only for
+noise/fbm/ridged/worley/curl/domain_warp/random, palette and
+field sampling, and `mod`.
+
 ## Standard library (all typed, CPU + most on GPU)
 Every builtin has a centralized signature (parameter names/types,
 optionality, return type) used by the typechecker and the LSP:

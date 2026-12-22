@@ -12,10 +12,13 @@
 //! min/max/step/smoothstep/mix/lerp and the vec2/vec3/rgb
 //! constructors) or as direct scalar host calls with the exact
 //! Rust `f32` semantics (sin/cos/tan/exp/log/pow/atan2: no
-//! register-array round-trip, no argument `Vec`). The remaining
-//! builtins (noise/fbm/worley/curl/domain_warp/random, SDF shapes,
-//! hsv, length/dot/normalize/distance/rotate, glow), palette
-//! sampling, field sampling and `mod` (exact `rem_euclid`
+//! register-array round-trip, no argument `Vec`). V3 P2 slice 5
+//! inlined the rest of the common set: length/distance/dot/
+//! normalize/rotate, hsv, luminance, round, glow and the SDF
+//! shapes + smooth union. Only the noise family
+//! (noise/fbm/ridged/worley/curl/domain_warp/random — exact
+//! hash semantics), palette sampling, field sampling and `mod`
+//! (exact `rem_euclid`
 //! semantics) call host functions that reuse the exact VM
 //! implementation, so results match the CPU backend within the
 //! documented differential tolerance (1e-4 max channel difference;
@@ -793,6 +796,14 @@ impl Emitter<'_, '_> {
         self.fb.ins().select(a_more, a, not_a)
     }
 
+    /// sqrt(x*x + y*y): VM `hypot` within a few ulp.
+    fn hypot_value(&mut self, x: Value, y: Value) -> Value {
+        let xx = self.fb.ins().fmul(x, x);
+        let yy = self.fb.ins().fmul(y, y);
+        let sum = self.fb.ins().fadd(xx, yy);
+        self.fb.ins().sqrt(sum)
+    }
+
     fn emit(&mut self, instr: Instr) -> Result<()> {
         match instr {
             Instr::ConstFloat(reg, value) => {
@@ -1149,6 +1160,236 @@ impl Emitter<'_, '_> {
                 let result = self.fb.ins().trunc(x);
                 self.store_splat(out, result);
             }
+
+            27 => {
+                // round: half away from zero (Rust f32::round).
+                let x = lane0(self, 0);
+                let abs = self.fb.ins().fabs(x);
+                let half = self.fconst(0.5);
+                let shifted = self.fb.ins().fadd(abs, half);
+                let whole = self.fb.ins().floor(shifted);
+                let one = self.fconst(1.0);
+                let sign = self.fb.ins().fcopysign(one, x);
+                let result = self.fb.ins().fmul(sign, whole);
+                self.store_splat(out, result);
+            }
+            5 => {
+                // length: xy hypot (legacy VM semantics).
+                let a = self.load_reg(args[0]);
+                let result = self.hypot_value(a[0], a[1]);
+                self.store_splat(out, result);
+            }
+            33 => {
+                // distance
+                let a = self.load_reg(args[0]);
+                let b = self.load_reg(args[1]);
+                let dx = self.fb.ins().fsub(a[0], b[0]);
+                let dy = self.fb.ins().fsub(a[1], b[1]);
+                let result = self.hypot_value(dx, dy);
+                self.store_splat(out, result);
+            }
+            31 => {
+                // dot: all four lanes (w is 0 for vec2/vec3).
+                let a = self.load_reg(args[0]);
+                let b = self.load_reg(args[1]);
+                let mut sum = self.fb.ins().fmul(a[0], b[0]);
+                for lane in 1..4 {
+                    let term = self.fb.ins().fmul(a[lane], b[lane]);
+                    sum = self.fb.ins().fadd(sum, term);
+                }
+                self.store_splat(out, sum);
+            }
+            32 => {
+                // normalize: xyz / max(len, 1e-9), w = 0.
+                let a = self.load_reg(args[0]);
+                let mut sum = self.fb.ins().fmul(a[0], a[0]);
+                for lane in 1..3 {
+                    let term = self.fb.ins().fmul(a[lane], a[lane]);
+                    sum = self.fb.ins().fadd(sum, term);
+                }
+                let len = self.fb.ins().sqrt(sum);
+                let epsilon = self.fconst(1e-9);
+                let len = self.max_value(len, epsilon);
+                let zero = self.fconst(0.0);
+                let x = self.fb.ins().fdiv(a[0], len);
+                let y = self.fb.ins().fdiv(a[1], len);
+                let z = self.fb.ins().fdiv(a[2], len);
+                self.store_reg(out, [x, y, z, zero]);
+            }
+            34 => {
+                // rotate(p, angle): scalar host sin/cos, inline mix.
+                let a = self.load_reg(args[0]);
+                let angle = lane0(self, 1);
+                let sin = self.call_scalar("pf_sin", &[angle]);
+                let cos = self.call_scalar("pf_cos", &[angle]);
+                let x_cos = self.fb.ins().fmul(a[0], cos);
+                let y_sin = self.fb.ins().fmul(a[1], sin);
+                let x = self.fb.ins().fsub(x_cos, y_sin);
+                let x_sin = self.fb.ins().fmul(a[0], sin);
+                let y_cos = self.fb.ins().fmul(a[1], cos);
+                let y = self.fb.ins().fadd(x_sin, y_cos);
+                let zero = self.fconst(0.0);
+                self.store_reg(out, [x, y, zero, zero]);
+            }
+            22 => {
+                // luminance
+                let a = self.load_reg(args[0]);
+                let wr = self.fconst(0.2126);
+                let wg = self.fconst(0.7152);
+                let wb = self.fconst(0.0722);
+                let r = self.fb.ins().fmul(wr, a[0]);
+                let g = self.fb.ins().fmul(wg, a[1]);
+                let b = self.fb.ins().fmul(wb, a[2]);
+                let partial = self.fb.ins().fadd(r, g);
+                let result = self.fb.ins().fadd(partial, b);
+                self.store_splat(out, result);
+            }
+            24 => {
+                // hsv(h, s, v): VM formula, sector via selects.
+                let h_in = lane0(self, 0);
+                let s_in = lane0(self, 1);
+                let v = lane0(self, 2);
+                let h_floor = self.fb.ins().floor(h_in);
+                let h_frac = self.fb.ins().fsub(h_in, h_floor);
+                let six = self.fconst(6.0);
+                let h = self.fb.ins().fmul(h_frac, six);
+                let zero = self.fconst(0.0);
+                let one = self.fconst(1.0);
+                let s = self.clamp_value(s_in, zero, one);
+                let i = self.fb.ins().floor(h);
+                let f = self.fb.ins().fsub(h, i);
+                let one_minus_s = self.fb.ins().fsub(one, s);
+                let p = self.fb.ins().fmul(v, one_minus_s);
+                let s_f = self.fb.ins().fmul(s, f);
+                let q_factor = self.fb.ins().fsub(one, s_f);
+                let q = self.fb.ins().fmul(v, q_factor);
+                let one_minus_f = self.fb.ins().fsub(one, f);
+                let s_t = self.fb.ins().fmul(s, one_minus_f);
+                let t_factor = self.fb.ins().fsub(one, s_t);
+                let t = self.fb.ins().fmul(v, t_factor);
+                // Sectors 0..5: (v,t,p) (q,v,p) (p,v,t) (p,q,v)
+                // (t,p,v) (v,p,q). NaN h falls through to sector 5
+                // shape with NaN components, as in the VM.
+                let sectors = [
+                    [v, t, p],
+                    [q, v, p],
+                    [p, v, t],
+                    [p, q, v],
+                    [t, p, v],
+                    [v, p, q],
+                ];
+                let mut rgb = sectors[5];
+                for sector in (0..5).rev() {
+                    let bound = self.fconst(sector as f32 + 1.0);
+                    let cond = self.fb.ins().fcmp(FloatCC::LessThan, i, bound);
+                    for lane in 0..3 {
+                        rgb[lane] = self.fb.ins().select(cond, sectors[sector][lane], rgb[lane]);
+                    }
+                }
+                self.store_reg(out, [rgb[0], rgb[1], rgb[2], one]);
+            }
+            39 => {
+                // glow(d, radius): exp(-|d| / max(radius, 1e-6)).
+                let d = lane0(self, 0);
+                let radius = lane0(self, 1);
+                let epsilon = self.fconst(1e-6);
+                let radius = self.max_value(radius, epsilon);
+                let abs = self.fb.ins().fabs(d);
+                let ratio = self.fb.ins().fdiv(abs, radius);
+                let negated = self.fb.ins().fneg(ratio);
+                let result = self.call_scalar("pf_exp", &[negated]);
+                self.store_splat(out, result);
+            }
+            40 => {
+                // sd_circle(p, r)
+                let a = self.load_reg(args[0]);
+                let r = lane0(self, 1);
+                let len = self.hypot_value(a[0], a[1]);
+                let result = self.fb.ins().fsub(len, r);
+                self.store_splat(out, result);
+            }
+            41 => {
+                // sd_box(p, half)
+                let a = self.load_reg(args[0]);
+                let b = self.load_reg(args[1]);
+                let abs_x = self.fb.ins().fabs(a[0]);
+                let dx = self.fb.ins().fsub(abs_x, b[0]);
+                let abs_y = self.fb.ins().fabs(a[1]);
+                let dy = self.fb.ins().fsub(abs_y, b[1]);
+                let zero = self.fconst(0.0);
+                let ox = self.max_value(dx, zero);
+                let oy = self.max_value(dy, zero);
+                let outside = self.hypot_value(ox, oy);
+                let inner = self.max_value(dx, dy);
+                let inner = self.min_value(inner, zero);
+                let result = self.fb.ins().fadd(outside, inner);
+                self.store_splat(out, result);
+            }
+            42 => {
+                // sd_ring(p, radius, width)
+                let a = self.load_reg(args[0]);
+                let radius = lane0(self, 1);
+                let width = lane0(self, 2);
+                let len = self.hypot_value(a[0], a[1]);
+                let ring = self.fb.ins().fsub(len, radius);
+                let abs = self.fb.ins().fabs(ring);
+                let result = self.fb.ins().fsub(abs, width);
+                self.store_splat(out, result);
+            }
+            43 => {
+                // sd_segment(p, a, b, width)
+                let p = self.load_reg(args[0]);
+                let a = self.load_reg(args[1]);
+                let b = self.load_reg(args[2]);
+                let width = lane0(self, 3);
+                let pa_x = self.fb.ins().fsub(p[0], a[0]);
+                let pa_y = self.fb.ins().fsub(p[1], a[1]);
+                let ba_x = self.fb.ins().fsub(b[0], a[0]);
+                let ba_y = self.fb.ins().fsub(b[1], a[1]);
+                let dot_pa = self.fb.ins().fmul(pa_x, ba_x);
+                let dot_pa_y = self.fb.ins().fmul(pa_y, ba_y);
+                let numerator = self.fb.ins().fadd(dot_pa, dot_pa_y);
+                let ba_xx = self.fb.ins().fmul(ba_x, ba_x);
+                let ba_yy = self.fb.ins().fmul(ba_y, ba_y);
+                let denom = self.fb.ins().fadd(ba_xx, ba_yy);
+                let epsilon = self.fconst(1e-9);
+                let denom = self.max_value(denom, epsilon);
+                let ratio = self.fb.ins().fdiv(numerator, denom);
+                let zero = self.fconst(0.0);
+                let one = self.fconst(1.0);
+                let h = self.clamp_value(ratio, zero, one);
+                let proj_x = self.fb.ins().fmul(ba_x, h);
+                let dx = self.fb.ins().fsub(pa_x, proj_x);
+                let proj_y = self.fb.ins().fmul(ba_y, h);
+                let dy = self.fb.ins().fsub(pa_y, proj_y);
+                let len = self.hypot_value(dx, dy);
+                let result = self.fb.ins().fsub(len, width);
+                self.store_splat(out, result);
+            }
+            45 => {
+                // sdf_smooth_union(a, b, k)
+                let a = lane0(self, 0);
+                let b = lane0(self, 1);
+                let k_in = lane0(self, 2);
+                let epsilon = self.fconst(1e-6);
+                let k = self.max_value(k_in, epsilon);
+                let delta = self.fb.ins().fsub(b, a);
+                let half = self.fconst(0.5);
+                let scaled = self.fb.ins().fmul(half, delta);
+                let ratio = self.fb.ins().fdiv(scaled, k);
+                let h_raw = self.fb.ins().fadd(half, ratio);
+                let zero = self.fconst(0.0);
+                let one = self.fconst(1.0);
+                let h = self.clamp_value(h_raw, zero, one);
+                let one_minus_h = self.fb.ins().fsub(one, h);
+                let b_part = self.fb.ins().fmul(b, one_minus_h);
+                let a_part = self.fb.ins().fmul(a, h);
+                let blend = self.fb.ins().fadd(b_part, a_part);
+                let h_curve = self.fb.ins().fmul(h, one_minus_h);
+                let correction = self.fb.ins().fmul(k, h_curve);
+                let result = self.fb.ins().fsub(blend, correction);
+                self.store_splat(out, result);
+            }
             _ => {
                 self.call_host(
                     "pf_builtin",
@@ -1358,6 +1599,32 @@ mod tests {
         assert_jit_matches_vm(include_str!("../examples/warp.pf"), "warp");
         // Multi-layer blend/opacity, for loop, random builtin.
         assert_jit_matches_vm(include_str!("../examples/aurora.pf"), "aurora");
+    }
+
+    /// V3 P2 slice 5: JIT 2D parity over the P2 feature set —
+    /// vec4/matrices/int, structs/arrays, match/while/break/
+    /// continue, multi-layer blend + palette + simulation field
+    /// + effects, and particles (host post on both backends).
+    #[test]
+    fn jit_matches_vm_on_p2_examples() {
+        assert_jit_matches_vm(
+            include_str!("../examples/vec4-matrices.pf"),
+            "vec4-matrices",
+        );
+        assert_jit_matches_vm(
+            include_str!("../examples/structs-arrays.pf"),
+            "structs-arrays",
+        );
+        assert_jit_matches_vm(
+            include_str!("../examples/control-flow.pf"),
+            "control-flow-p2",
+        );
+        assert_jit_matches_vm(include_str!("../examples/gpu-parity.pf"), "gpu-parity");
+        assert_jit_matches_vm(
+            include_str!("../examples/galaxy-particles.pf"),
+            "galaxy-particles",
+        );
+        assert_jit_matches_vm(include_str!("../examples/nebula.pf"), "nebula");
     }
 
     #[test]

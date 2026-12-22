@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — V3 P2 slice 5: JIT 2D parity
+
+- Cranelift inline emission for the remaining common builtins:
+  length, distance, dot (4 lanes), normalize, rotate, hsv,
+  luminance, round (half away from zero), glow, sd_circle,
+  sd_box, sd_ring, sd_segment, sdf_smooth_union. Only the
+  noise family (noise/fbm/ridged/worley/curl/domain_warp/
+  random — exact hash semantics), palette/field sampling and
+  mod still call the shared VM host implementation.
+- Differential vs VM (<=1e-4) over every builtin, all blend
+  modes, effects, palettes, simulation fields, particles and
+  the P2 examples (vec4-matrices, structs-arrays, control-flow,
+  gpu-parity, nebula).
+
 ## Unreleased — V3 P2 slice 4: full 2D GPU parity
 
 - WGSL emitter rewritten: all layers with blend modes/opacity
