@@ -1613,6 +1613,12 @@ pub fn builtin_names() -> Vec<&'static str> {
     BUILTINS.iter().map(|(name, _, _)| *name).collect()
 }
 
+/// Builtin signatures for tooling (LSP completion/hover/signature
+/// help): (name, min_args, max_args), in bytecode-table order.
+pub fn builtin_signatures() -> Vec<(&'static str, usize, usize)> {
+    BUILTINS.to_vec()
+}
+
 fn builtin_return_type(name: &str, arg_types: &[Type]) -> Type {
     match name {
         "vec2" | "rotate" | "curl" | "domain_warp" => Type::Vec2,

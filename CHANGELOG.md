@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Full PrismScript LSP (`prismforge lsp`, stdio JSON-RPC): document
+  tracking with diagnostics, hover with builtin/user signatures,
+  completion (keywords, builtins, user symbols), go-to-definition,
+  document symbols, references, rename, formatting, and signature
+  help; unknown methods return JSON-RPC -32601
+
 ## 1.0.0 — PrismForge V2 Milestone 9 (Studio) + full V2 plan
 
 - PrismForge Studio at /studio: code editor, live compile/render

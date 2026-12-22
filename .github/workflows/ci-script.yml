@@ -76,6 +76,122 @@ jobs:
           cd $GITHUB_WORKSPACE
           printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | ./target/release/prismforge lsp | head -c 300; echo
           ls -lh output/script output/script/images
+      - name: LSP smoke test (full JSON-RPC session)
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+
+          sample = """param scale: float = 2.0 range(0.0, 4.0);
+          const gain = 1.5;
+          fn wave(p: vec2, amp: float) -> float {
+              return sin(p.x * scale) * amp * gain;
+          }
+          material plaster { base_color #E8DCC8; roughness 0.8; }
+          scene "Demo" {
+              resolution 640 x 360;
+              layer main {
+            let t = wave(uv, 0.5);
+                  color = mix(#000000, #FFFFFF, t + fbm(uv));
+              }
+              export "demo.png";
+          }
+          """
+          uri = "file:///demo.pf"
+
+          def pos(needle, offset=0):
+              for line, text in enumerate(sample.splitlines()):
+                  col = text.find(needle)
+                  if col >= 0:
+                      return {"line": line, "character": col + offset}
+              raise AssertionError(f"{needle!r} not in sample")
+
+          def req(id_, method, params):
+              return {"jsonrpc": "2.0", "id": id_, "method": method, "params": params}
+
+          def note(method, params):
+              return {"jsonrpc": "2.0", "method": method, "params": params}
+
+          doc = {"textDocument": {"uri": uri}}
+          messages = [
+              req(1, "initialize", {}),
+              note("initialized", {}),
+              note("textDocument/didOpen", {"textDocument": {
+                  "uri": uri, "languageId": "prismscript", "version": 1,
+                  "text": sample}}),
+              req(2, "textDocument/completion",
+                  {**doc, "position": pos("wave(uv", 1)}),
+              req(3, "textDocument/definition",
+                  {**doc, "position": pos("wave(uv", 1)}),
+              req(4, "textDocument/documentSymbol", doc),
+              req(5, "textDocument/references",
+                  {**doc, "position": pos("wave(uv", 1),
+                   "context": {"includeDeclaration": True}}),
+              req(6, "textDocument/rename",
+                  {**doc, "position": pos("scale)", 1), "newName": "zoom"}),
+              req(7, "textDocument/formatting",
+                  {**doc, "options": {"tabSize": 4, "insertSpaces": True}}),
+              req(8, "textDocument/signatureHelp",
+                  {**doc, "position": pos("wave(uv, ", len("wave(uv, "))}),
+              req(9, "textDocument/hover",
+                  {**doc, "position": pos("fbm(uv", 1)}),
+              req(10, "textDocument/codeAction", doc),
+              req(11, "shutdown", {}),
+              note("exit", {}),
+          ]
+          payload = b"".join(
+              b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+              for body in (json.dumps(m).encode() for m in messages))
+          proc = subprocess.run(["./target/release/prismforge", "lsp"],
+                                input=payload, capture_output=True, timeout=60)
+          assert proc.returncode == 0, proc.stderr.decode()
+
+          responses, notifications = {}, []
+          out = proc.stdout
+          while out:
+              header, _, rest = out.partition(b"\r\n\r\n")
+              length = int(header.split(b":")[1])
+              message = json.loads(rest[:length])
+              out = rest[length:]
+              if "id" in message:
+                  responses[message["id"]] = message
+              else:
+                  notifications.append(message)
+
+          caps = responses[1]["result"]["capabilities"]
+          for key in ["textDocumentSync", "hoverProvider", "completionProvider",
+                      "definitionProvider", "documentSymbolProvider",
+                      "referencesProvider", "renameProvider",
+                      "documentFormattingProvider", "signatureHelpProvider"]:
+              assert key in caps, f"missing capability {key}"
+          diags = [n for n in notifications
+                   if n["method"] == "textDocument/publishDiagnostics"]
+          assert diags and diags[0]["params"]["diagnostics"] == [], diags
+          labels = {item["label"]: item for item in responses[2]["result"]}
+          for label in ["fbm", "wave", "scale", "main", "scene"]:
+              assert label in labels, f"missing completion {label}"
+          assert labels["fbm"]["detail"] == "fbm(p, [octaves])"
+          definition = responses[3]["result"]
+          assert definition["range"]["start"] == {"line": 2, "character": 3}, definition
+          names = [s["name"] for s in responses[4]["result"]]
+          for name in ["scale", "wave", "plaster", "Demo", "main"]:
+              assert name in names, f"missing symbol {name}: {names}"
+          assert len(responses[5]["result"]) == 2, responses[5]
+          edits = responses[6]["result"]["changes"][uri]
+          assert len(edits) == 2 and all(e["newText"] == "zoom" for e in edits), edits
+          formatting = responses[7]["result"]
+          assert len(formatting) == 1, formatting
+          assert "        let t = wave(uv, 0.5);" in formatting[0]["newText"]
+          help_ = responses[8]["result"]
+          assert help_["signatures"][0]["label"].startswith("fn wave("), help_
+          assert help_["activeParameter"] == 1, help_
+          hover = responses[9]["result"]["contents"]["value"]
+          assert "fbm(p, [octaves])" in hover, hover
+          assert responses[10]["error"]["code"] == -32601, responses[10]
+          assert responses[11]["result"] is None, responses[11]
+          print("LSP smoke OK: capabilities, diagnostics, completion, "
+                "definition, symbols, references, rename, formatting, "
+                "signatureHelp, hover, -32601, shutdown")
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: prismforge-script
