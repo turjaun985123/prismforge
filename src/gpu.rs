@@ -193,15 +193,13 @@ async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
         info.name, info.backend, info.device_type
     );
     let (device, queue) = adapter
-        .request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("prismforge"),
-                required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::default(),
-                ..Default::default()
-            },
-        )
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("prismforge"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::default(),
+            ..Default::default()
+        })
         .await?;
 
     let pixel_count = (uniforms.width * uniforms.height) as usize;
