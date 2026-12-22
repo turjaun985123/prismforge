@@ -543,8 +543,8 @@ pub struct SimSpec {
 /// (albedo reuses StoreColor).
 #[derive(Clone, Debug, Default)]
 pub struct TextureProgram {
-    instrs: Vec<Instr>,
-    registers: u16,
+    pub(crate) instrs: Vec<Instr>,
+    pub(crate) registers: u16,
     has_height: bool,
     has_albedo: bool,
 }
@@ -3740,6 +3740,12 @@ pub fn print_ir(program: &Program) -> String {
             ));
         }
     }
+    let hir = crate::compiler::hir::lower(program);
+    out.push_str(&format!("{}\n", hir.summary()));
+    out.push_str(&format!(
+        "{}\n",
+        crate::compiler::hir::verify(program).summary()
+    ));
     for layer in &program.layers {
         out.push_str(&format!(
             "layer {} blend={} opacity={} registers={}\n",
@@ -3834,6 +3840,9 @@ pub struct OptimizeReport {
     pub before: usize,
     pub after: usize,
     pub passes: Vec<PassStats>,
+    /// Typed HIR/CFG summary + verifier verdict (V3 P1 slice 3).
+    pub hir_summary: String,
+    pub hir_verify: String,
 }
 
 impl OptimizeReport {
@@ -3848,6 +3857,7 @@ impl OptimizeReport {
                 pass.name, pass.before, pass.after, pass.changed
             ));
         }
+        out.push_str(&format!("  {}\n  {}\n", self.hir_summary, self.hir_verify));
         out
     }
 }
@@ -5156,11 +5166,16 @@ pub fn optimize_with_report(program: &mut Program, level: u8) -> OptimizeReport 
             }
         }
     }
+    let hir = crate::compiler::hir::lower(program);
+    let verify = crate::compiler::hir::verify(program);
+    debug_assert!(verify.is_ok(), "HIR verifier: {:?}", verify.errors);
     OptimizeReport {
         level,
         before,
         after: instruction_count(program),
         passes,
+        hir_summary: hir.summary(),
+        hir_verify: verify.summary(),
     }
 }
 

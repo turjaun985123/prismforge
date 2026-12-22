@@ -59,7 +59,10 @@ jobs:
           ./target/release/prismforge ast examples/first.pf | head -5
           ./target/release/prismforge ir examples/warp.pf --optimized | head -8
           ./target/release/prismforge ir examples/aurora.pf --optimized -O3 | head -14
-          ./target/release/prismforge optimize-report examples/aurora.pf -O2
+          ./target/release/prismforge optimize-report examples/aurora.pf -O2 | tee /tmp/opt-report.txt
+          grep -q "hir:" /tmp/opt-report.txt
+          grep -q "hir-verify: ok" /tmp/opt-report.txt
+          ./target/release/prismforge ir examples/aurora.pf | grep -m1 "hir-verify: ok"
           ./target/release/prismforge optimize-report examples/textured-marble.pf -O3
           ./target/release/prismforge disassemble output/script/warp.pfc | head -8
           ./target/release/prismforge inspect examples/nebula.pf

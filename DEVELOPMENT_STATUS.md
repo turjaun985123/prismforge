@@ -9,6 +9,13 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P1 slice 3: typed HIR/CFG (landed)
+Shared CFG (blocks/edges/dominators) + typed HIR (inferred
+register types, layer + texture streams) + verifier (structural
+hard errors, definite-assignment warnings), surfaced in
+`ir`/`optimize-report`. Backends keep consuming the same Instr
+stream — documented lowering boundary, no rewrite.
+
 ### V3 P1 slice 2: module graph + incremental cache (landed)
 Namespaces/aliases/`pub` visibility/re-exports, E1001 diagnostics
 with original file:line, bounded content-hash cache (parsed

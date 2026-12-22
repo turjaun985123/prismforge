@@ -53,7 +53,8 @@ version bump when milestone-worthy.
   `src/similarity.rs`, `src/export.rs`, `src/serve.rs` gallery/Studio,
   `src/gpu.rs` wgpu ports, `src/script.rs` PrismScript compiler+VM
   facade, `src/compiler/` shared frontend (source/lexer/
-  diagnostics/symbols/types) used by compiler + `src/lsp.rs`,
+  diagnostics/symbols/types/modules/hir/cfg) used by compiler +
+  `src/lsp.rs`,
   `examples/*.pf`, `docs/`, `editors/`
   VS Code grammar, `skills/prismforge/` this skill (repo copy).
 

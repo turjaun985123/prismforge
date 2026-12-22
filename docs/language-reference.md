@@ -146,7 +146,7 @@ and rejected for .pfc inputs, duplicate --param is an error),
 render (.pf/.pfc), ir [--optimized] [-O0..-O3], optimize-report
 [-O0..-O3] (per-pass stats: O1 copy-prop/fold/simplify/branch-simplify,
 O2 + SCCP/unreachable/CSE/CFG-DCE incl. texture programs, O3 + small
-loop unroll/register compaction; O0 identity/validation), tokens, ast, disassemble,
+loop unroll/register compaction; O0 identity/validation; typed HIR/CFG summary + verifier verdict in ir/optimize-report), tokens, ast, disassemble,
 inspect, params, explain, fmt, lint, debug --pixel, profile,
 emit-wgsl, watch, init/build/clean/package, sweep, compile-dir, lsp
 (shared compiler frontend: resolved-symbol definition/references/

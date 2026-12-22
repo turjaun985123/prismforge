@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — V3 P1 slice 3: typed HIR/CFG + verifier
+
+- `src/compiler/cfg.rs`: shared control-flow graph over register
+  IR (basic blocks, successor/predecessor edges, reachability,
+  immediate dominators). `src/compiler/hir.rs`: typed HIR view —
+  every register gets an inferred type (float/vec2/vec3/color/
+  bool) via fixpoint over the CFG, for layer and material
+  texture streams.
+- HIR/CFG verifier: jump targets, register bounds, builtin
+  ids/arity, palette indices and output stores are hard errors;
+  possibly-undefined reads (definite-assignment must-analysis)
+  and unreachable blocks are reported. It runs in
+  `optimize-report`/`ir` output and as a debug assertion after
+  optimization; optimizer output verifies at O0-O3 (tested), and
+  hand-corrupted IR is rejected (tested).
+- Backend boundary documented: CPU VM, WGSL emitter and Cranelift
+  JIT all consume the same `Instr` stream the HIR describes;
+  the typed HIR + verifier is their shared contract. No backend
+  rewrite for its own sake; `.pfc` v3 unchanged.
+
 ## Unreleased — V3 P1 slice 2: module graph + incremental cache
 
 - Real modules (`src/compiler/modules.rs`): `import "lib/x.pf";`

@@ -293,7 +293,7 @@ validate/metadata/contact-sheet/compare, check/compile/run, ir/tokens/
 ast/disassemble/inspect/params, explain/fmt/lint/debug, profile/bench/
 optimize-report (per-pass O0-O3 statistics; O1 fold/simplify/copy-prop,
 O2 + SCCP/CSE/CFG-DCE/unreachable, O3 + loop unroll/register compaction;
-texture programs optimized too),
+texture programs optimized too; `ir`/`optimize-report` also print the typed HIR/CFG summary and verifier verdict),
 emit-wgsl, watch/sweep/compile-dir, init/build/clean/package,
 serve/lsp/doctor. Run `prismforge <command> --help` for flags.
 
