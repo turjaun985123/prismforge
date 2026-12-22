@@ -3022,7 +3022,7 @@ impl<'a> Compiler<'a> {
                 // Mutable vars get their own registers so += does
                 // not clobber the initializer's registers;
                 // aggregates always copy (value semantics).
-                let reg = if *mutable || ty.width(self.structs) > 1 {
+                let reg = if *mutable || ty.is_aggregate() || ty.width(self.structs) > 1 {
                     let own = self.alloc_n(ty.width(self.structs));
                     self.copy_regs(own, reg, ty.width(self.structs));
                     own
@@ -3770,7 +3770,7 @@ impl<'a> Compiler<'a> {
                 if !rest.is_empty() {
                     return Err(self.error(span, "E0402", "cannot assign through a vector lane"));
                 }
-                self.assign_lanes(span, reg, ty, field, op, value.0, value.1)
+                self.assign_lanes(span, reg, ty, field, op, value)
             }
             (
                 Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color,
@@ -3791,8 +3791,7 @@ impl<'a> Compiler<'a> {
                         ty,
                         &lane.to_string(),
                         op,
-                        value.0,
-                        value.1,
+                        value,
                     );
                 }
                 let clamped = self.clamp_index(*index_reg, lanes);
@@ -3802,7 +3801,7 @@ impl<'a> Compiler<'a> {
                     let next = self.instrs.len();
                     self.instrs.push(Instr::JumpIfFalse(is_lane, 0));
                     let name = "xyzw".chars().nth(lane as usize).expect("lane");
-                    self.assign_lanes(span, reg, ty, &name.to_string(), op, value.0, value.1)?;
+                    self.assign_lanes(span, reg, ty, &name.to_string(), op, value)?;
                     end_jumps.push(self.instrs.len());
                     self.instrs.push(Instr::Jump(0));
                     let after = self.instrs.len();
@@ -3831,8 +3830,7 @@ impl<'a> Compiler<'a> {
         ty: Type,
         field: &str,
         op: &str,
-        value_reg: u16,
-        value_ty: Type,
+        value: (u16, Type),
     ) -> Result<()> {
         let lanes = parse_swizzle(field).ok_or_else(|| {
             self.error(
@@ -3883,8 +3881,8 @@ impl<'a> Compiler<'a> {
         };
         let computed = match op {
             "=" => {
-                self.check_assignable(span, value_ty_expected, value_ty, "lane assignment")?;
-                value_reg
+                self.check_assignable(span, value_ty_expected, value.1, "lane assignment")?;
+                value.0
             }
             compound => {
                 let binary_op = match compound {
@@ -3899,8 +3897,8 @@ impl<'a> Compiler<'a> {
                     binary_op,
                     current,
                     value_ty_expected,
-                    value_reg,
-                    value_ty,
+                    value.0,
+                    value.1,
                 )?;
                 self.check_assignable(span, value_ty_expected, result_ty, "lane assignment")?;
                 result_reg
