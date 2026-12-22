@@ -162,8 +162,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 struct ScriptUniforms {
     width: u32,
     height: u32,
-    seed: u32,
-    _pad: u32,
+    seed_lo: u32,
+    seed_hi: u32,
+    field_res: u32,
+    time: f32,
+    frame: f32,
+    fps: f32,
+    background: [f32; 4],
 }
 
 /// wgpu version the pipeline-cache key is bound to; bump with
@@ -443,6 +448,7 @@ impl GpuContext {
             settings.width,
             settings.height,
             true,
+            None,
         )
         .await
     }
@@ -461,22 +467,44 @@ impl GpuContext {
                 return Err(error);
             }
         };
+        let field = program
+            .simulation
+            .as_ref()
+            .map(crate::script::simulate_field);
         let uniforms = ScriptUniforms {
             width: program.width,
             height: program.height,
-            seed: program.seed as u32,
-            _pad: 0,
+            seed_lo: program.seed as u32,
+            seed_hi: (program.seed >> 32) as u32,
+            field_res: program.simulation.as_ref().map_or(0, |s| s.resolution),
+            time: 0.0,
+            frame: 0.0,
+            fps: 0.0,
+            background: [
+                program.background[0],
+                program.background[1],
+                program.background[2],
+                1.0,
+            ],
         };
         let ir_hash = crate::script::program_ir_hash(program);
-        self.dispatch(
-            &wgsl,
-            ir_hash,
-            bytemuck::bytes_of(&uniforms),
-            program.width,
-            program.height,
-            false,
-        )
-        .await
+        let dummy = [0.0f32];
+        let mut framebuffer = self
+            .dispatch(
+                &wgsl,
+                ir_hash,
+                bytemuck::bytes_of(&uniforms),
+                program.width,
+                program.height,
+                false,
+                Some(field.as_deref().unwrap_or(&dummy)),
+            )
+            .await?;
+        // Effects/particles: same host post-processing as CPU.
+        crate::script::apply_post(program, &mut framebuffer);
+        *self.last_good.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(framebuffer.clone());
+        Ok(framebuffer)
     }
 
     pub fn render_design_blocking(
@@ -496,6 +524,7 @@ impl GpuContext {
     /// shader: uniform=0/storage=1; script WGSL: storage=0/
     /// uniform=1). On success the framebuffer becomes the
     /// last-good preview; on any error it is left untouched.
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch(
         &self,
         wgsl: &str,
@@ -504,9 +533,10 @@ impl GpuContext {
         width: u32,
         height: u32,
         uniform_first: bool,
+        field: Option<&[f32]>,
     ) -> Result<Framebuffer> {
         match self
-            .dispatch_inner(wgsl, ir_hash, uniforms, width, height, uniform_first)
+            .dispatch_inner(wgsl, ir_hash, uniforms, width, height, uniform_first, field)
             .await
         {
             Ok(framebuffer) => {
@@ -526,6 +556,7 @@ impl GpuContext {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch_inner(
         &self,
         wgsl: &str,
@@ -534,6 +565,7 @@ impl GpuContext {
         width: u32,
         height: u32,
         uniform_first: bool,
+        field: Option<&[f32]>,
     ) -> Result<Framebuffer> {
         let device = &self.device;
         let queue = &self.queue;
@@ -596,21 +628,38 @@ impl GpuContext {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let field_buffer = field.map(|data| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("field"),
+                size: (data.len().max(1) * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, bytemuck::cast_slice(data));
+            buffer
+        });
         let layout = pipeline.get_bind_group_layout(0);
         let (uniform_binding, storage_binding) = if uniform_first { (0, 1) } else { (1, 0) };
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: uniform_binding,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: storage_binding,
+                resource: output_buffer.as_entire_binding(),
+            },
+        ];
+        if let Some(buffer) = &field_buffer {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 2,
+                resource: buffer.as_entire_binding(),
+            });
+        }
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("prismforge"),
             layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: uniform_binding,
-                    resource: uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: storage_binding,
-                    resource: output_buffer.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         });
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -851,5 +900,94 @@ mod tests {
             assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b));
         }
         assert_eq!(context.stats().errors, after.errors + 1);
+    }
+
+    /// CPU/GPU diff over the 2D corpus on llvmpipe (V3 P2 slice
+    /// 4): multi-layer blend, palettes, control flow, structs,
+    /// matrices, simulation field, effects. The WGSL noise port
+    /// is bit-exact in the hash, so diffs are float-rounding
+    /// level; tolerance 0.02 max channel diff is documented and
+    /// the measured max is printed.
+    #[test]
+    fn cpu_gpu_diff_corpus() {
+        let Ok(context) = GpuContext::new_blocking() else {
+            eprintln!("skipping GPU diff test: no adapter available");
+            return;
+        };
+        let sources: Vec<(&str, String)> = vec![
+            (
+                "vec4-matrices",
+                include_str!("../examples/vec4-matrices.pf").to_string(),
+            ),
+            (
+                "structs-arrays",
+                include_str!("../examples/structs-arrays.pf").to_string(),
+            ),
+            (
+                "control-flow",
+                include_str!("../examples/control-flow.pf").to_string(),
+            ),
+            (
+                "nebula-multilayer-palette-effects",
+                include_str!("../examples/nebula.pf").to_string(),
+            ),
+            (
+                "noise-family",
+                "scene \"t\" { resolution 128 x 72; seed 99; layer m { \
+                 let p = centered_uv * 2.0; \
+                 let n = ridged(p, 4) + worley(p * 1.5) * 0.3; \
+                 let c = curl(p); \
+                 color = hsv(fract(n * 0.5 + c.x * 0.1), 0.7, clamp(n, 0.0, 1.0)); } }"
+                    .to_string(),
+            ),
+            (
+                "simulation-field",
+                "scene \"t\" { resolution 128 x 72; seed 7; \
+                 simulation organic { resolution 64; iterations 200; feed 0.0545; kill 0.062; } \
+                 layer m { let f = sample_field(uv); \
+                 color = mix(#0A1030, #FFC857, clamp(f * 2.0, 0.0, 1.0)); } }"
+                    .to_string(),
+            ),
+            (
+                "blend-modes",
+                "scene \"t\" { resolution 128 x 72; background #202838; \
+                 layer a { color = hsv(uv.x, 0.8, 0.9); alpha = 0.7; } \
+                 layer b { blend overlay; opacity 0.6; color = hsv(uv.y, 0.6, 0.8); } \
+                 layer c { blend difference; color = rgb(uv.x * 0.4, 0.2, uv.y * 0.4); } }"
+                    .to_string(),
+            ),
+        ];
+        for (name, source) in sources {
+            let mut program = crate::script::compile(&source)
+                .unwrap_or_else(|error| panic!("{name} compiles: {error}"));
+            program.width = 128;
+            program.height = 72;
+            let cpu = crate::script::render_scaled(&program, 128, 72);
+            let gpu = context
+                .render_script_blocking(&program)
+                .unwrap_or_else(|error| panic!("{name} GPU render: {error}"));
+            assert_eq!(cpu.pixels.len(), gpu.pixels.len(), "{name}");
+            let mut max_diff = 0.0f32;
+            for (a, b) in cpu.pixels.iter().zip(gpu.pixels.iter()) {
+                max_diff = max_diff
+                    .max((a.r - b.r).abs())
+                    .max((a.g - b.g).abs())
+                    .max((a.b - b.b).abs());
+            }
+            eprintln!("cpu/gpu {name}: max channel diff {max_diff:.6}");
+            assert!(max_diff <= 0.02, "{name} max diff {max_diff} > 0.02");
+        }
+        // 3D is an explicit GPU error, never a silent fallback.
+        let program = crate::script::compile(
+            "material m { base_color #FF0000; } \
+             scene \"t\" { resolution 32 x 32; \
+             sphere orb { position vec3(0.0, 0.0, 0.0); radius 1.0; material m; } }",
+        );
+        if let Ok(program) = program {
+            let error = context
+                .render_script_blocking(&program)
+                .expect_err("3D must error on GPU");
+            assert!(error.to_string().contains("3D"), "{error}");
+        }
     }
 }

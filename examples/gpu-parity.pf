@@ -1,0 +1,47 @@
+// V3 P2 slice 4: full 2D GPU parity showcase.
+// Multi-layer blend modes over a background, a palette, a
+// simulation field, control flow and host effects — renders
+// the same on cpu, gpu (WGSL) and jit. Check the matrix with
+// `prismforge capabilities`.
+scene "gpu-parity" {
+    resolution 1280 x 720;
+    seed 2026;
+    background #0A0E1E;
+    palette dusk { #0A0E1E, #274060, #C86B4A, #F2C57C, #FFF3E0 }
+    simulation organic {
+        resolution 160;
+        iterations 600;
+        feed 0.0545;
+        kill 0.062;
+    }
+    layer field {
+        let f = sample_field(uv);
+        let n = fbm(centered_uv * 2.2 + f, octaves: 6);
+        color = gradient(dusk, clamp(n * 0.8 + f * 0.45, 0.0, 1.0));
+    }
+    layer rings {
+        blend screen;
+        opacity 0.75;
+        var glow_sum = 0.0;
+        var i = 0;
+        while i < 7 budget 16 {
+            glow_sum += glow(abs(length(centered_uv) - float(i) * 0.21), 0.03);
+            i += 1;
+        }
+        color = rgb(glow_sum * 0.9, glow_sum * 0.62, glow_sum * 0.35);
+        alpha = clamp(glow_sum, 0.0, 1.0);
+    }
+    layer cells {
+        blend overlay;
+        opacity 0.55;
+        let cell = int(floor(uv.x * 9.0)) + int(floor(uv.y * 5.0)) * 3;
+        var tint = #33415E;
+        match cell % 3 {
+            0 => { tint = #7C5CFF; }
+            1 => { tint = #2EE6A8; }
+            _ => { tint = #FFC857; }
+        }
+        color = tint;
+    }
+    effects { bloom(0.25); vignette(0.3); }
+}

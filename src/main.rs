@@ -131,6 +131,8 @@ enum Command {
     },
     /// Emit WGSL compute shader for a .pf program
     EmitWgsl { file: PathBuf },
+    /// Print the backend capability matrix (cpu/gpu/jit)
+    Capabilities,
     /// Watch a .pf file and re-render preview on save
     Watch {
         file: PathBuf,
@@ -478,6 +480,16 @@ fn main() -> Result<()> {
             output.as_deref(),
         ),
         Command::EmitWgsl { file } => script_emit_wgsl(&file),
+        Command::Capabilities => {
+            println!(
+                "{:<46} {:<10} {:<24} {}",
+                "feature", "cpu (VM)", "gpu (WGSL)", "jit"
+            );
+            for (feature, vm, gpu, jit) in prismforge::script::backend_capabilities() {
+                println!("{feature:<46} {vm:<10} {gpu:<24} {jit}");
+            }
+            Ok(())
+        }
         Command::Watch {
             file,
             resolution,

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — V3 P2 slice 4: full 2D GPU parity
+
+- WGSL emitter rewritten: all layers with blend modes/opacity
+  over the background, arbitrary control flow via a pc state
+  machine (same 1M instruction budget), palettes as generated
+  sampler functions, simulation field as a storage buffer
+  (host-computed), surface inputs as layer defaults.
+- Exact CPU noise port: SplitMix64 u64 hash emulated with
+  (lo, hi) u32 pairs — hash01 bit-identical; value noise,
+  fbm, ridged, worley, curl, domain warp, random ported with
+  the same formulas/seed offsets. Remaining builtins added
+  (rotate, sd_box/ring/segment, sdf_smooth_union) and edge
+  semantics matched (sign, fract, round, smoothstep,
+  normalize, pow, vec3(s)).
+- Effects/particles run as shared host post-processing after
+  GPU dispatch, identical to CPU/JIT. 3D scenes/material
+  textures are explicit errors in gpu mode (auto falls back).
+- `prismforge capabilities` prints the backend matrix from
+  the single table in code; docs table mirrors it.
+- CPU/GPU diff test over the 2D corpus on llvmpipe (max
+  channel diff <= 0.02, measured max printed). Example
+  `examples/gpu-parity.pf`.
+
 ## Unreleased — V3 P2 slice 3: match, bounded while, break/continue
 
 - `match` statement on int/float/bool with literal patterns,

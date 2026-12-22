@@ -82,6 +82,15 @@ are type-checked against centralized signatures (E0402 on wrong
 types, e.g. `sin(uv)`). Every layer must assign
 `color` a color value.
 
+## Backends
+
+Full 2D on cpu/gpu/jit: layers+blend+opacity, background,
+palettes, control flow, simulation fields, all builtins
+(WGSL emulates the SplitMix64 hash exactly), effects/particles
+as host post. 3D scenes/material textures: cpu only, explicit
+error on gpu/jit, `auto` falls back. `prismforge capabilities`
+prints the matrix from code.
+
 ## Standard library
 
 - Math: sin cos tan atan2 abs exp log sqrt pow min max clamp

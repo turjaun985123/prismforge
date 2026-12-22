@@ -9,6 +9,15 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P2 slice 4: full 2D GPU parity (landed)
+WGSL: multi-layer blend/opacity/background, pc state machine
+control flow, palettes, simulation field buffer, exact
+SplitMix64 noise port (u64 emulated), all builtins, host
+effects/particles post. 3D/material textures explicit GPU
+error, auto fallback. `prismforge capabilities` matrix from
+code. CPU/GPU corpus diff asserted on llvmpipe (<=0.02).
+Example `examples/gpu-parity.pf`.
+
 ### V3 P2 slice 3: control flow (landed)
 `match` (literal patterns, multi-pattern arms, required `_`),
 bounded `while cond budget N` (verifiable cap, continue

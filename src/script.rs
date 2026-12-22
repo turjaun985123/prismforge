@@ -9730,6 +9730,15 @@ fn render_scaled_inner(program: &Program, width: u32, height: u32) -> Framebuffe
     fb
 }
 
+/// Host post-processing shared by CPU/GPU/JIT renders:
+/// particles then effects, exactly as the CPU render does.
+pub fn apply_post(program: &Program, fb: &mut Framebuffer) {
+    if let Some(spec) = &program.particles {
+        splat_particles(fb, spec);
+    }
+    apply_effects(fb, &program.effects);
+}
+
 pub(crate) fn apply_effects(fb: &mut Framebuffer, effects: &[(String, f32)]) {
     for (name, value) in effects {
         match name.as_str() {
@@ -9881,75 +9890,229 @@ pub fn debug_pixel(program: &Program, x: u32, y: u32) -> String {
 // ---------------------------------------------------------------------------
 // WGSL code generation (supported subset; clear errors otherwise)
 // ---------------------------------------------------------------------------
+/// Backend capability matrix (V3 P2): single source of truth for
+/// the `prismforge capabilities` command and the docs table.
+/// Columns: feature, VM (cpu), WGSL (gpu), JIT.
+pub fn backend_capabilities() -> &'static [(&'static str, &'static str, &'static str, &'static str)]
+{
+    &[
+        ("2D layers + blend modes + opacity", "yes", "yes", "yes"),
+        ("background", "yes", "yes", "yes"),
+        ("all builtins (noise/fbm/ridged/worley/curl/warp)", "yes", "yes (exact hash port)", "yes"),
+        ("palettes", "yes", "yes", "yes"),
+        ("if/for/while/match/break/continue", "yes", "yes", "yes"),
+        ("vec4/mat3/mat4/structs/arrays/int", "yes", "yes", "yes"),
+        ("simulation fields (sample_field)", "yes", "yes (host field)", "yes"),
+        ("effects + particles", "yes", "yes (host post)", "yes (host post)"),
+        ("animation time/frame/fps", "planned", "planned", "planned"),
+        ("3D scenes (objects/materials)", "yes", "no: explicit error", "no: explicit error"),
+        ("material textures", "yes", "no: explicit error", "no: explicit error"),
+        (".pfc v3 export", "yes", "n/a", "n/a"),
+    ]
+}
+
+/// WGSL prelude: exact ports of the CPU noise family. The CPU
+/// hash is SplitMix64 over u64; WGSL has no u64, so it is
+/// emulated with (lo, hi) u32 pairs — hash01 results are then
+/// bit-identical to the VM, and CPU/GPU diffs stay at float
+/// rounding level.
+const WGSL_PRELUDE: &str = "\
+struct U64 { lo: u32, hi: u32 }\n\
+fn u64_add(a: U64, b: U64) -> U64 { let lo = a.lo + b.lo; let carry = select(0u, 1u, lo < a.lo); return U64(lo, a.hi + b.hi + carry); }\n\
+fn u64_xor(a: U64, b: U64) -> U64 { return U64(a.lo ^ b.lo, a.hi ^ b.hi); }\n\
+fn u64_shr(a: U64, k: u32) -> U64 { return U64((a.lo >> k) | (a.hi << (32u - k)), a.hi >> k); }\n\
+fn mul32(a: u32, b: u32) -> U64 { let a0 = a & 0xffffu; let a1 = a >> 16u; let b0 = b & 0xffffu; let b1 = b >> 16u; let p0 = a0 * b0; let p1 = a0 * b1; let p2 = a1 * b0; let p3 = a1 * b1; let mid = (p0 >> 16u) + (p1 & 0xffffu) + (p2 & 0xffffu); return U64((p0 & 0xffffu) | (mid << 16u), p3 + (p1 >> 16u) + (p2 >> 16u) + (mid >> 16u)); }\n\
+fn u64_mul(a: U64, b: U64) -> U64 { let lo = mul32(a.lo, b.lo); return U64(lo.lo, lo.hi + a.lo * b.hi + a.hi * b.lo); }\n\
+fn mix64(x0: U64) -> U64 { var x = u64_add(x0, U64(0x7f4a7c15u, 0x9e3779b9u)); x = u64_mul(u64_xor(x, u64_shr(x, 30u)), U64(0x1ce4e5b9u, 0xbf58476du)); x = u64_mul(u64_xor(x, u64_shr(x, 27u)), U64(0x133111ebu, 0x94d049bbu)); return u64_xor(x, u64_shr(x, 31u)); }\n\
+fn i64_of(v: i32) -> U64 { return U64(bitcast<u32>(v), select(0u, 0xffffffffu, v < 0)); }\n\
+fn hash01(ix: i32, iy: i32, seed: U64) -> f32 { let h = mix64(u64_xor(u64_xor(seed, u64_mul(i64_of(ix), U64(0x7f4a7c15u, 0x9e3779b9u))), u64_mul(i64_of(iy), U64(0x27d4eb4fu, 0xc2b2ae3du)))); return f32(h.hi >> 8u) / 16777216.0; }\n\
+fn pf_seed() -> U64 { return U64(uniforms.seed_lo, uniforms.seed_hi); }\n\
+fn pf_lerp(a: f32, b: f32, t: f32) -> f32 { return a + (b - a) * t; }\n\
+fn value_noise(x: f32, y: f32, seed: U64) -> f32 { let ix = i32(floor(x)); let iy = i32(floor(y)); let fx = x - f32(ix); let fy = y - f32(iy); let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0); let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0); let a = hash01(ix, iy, seed); let b = hash01(ix + 1, iy, seed); let c = hash01(ix, iy + 1, seed); let d = hash01(ix + 1, iy + 1, seed); return pf_lerp(pf_lerp(a, b, ux), pf_lerp(c, d, ux), uy); }\n\
+fn pf_fbm(x: f32, y: f32, seed: U64, octaves: f32) -> f32 { let n = u32(clamp(octaves, 1.0, 12.0)); var sum = 0.0; var amp = 0.5; var norm = 0.0; var px = x; var py = y; for (var i = 0u; i < 12u; i++) { if (i >= n) { break; } let rx = px * 0.8 - py * 0.6; let ry = px * 0.6 + py * 0.8; sum += amp * value_noise(rx, ry, u64_add(seed, U64(i * 0x2545u, 0u))); norm += amp; px *= 2.03; py *= 2.03; amp *= 0.5; } return clamp(sum / max(norm, 0.00000011920929), 0.0, 1.0); }\n\
+fn pf_ridged(x: f32, y: f32, seed: U64, octaves: f32) -> f32 { let n = u32(clamp(octaves, 1.0, 12.0)); var sum = 0.0; var amp = 0.55; var norm = 0.0; var px = x; var py = y; for (var i = 0u; i < 12u; i++) { if (i >= n) { break; } let v = value_noise(px, py, u64_add(seed, U64(i * 0x9e37u, 0u))); let r = 1.0 - abs(2.0 * v - 1.0); sum += amp * r * r; norm += amp; px = px * 2.11 + 13.7; py = py * 2.11 + 7.3; amp *= 0.52; } return clamp(sum / max(norm, 0.00000011920929), 0.0, 1.0); }\n\
+fn pf_worley(x: f32, y: f32, seed: U64) -> f32 { let ix = i32(floor(x)); let iy = i32(floor(y)); var best = 3.4028235e38; for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) { let cx = ix + dx; let cy = iy + dy; let px = f32(cx) + hash01(cx, cy, seed); let py = f32(cy) + hash01(cx, cy, u64_xor(seed, U64(0xb529u, 0u))); let d = sqrt((x - px) * (x - px) + (y - py) * (y - py)); if (d < best) { best = d; } } } return best; }\n\
+fn pf_curl(x: f32, y: f32, seed: U64) -> vec2<f32> { let e = 0.08; let dx = pf_fbm(x + e, y, seed, 4.0) - pf_fbm(x - e, y, seed, 4.0); let dy = pf_fbm(x, y + e, seed, 4.0) - pf_fbm(x, y - e, seed, 4.0); return vec2<f32>(dy / (2.0 * e), -dx / (2.0 * e)); }\n\
+fn pf_warp(x: f32, y: f32, seed: U64, strength: f32) -> vec2<f32> { let qx = pf_fbm(x, y, seed, 4.0); let qy = pf_fbm(x + 5.2, y + 1.3, u64_xor(seed, U64(0x517cc1b7u, 0u)), 4.0); let rx = pf_fbm(x + strength * qx + 1.7, y + strength * qy + 9.2, u64_xor(seed, U64(0x27220a95u, 0u)), 4.0); let ry = pf_fbm(x + strength * qx + 8.3, y + strength * qy + 2.8, u64_xor(seed, U64(0x16566791u, 0u)), 4.0); return vec2<f32>(x + strength * (rx - 0.5) * 2.0, y + strength * (ry - 0.5) * 2.0); }\n\
+fn pf_hsv(h: f32, s: f32, v: f32) -> vec4<f32> { let hh = (h - floor(h)) * 6.0; let ss = clamp(s, 0.0, 1.0); let i = floor(hh); let f = hh - i; let p = v * (1.0 - ss); let q = v * (1.0 - ss * f); let t = v * (1.0 - ss * (1.0 - f)); var rgb = vec3<f32>(v, t, p); if (i == 1.0) { rgb = vec3<f32>(q, v, p); } else if (i == 2.0) { rgb = vec3<f32>(p, v, t); } else if (i == 3.0) { rgb = vec3<f32>(p, q, v); } else if (i == 4.0) { rgb = vec3<f32>(t, p, v); } else if (i == 5.0) { rgb = vec3<f32>(v, p, q); } return vec4<f32>(rgb, 1.0); }\n\
+fn pf_sign(x: f32) -> f32 { return select(-1.0, 1.0, x >= 0.0); }\n\
+fn pf_fract(x: f32) -> f32 { return x - trunc(x); }\n\
+fn pf_round(x: f32) -> f32 { return pf_sign(x) * floor(abs(x) + 0.5); }\n\
+fn pf_smoothstep(e0: f32, e1: f32, x: f32) -> f32 { let t = clamp((x - e0) / max(e1 - e0, 0.000000001), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }\n\
+fn pf_normalize(v: vec4<f32>) -> vec4<f32> { let len = max(sqrt(v.x * v.x + v.y * v.y + v.z * v.z), 0.000000001); return vec4<f32>(v.x / len, v.y / len, v.z / len, 0.0); }\n\
+fn pf_pow(x: f32, y: f32) -> f32 { if (x >= 0.0) { return pow(x, y); } let m = pow(-x, y); return select(m, -m, y == trunc(y) && (y % 2.0) != 0.0); }\n\
+fn pf_salt(x: f32) -> U64 { if (x <= 0.0) { return U64(0u, 0u); } let hi = u32(x / 4294967296.0); let lo = u32(x - f32(hi) * 4294967296.0); return U64(lo, hi); }\n\
+fn pf_blend(base: vec3<f32>, top: vec3<f32>, mode: u32, alpha: f32) -> vec3<f32> { var blended = top; if (mode == 1u) { blended = base + top; } else if (mode == 2u) { blended = vec3<f32>(1.0) - (vec3<f32>(1.0) - base) * (vec3<f32>(1.0) - top); } else if (mode == 3u) { blended = base * top; } else if (mode == 4u) { blended = vec3<f32>(select(1.0 - 2.0 * (1.0 - base.x) * (1.0 - top.x), 2.0 * base.x * top.x, base.x < 0.5), select(1.0 - 2.0 * (1.0 - base.y) * (1.0 - top.y), 2.0 * base.y * top.y, base.y < 0.5), select(1.0 - 2.0 * (1.0 - base.z) * (1.0 - top.z), 2.0 * base.z * top.z, base.z < 0.5)); } else if (mode == 5u) { blended = (vec3<f32>(1.0) - 2.0 * top) * base * base + 2.0 * top * base; } else if (mode == 6u) { blended = abs(base - top); } else if (mode == 7u) { blended = max(base, top); } else if (mode == 8u) { blended = min(base, top); } let a = clamp(alpha, 0.0, 1.0); return base + (blended - base) * a; }\n";
+
+fn blend_mode_code(blend: &str) -> u32 {
+    match blend {
+        "additive" => 1,
+        "screen" => 2,
+        "multiply" => 3,
+        "overlay" => 4,
+        "soft_light" | "soft-light" => 5,
+        "difference" => 6,
+        "lighten" => 7,
+        "darken" => 8,
+        _ => 0,
+    }
+}
+
+/// Emit the full 2D program as one WGSL compute shader (V3 P2
+/// slice 4): every layer with blend/opacity over the
+/// background, arbitrary control flow via a pc state machine,
+/// palettes as generated functions, simulation field as a
+/// storage buffer, exact CPU noise port. Effects/particles are
+/// host post-processing (same code as CPU/JIT). 3D scenes and
+/// material textures are explicit errors here (auto falls back).
 pub fn emit_wgsl(program: &Program) -> Result<String> {
-    if program.layers.len() != 1 {
+    if let Some(scene) = &program.scene3d
+        && !scene.objects.is_empty()
+    {
         bail!(
-            "WGSL backend supports exactly one layer (scene has {})",
-            program.layers.len()
+            "WGSL backend does not support 3D scenes ({} objects); use cpu/jit or auto",
+            scene.objects.len()
         );
     }
-    let layer = &program.layers[0];
     let mut body = String::new();
     body.push_str(
         "@group(0) @binding(0) var<storage, read_write> output: array<vec4<f32>>;\n\
-         struct Uniforms { width: u32, height: u32, seed: u32, _pad: u32 }\n\
+         struct Uniforms { width: u32, height: u32, seed_lo: u32, seed_hi: u32, field_res: u32, time: f32, frame: f32, fps: f32, background: vec4<f32> }\n\
          @group(0) @binding(1) var<uniform> uniforms: Uniforms;\n\
-         fn hash21(p: vec2<f32>) -> f32 { var q = fract(p * vec2<f32>(123.34, 456.21)); q += dot(q, q + 45.32); return fract(q.x * q.y); }\n\
-         fn vnoise(p: vec2<f32>) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), u.x), mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), u.x), u.y); }\n\
-         fn fbm(p: vec2<f32>, octaves: f32) -> f32 { var value = 0.0; var amp = 0.5; var q = p; for (var i = 0; i < 12; i++) { if (f32(i) >= octaves) { break; } value += amp * vnoise(q); q *= 2.03; amp *= 0.5; } return value; }\n\
-         fn pf_hsv(h: f32, s: f32, v: f32) -> vec4<f32> { let hh = (h - floor(h)) * 6.0; let ss = clamp(s, 0.0, 1.0); let i = floor(hh); let f = hh - i; let p = v * (1.0 - ss); let q = v * (1.0 - ss * f); let t = v * (1.0 - ss * (1.0 - f)); var rgb = vec3<f32>(v, t, p); if (i == 1.0) { rgb = vec3<f32>(q, v, p); } else if (i == 2.0) { rgb = vec3<f32>(p, v, t); } else if (i == 3.0) { rgb = vec3<f32>(p, q, v); } else if (i == 4.0) { rgb = vec3<f32>(t, p, v); } else if (i == 5.0) { rgb = vec3<f32>(v, p, q); } return vec4<f32>(rgb, 1.0); }\n\
-         @compute @workgroup_size(16, 16)\n\
+         @group(0) @binding(2) var<storage, read> field: array<f32>;\n",
+    );
+    body.push_str(WGSL_PRELUDE);
+    // Palette sampler functions from stops (sample_stops port).
+    for (index, (_, stops)) in program.palettes.iter().enumerate() {
+        body.push_str(&format!("fn pf_palette_{index}(t0: f32) -> vec4<f32> {{\n"));
+        if stops.is_empty() {
+            body.push_str("return vec4<f32>(0.0, 0.0, 0.0, 1.0);\n}\n");
+            continue;
+        }
+        if stops.len() == 1 {
+            let s = stops[0];
+            body.push_str(&format!(
+                "return vec4<f32>({:?}, {:?}, {:?}, 1.0);\n}}\n",
+                s[0], s[1], s[2]
+            ));
+            continue;
+        }
+        body.push_str(&format!(
+            "let t = clamp(t0, 0.0, 1.0) * {:?};\nlet idx = min(u32(floor(t)), {}u);\nlet frac = t - f32(idx);\nvar a = vec3<f32>(0.0);\nvar b = vec3<f32>(0.0);\n",
+            (stops.len() - 1) as f32,
+            stops.len() - 2
+        ));
+        for (stop_index, stop) in stops.iter().enumerate() {
+            body.push_str(&format!(
+                "if (idx == {stop_index}u) {{ a = vec3<f32>({:?}, {:?}, {:?}); }}\n",
+                stop[0], stop[1], stop[2]
+            ));
+            if stop_index + 1 < stops.len() {
+                let next = stops[stop_index + 1];
+                body.push_str(&format!(
+                    "if (idx == {stop_index}u) {{ b = vec3<f32>({:?}, {:?}, {:?}); }}\n",
+                    next[0], next[1], next[2]
+                ));
+            }
+        }
+        body.push_str("return vec4<f32>(a + (b - a) * frac, 1.0);\n}\n");
+    }
+    body.push_str(
+        "@compute @workgroup_size(16, 16)\n\
          fn main(@builtin(global_invocation_id) gid: vec3<u32>) {\n\
          if (gid.x >= uniforms.width || gid.y >= uniforms.height) { return; }\n\
          let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / vec2<f32>(f32(uniforms.width), f32(uniforms.height));\n\
          let aspect = f32(uniforms.width) / f32(uniforms.height);\n\
-         let centered_uv = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (0.5 - uv.y) * 2.0);\n",
+         let centered_uv = vec2<f32>((uv.x * 2.0 - 1.0) * aspect, (0.5 - uv.y) * 2.0);\n\
+         var base = uniforms.background.rgb;\n",
     );
-    for i in 0..layer.registers {
-        body.push_str(&format!("var r{i}: vec4<f32> = vec4<f32>(0.0);\n"));
+    for layer in &program.layers {
+        body.push_str(&format!(
+            "{{\nvar out_color: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);\nvar out_alpha: f32 = 1.0;\n"
+        ));
+        for i in 0..layer.registers {
+            body.push_str(&format!("var r{i}: vec4<f32> = vec4<f32>(0.0);\n"));
+        }
+        emit_wgsl_layer(&mut body, program, layer)?;
+        body.push_str(&format!(
+            "base = pf_blend(base, out_color.rgb, {}u, {:?} * out_alpha);\n}}\n",
+            blend_mode_code(&layer.blend),
+            layer.opacity
+        ));
     }
-    body.push_str("var out_color: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);\n");
+    body.push_str("output[gid.y * uniforms.width + gid.x] = vec4<f32>(base, 1.0);\n}\n");
+    Ok(body)
+}
+
+/// One layer as a pc state machine: `loop { switch pc { case N:
+/// ...; pc = next; } }` with the same 1M instruction budget as
+/// the VM, so if/for/while/match/break/continue and function
+/// return jumps all execute identically.
+fn emit_wgsl_layer(body: &mut String, program: &Program, layer: &Layer) -> Result<()> {
     let reg = |r: u16| format!("r{r}");
-    for instr in &layer.instrs {
+    body.push_str("var pc: u32 = 0u;\nvar budget: u32 = 1000000u;\nloop {\nif (budget == 0u) { break; }\nbudget -= 1u;\nswitch pc {\n");
+    for (pc, instr) in layer.instrs.iter().enumerate() {
+        body.push_str(&format!("case {pc}u: {{\n"));
+        let next = pc + 1;
         match *instr {
             Instr::ConstFloat(r, value) => {
-                body.push_str(&format!("{} = vec4<f32>({value:?});\n", reg(r)))
+                body.push_str(&format!("{} = vec4<f32>({value:?});\npc = {next}u;\n", reg(r)))
             }
             Instr::ConstColor(r, c) => body.push_str(&format!(
-                "{} = vec4<f32>({:?}, {:?}, {:?}, 1.0);\n",
+                "{} = vec4<f32>({:?}, {:?}, {:?}, 1.0);\npc = {next}u;\n",
                 reg(r),
                 c[0],
                 c[1],
                 c[2]
             )),
-            Instr::LoadUv(r) => body.push_str(&format!("{} = vec4<f32>(uv, 0.0, 0.0);\n", reg(r))),
-            Instr::LoadCenteredUv(r) => {
-                body.push_str(&format!("{} = vec4<f32>(centered_uv, 0.0, 0.0);\n", reg(r)))
+            Instr::LoadUv(r) => {
+                body.push_str(&format!("{} = vec4<f32>(uv, 0.0, 0.0);\npc = {next}u;\n", reg(r)))
             }
-            Instr::LoadSeed(r) => {
-                body.push_str(&format!("{} = vec4<f32>(f32(uniforms.seed));\n", reg(r)))
+            Instr::LoadCenteredUv(r) => body.push_str(&format!(
+                "{} = vec4<f32>(centered_uv, 0.0, 0.0);\npc = {next}u;\n",
+                reg(r)
+            )),
+            Instr::LoadSeed(r) => body.push_str(&format!(
+                "{} = vec4<f32>(f32(uniforms.seed_lo) + f32(uniforms.seed_hi) * 4294967296.0);\npc = {next}u;\n",
+                reg(r)
+            )),
+            Instr::Move(a, b) => {
+                body.push_str(&format!("{} = {};\npc = {next}u;\n", reg(a), reg(b)))
             }
-            Instr::Move(a, b) => body.push_str(&format!("{} = {};\n", reg(a), reg(b))),
-            Instr::Neg(a, b) => body.push_str(&format!("{} = -{};\n", reg(a), reg(b))),
+            Instr::Neg(a, b) => {
+                body.push_str(&format!("{} = -{};\npc = {next}u;\n", reg(a), reg(b)))
+            }
             Instr::Not(a, b) => body.push_str(&format!(
-                "{} = vec4<f32>(select(0.0, 1.0, {}.x == 0.0));\n",
+                "{} = vec4<f32>(select(0.0, 1.0, {}.x == 0.0));\npc = {next}u;\n",
                 reg(a),
                 reg(b)
             )),
-            Instr::Add(a, b, c) => {
-                body.push_str(&format!("{} = {} + {};\n", reg(a), reg(b), reg(c)))
-            }
-            Instr::Sub(a, b, c) => {
-                body.push_str(&format!("{} = {} - {};\n", reg(a), reg(b), reg(c)))
-            }
-            Instr::Mul(a, b, c) => {
-                body.push_str(&format!("{} = {} * {};\n", reg(a), reg(b), reg(c)))
-            }
-            Instr::Div(a, b, c) => {
-                body.push_str(&format!("{} = {} / {};\n", reg(a), reg(b), reg(c)))
-            }
+            Instr::Add(a, b, c) => body.push_str(&format!(
+                "{} = {} + {};\npc = {next}u;\n",
+                reg(a),
+                reg(b),
+                reg(c)
+            )),
+            Instr::Sub(a, b, c) => body.push_str(&format!(
+                "{} = {} - {};\npc = {next}u;\n",
+                reg(a),
+                reg(b),
+                reg(c)
+            )),
+            Instr::Mul(a, b, c) => body.push_str(&format!(
+                "{} = {} * {};\npc = {next}u;\n",
+                reg(a),
+                reg(b),
+                reg(c)
+            )),
+            Instr::Div(a, b, c) => body.push_str(&format!(
+                "{} = {} / {};\npc = {next}u;\n",
+                reg(a),
+                reg(b),
+                reg(c)
+            )),
             Instr::Mod(a, b, c) => body.push_str(&format!(
-                "{} = {} - {} * floor({} / {});\n",
+                "{} = {} - {} * floor({} / {});\npc = {next}u;\n",
                 reg(a),
                 reg(b),
                 reg(c),
@@ -9959,20 +10122,20 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
             Instr::Cmp(a, code, b, c) => {
                 let op = ["<", ">", "<=", ">=", "==", "!="][code.min(5) as usize];
                 body.push_str(&format!(
-                    "{} = vec4<f32>(select(0.0, 1.0, {}.x {op} {}.x));\n",
+                    "{} = vec4<f32>(select(0.0, 1.0, {}.x {op} {}.x));\npc = {next}u;\n",
                     reg(a),
                     reg(b),
                     reg(c)
                 ));
             }
             Instr::And(a, b, c) => body.push_str(&format!(
-                "{} = vec4<f32>(select(0.0, 1.0, {}.x != 0.0 && {}.x != 0.0));\n",
+                "{} = vec4<f32>(select(0.0, 1.0, {}.x != 0.0 && {}.x != 0.0));\npc = {next}u;\n",
                 reg(a),
                 reg(b),
                 reg(c)
             )),
             Instr::Or(a, b, c) => body.push_str(&format!(
-                "{} = vec4<f32>(select(0.0, 1.0, {}.x != 0.0 || {}.x != 0.0));\n",
+                "{} = vec4<f32>(select(0.0, 1.0, {}.x != 0.0 || {}.x != 0.0));\npc = {next}u;\n",
                 reg(a),
                 reg(b),
                 reg(c)
@@ -9980,100 +10143,172 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
             Instr::Member(a, b, index) => {
                 let component = ["x", "y", "z", "w"][index.min(3) as usize];
                 body.push_str(&format!(
-                    "{} = vec4<f32>({}.{component});\n",
+                    "{} = vec4<f32>({}.{component});\npc = {next}u;\n",
                     reg(a),
                     reg(b)
                 ));
             }
             Instr::CallBuiltin(out, builtin, args, argc) => {
-                let name = BUILTIN_SIGS[builtin as usize].name;
-                let a = reg(args[0]);
-                let b = reg(args[1]);
-                let c = reg(args[2]);
-                let expr = match name {
-                    "sin" => format!("vec4<f32>(sin({a}.x))"),
-                    "cos" => format!("vec4<f32>(cos({a}.x))"),
-                    "tan" => format!("vec4<f32>(tan({a}.x))"),
-                    "abs" => format!("vec4<f32>(abs({a}.x))"),
-                    "exp" => format!("vec4<f32>(exp({a}.x))"),
-                    "log" => format!("vec4<f32>(log(max({a}.x, 0.000000001)))"),
-                    "sqrt" => format!("vec4<f32>(sqrt(max({a}.x, 0.0)))"),
-                    "floor" => format!("vec4<f32>(floor({a}.x))"),
-                    "ceil" => format!("vec4<f32>(ceil({a}.x))"),
-                    "round" => format!("vec4<f32>(round({a}.x))"),
-                    "fract" => format!("vec4<f32>(fract({a}.x))"),
-                    "sign" => format!("vec4<f32>(sign({a}.x))"),
-                    "saturate" => format!("vec4<f32>(clamp({a}.x, 0.0, 1.0))"),
-                    "float" => format!("vec4<f32>({a}.x)"),
-                    "length" => format!("vec4<f32>(length({a}.xy))"),
-                    "distance" => format!("vec4<f32>(distance({a}.xy, {b}.xy))"),
-                    "dot" => format!("vec4<f32>(dot({a}, {b}))"),
-                    "normalize" => format!("vec4<f32>(normalize({a}.xyz), 0.0)"),
-                    "mix" | "lerp" => format!("mix({a}, {b}, vec4<f32>({c}.x))"),
-                    "clamp" => format!("vec4<f32>(clamp({a}.x, {b}.x, {c}.x))"),
-                    "step" => format!("vec4<f32>(step({a}.x, {b}.x))"),
-                    "smoothstep" => format!("vec4<f32>(smoothstep({a}.x, {b}.x, {c}.x))"),
-                    "vec2" => {
-                        if argc == 1 {
-                            format!("vec4<f32>({a}.x, {a}.x, 0.0, 0.0)")
-                        } else {
-                            format!("vec4<f32>({a}.x, {b}.x, 0.0, 0.0)")
-                        }
-                    }
-                    "vec3" => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 0.0)"),
-                    "vec4" => {
-                        let d = reg(args[3]);
-                        match argc {
-                            0 | 1 => format!("vec4<f32>({a}.x)"),
-                            2 => format!("vec4<f32>({a}.x, {b}.x, 0.0, 0.0)"),
-                            3 => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 0.0)"),
-                            _ => format!("vec4<f32>({a}.x, {b}.x, {c}.x, {d}.x)"),
-                        }
-                    }
-                    "int" | "trunc" => format!("vec4<f32>(trunc({a}.x))"),
-                    "rgb" => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 1.0)"),
-                    "pow" => format!("vec4<f32>(pow({a}.x, {b}.x))"),
-                    "min" => format!("vec4<f32>(min({a}.x, {b}.x))"),
-                    "max" => format!("vec4<f32>(max({a}.x, {b}.x))"),
-                    "atan2" => format!("vec4<f32>(atan2({a}.x, {b}.x))"),
-                    "luminance" => {
-                        format!("vec4<f32>(dot({a}.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)))")
-                    }
-                    "noise" => format!("vec4<f32>(vnoise({a}.xy))"),
-                    "fbm" => {
-                        if argc > 1 {
-                            format!("vec4<f32>(fbm({a}.xy, {b}.x))")
-                        } else {
-                            format!("vec4<f32>(fbm({a}.xy, 5.0))")
-                        }
-                    }
-                    "glow" => format!("vec4<f32>(exp(-abs({a}.x) / max({b}.x, 0.000001)))"),
-                    "hsv" => format!("pf_hsv({a}.x, {b}.x, {c}.x)"),
-                    "sd_circle" => format!("vec4<f32>(length({a}.xy) - {b}.x)"),
-                    "sdf_union" => format!("vec4<f32>(min({a}.x, {b}.x))"),
-                    "sdf_intersection" => format!("vec4<f32>(max({a}.x, {b}.x))"),
-                    "sdf_difference" => format!("vec4<f32>(max({a}.x, -{b}.x))"),
-                    other => bail!("WGSL backend does not support builtin '{other}' yet"),
-                };
-                body.push_str(&format!("{} = {expr};\n", reg(out)));
+                let expr = wgsl_builtin_expr(builtin, &args, argc, &reg)?;
+                body.push_str(&format!("{} = {expr};\npc = {next}u;\n", reg(out)));
             }
-            Instr::PaletteSample(..) => bail!("WGSL backend does not support palettes yet"),
-            Instr::SampleField(..) => bail!("WGSL backend does not support simulations yet"),
-            Instr::Jump(_) | Instr::JumpIfFalse(..) => {
-                bail!("WGSL backend does not support if/for control flow yet")
+            Instr::PaletteSample(out, palette, t_reg) => {
+                if (palette as usize) >= program.palettes.len() {
+                    bail!("WGSL backend: palette index {palette} out of range");
+                }
+                body.push_str(&format!(
+                    "{} = pf_palette_{palette}({}.x);\npc = {next}u;\n",
+                    reg(out),
+                    reg(t_reg)
+                ));
             }
-            Instr::StoreColor(r) => body.push_str(&format!("out_color = {};\n", reg(r))),
-            Instr::StoreAlpha(r) => body.push_str(&format!("out_color.a = {}.x;\n", reg(r))),
+            Instr::SampleField(out, uv_reg) => body.push_str(&format!(
+                "{{ let res = f32(uniforms.field_res); let fx = u32(clamp({}.x, 0.0, 0.999) * res); let fy = u32(clamp({}.y, 0.0, 0.999) * res); {} = vec4<f32>(select(0.0, field[fy * uniforms.field_res + fx], uniforms.field_res > 0u)); }}\npc = {next}u;\n",
+                reg(uv_reg),
+                reg(uv_reg),
+                reg(out)
+            )),
+            Instr::Jump(target) => body.push_str(&format!("pc = {target}u;\n")),
+            Instr::JumpIfFalse(r, target) => body.push_str(&format!(
+                "pc = select({target}u, {next}u, {}.x != 0.0);\n",
+                reg(r)
+            )),
+            Instr::StoreColor(r) => {
+                body.push_str(&format!("out_color = {};\npc = {next}u;\n", reg(r)))
+            }
+            Instr::StoreAlpha(r) => body.push_str(&format!(
+                "out_alpha = clamp({}.x, 0.0, 1.0);\npc = {next}u;\n",
+                reg(r)
+            )),
             Instr::StoreOutput(..) => {
                 bail!("WGSL backend does not support material textures yet")
             }
-            Instr::LoadSurfacePos(_) | Instr::LoadSurfaceNormal(_) => {
-                bail!("WGSL backend does not support surface inputs yet")
+            Instr::LoadSurfacePos(r) => body.push_str(&format!(
+                "{} = vec4<f32>(uv, 0.0, 0.0);\npc = {next}u;\n",
+                reg(r)
+            )),
+            Instr::LoadSurfaceNormal(r) => body.push_str(&format!(
+                "{} = vec4<f32>(0.0, 0.0, 1.0, 0.0);\npc = {next}u;\n",
+                reg(r)
+            )),
+        }
+        body.push_str("}\n");
+    }
+    let end = layer.instrs.len();
+    body.push_str(&format!(
+        "default: {{ break; }}\n}}\nif (pc >= {end}u) {{ break; }}\n}}\n"
+    ));
+    Ok(())
+}
+
+/// WGSL expression for one builtin call, mirroring
+/// `call_builtin_id` exactly (including its edge semantics).
+fn wgsl_builtin_expr(
+    builtin: u8,
+    args: &[u16; 4],
+    argc: u8,
+    reg: &dyn Fn(u16) -> String,
+) -> Result<String> {
+    let name = BUILTIN_SIGS[builtin as usize].name;
+    let a = reg(args[0]);
+    let b = reg(args[1]);
+    let c = reg(args[2]);
+    let d = reg(args[3]);
+    let expr = match name {
+        "sin" => format!("vec4<f32>(sin({a}.x))"),
+        "cos" => format!("vec4<f32>(cos({a}.x))"),
+        "tan" => format!("vec4<f32>(tan({a}.x))"),
+        "abs" => format!("vec4<f32>(abs({a}.x))"),
+        "exp" => format!("vec4<f32>(exp({a}.x))"),
+        "log" => format!("vec4<f32>(log(max({a}.x, 0.000000001)))"),
+        "sqrt" => format!("vec4<f32>(sqrt(max({a}.x, 0.0)))"),
+        "floor" => format!("vec4<f32>(floor({a}.x))"),
+        "ceil" => format!("vec4<f32>(ceil({a}.x))"),
+        "round" => format!("vec4<f32>(pf_round({a}.x))"),
+        "fract" => format!("vec4<f32>(pf_fract({a}.x))"),
+        "sign" => format!("vec4<f32>(pf_sign({a}.x))"),
+        "saturate" => format!("vec4<f32>(clamp({a}.x, 0.0, 1.0))"),
+        "float" => format!("vec4<f32>({a}.x)"),
+        "length" => format!("vec4<f32>(length({a}.xy))"),
+        "distance" => format!("vec4<f32>(distance({a}.xy, {b}.xy))"),
+        "dot" => format!("vec4<f32>(dot({a}, {b}))"),
+        "normalize" => format!("pf_normalize({a})"),
+        "mix" | "lerp" => format!("mix({a}, {b}, vec4<f32>({c}.x))"),
+        "clamp" => format!("vec4<f32>(clamp({a}.x, {b}.x, {c}.x))"),
+        "step" => format!("vec4<f32>(step({a}.x, {b}.x))"),
+        "smoothstep" => format!("vec4<f32>(pf_smoothstep({a}.x, {b}.x, {c}.x))"),
+        "vec2" => {
+            if argc == 1 {
+                format!("vec4<f32>({a}.x, {a}.x, 0.0, 0.0)")
+            } else {
+                format!("vec4<f32>({a}.x, {b}.x, 0.0, 0.0)")
             }
         }
-    }
-    body.push_str("output[gid.y * uniforms.width + gid.x] = out_color;\n}\n");
-    Ok(body)
+        "vec3" => {
+            if argc == 1 {
+                format!("vec4<f32>({a}.x, {a}.x, {a}.x, 0.0)")
+            } else {
+                format!("vec4<f32>({a}.x, {b}.x, {c}.x, 0.0)")
+            }
+        }
+        "vec4" => match argc {
+            0 | 1 => format!("vec4<f32>({a}.x)"),
+            2 => format!("vec4<f32>({a}.x, {b}.x, 0.0, 0.0)"),
+            3 => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 0.0)"),
+            _ => format!("vec4<f32>({a}.x, {b}.x, {c}.x, {d}.x)"),
+        },
+        "int" | "trunc" => format!("vec4<f32>(trunc({a}.x))"),
+        "rgb" => format!("vec4<f32>({a}.x, {b}.x, {c}.x, 1.0)"),
+        "hsv" => format!("pf_hsv({a}.x, {b}.x, {c}.x)"),
+        "pow" => format!("vec4<f32>(pf_pow({a}.x, {b}.x))"),
+        "min" => format!("vec4<f32>(min({a}.x, {b}.x))"),
+        "max" => format!("vec4<f32>(max({a}.x, {b}.x))"),
+        "atan2" => format!("vec4<f32>(atan2({a}.x, {b}.x))"),
+        "luminance" => format!("vec4<f32>(dot({a}.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)))"),
+        "rotate" => format!(
+            "vec4<f32>({a}.x * cos({b}.x) - {a}.y * sin({b}.x), {a}.x * sin({b}.x) + {a}.y * cos({b}.x), 0.0, 0.0)"
+        ),
+        "random" => format!(
+            "vec4<f32>(hash01(i32(trunc({a}.x * 1024.0)), i32(trunc({a}.y * 1024.0)), u64_xor(pf_seed(), pf_salt({b}.x))))"
+        ),
+        "noise" => format!("vec4<f32>(value_noise({a}.x, {a}.y, pf_seed()))"),
+        "fbm" => {
+            if argc > 1 {
+                format!("vec4<f32>(pf_fbm({a}.x, {a}.y, pf_seed(), {b}.x))")
+            } else {
+                format!("vec4<f32>(pf_fbm({a}.x, {a}.y, pf_seed(), 5.0))")
+            }
+        }
+        "ridged" => {
+            if argc > 1 {
+                format!("vec4<f32>(pf_ridged({a}.x, {a}.y, pf_seed(), {b}.x))")
+            } else {
+                format!("vec4<f32>(pf_ridged({a}.x, {a}.y, pf_seed(), 5.0))")
+            }
+        }
+        "worley" => format!("vec4<f32>(pf_worley({a}.x, {a}.y, pf_seed()))"),
+        "curl" => format!("vec4<f32>(pf_curl({a}.x, {a}.y, pf_seed()), 0.0, 0.0)"),
+        "domain_warp" => {
+            format!("vec4<f32>(pf_warp({a}.x, {a}.y, pf_seed(), {b}.x), 0.0, 0.0)")
+        }
+        "glow" => format!("vec4<f32>(exp(-abs({a}.x) / max({b}.x, 0.000001)))"),
+        "sd_circle" => format!("vec4<f32>(length({a}.xy) - {b}.x)"),
+        "sd_box" => format!(
+            "vec4<f32>(length(max(abs({a}.xy) - {b}.xy, vec2<f32>(0.0))) + min(max(abs({a}.x) - {b}.x, abs({a}.y) - {b}.y), 0.0))"
+        ),
+        "sd_ring" => format!("vec4<f32>(abs(length({a}.xy) - {b}.x) - {c}.x)"),
+        "sd_segment" => format!(
+            "vec4<f32>(length(({a}.xy - {b}.xy) - ({c}.xy - {b}.xy) * clamp(dot({a}.xy - {b}.xy, {c}.xy - {b}.xy) / max(dot({c}.xy - {b}.xy, {c}.xy - {b}.xy), 0.000000001), 0.0, 1.0)) - {d}.x)"
+        ),
+        "sdf_union" => format!("vec4<f32>(min({a}.x, {b}.x))"),
+        "sdf_intersection" => format!("vec4<f32>(max({a}.x, {b}.x))"),
+        "sdf_difference" => format!("vec4<f32>(max({a}.x, -{b}.x))"),
+        "sdf_smooth_union" => format!(
+            "{{ let k = max({c}.x, 0.000001); let h = clamp(0.5 + 0.5 * ({b}.x - {a}.x) / k, 0.0, 1.0); vec4<f32>({b}.x * (1.0 - h) + {a}.x * h - k * h * (1.0 - h)) }}"
+        ),
+        other => bail!("WGSL backend does not support builtin '{other}'"),
+    };
+    Ok(expr)
 }
 
 // ---------------------------------------------------------------------------

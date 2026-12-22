@@ -179,6 +179,19 @@ verifiable iteration cap, `continue` consumes it, and unbounded
 need all branches returning, loops never count. See
 `examples/control-flow.pf`.
 
+The GPU backend now covers full 2D: every layer with blend
+modes and opacity over the background, palettes, control flow
+(if/for/while/match/break/continue via a pc state machine),
+simulation fields, and the whole builtin set — the CPU
+SplitMix64 noise hash is emulated exactly in WGSL, so noise,
+fbm, ridged, worley, curl and domain warp match the CPU.
+Effects and particles run as the same host post-processing on
+every backend. 3D scenes and material textures are explicit
+errors in `gpu` mode and fall back in `auto`. Run
+`prismforge capabilities` for the matrix. CPU/GPU pixel diff
+over the 2D corpus is asserted in CI on llvmpipe (max channel
+diff <= 0.02). See `examples/gpu-parity.pf`.
+
 Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (`sin(uv)` and `clamp(x: 0.5, min: 0.0)` are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — `clamp(max: 1.0, x: v, min: 0.0)`, `gradient(t: 0.5, palette: ramp)` — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI `--param`, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take `#RRGGBB`, vec2/vec3 take `x,y` / `x,y,z`, bool takes `true`/`false`. `--param` with a `.pfc` file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.
 
 ### 6. Layers, blending, effects

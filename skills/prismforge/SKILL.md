@@ -183,6 +183,12 @@ programs; they cover every feature and all render in CI.
   rejected), `break`/`continue` innermost loop. Return-path:
   all paths must return (loops don't count). Example:
   `examples/control-flow.pf`.
+- GPU parity: full 2D (layers/blend/opacity/background,
+  palettes, control flow, simulation field, all builtins with
+  exact SplitMix64 hash port; effects/particles host post).
+  3D/material textures = explicit error in gpu mode, fallback
+  in auto. `prismforge capabilities` prints the matrix.
+  Example: `examples/gpu-parity.pf`.
 - Builtins: `uv` (0..1, top-left origin), `centered_uv` (aspect-correct,
   center origin, +y up), `seed`, `pi`. In material textures:
   `surface_uv`, `surface_pos`, `surface_normal`.

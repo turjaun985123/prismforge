@@ -134,6 +134,27 @@ Return-path check: every function path must return (`if/else`
 and `match` need all branches; loops never count), and `return`
 outside a function is an error. See `examples/control-flow.pf`.
 
+Backend capability matrix (`prismforge capabilities` prints it
+from the same table in code):
+
+| feature | cpu (VM) | gpu (WGSL) | jit |
+| --- | --- | --- | --- |
+| 2D layers + blend + opacity | yes | yes | yes |
+| background | yes | yes | yes |
+| all builtins incl. noise family | yes | yes (exact hash port) | yes |
+| palettes | yes | yes | yes |
+| if/for/while/match/break/continue | yes | yes | yes |
+| vec4/mat/struct/array/int | yes | yes | yes |
+| simulation fields | yes | yes (host field) | yes |
+| effects + particles | yes | yes (host post) | yes (host post) |
+| 3D scenes / material textures | yes | explicit error | explicit error |
+
+GPU mode errors explicitly on unsupported programs; `auto`
+falls back to CPU. CPU/GPU diff over the 2D corpus is asserted
+in CI (llvmpipe, max channel diff <= 0.02; the SplitMix64 hash
+is emulated exactly in WGSL, so noise matches bit-for-bit in
+the hash). See `examples/gpu-parity.pf`.
+
 ## Standard library (all typed, CPU + most on GPU)
 Every builtin has a centralized signature (parameter names/types,
 optionality, return type) used by the typechecker and the LSP:
