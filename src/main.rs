@@ -1213,7 +1213,11 @@ fn script_ir(file: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn script_run(file: &std::path::Path, output: Option<&std::path::Path>, overwrite: bool) -> Result<()> {
+fn script_run(
+    file: &std::path::Path,
+    output: Option<&std::path::Path>,
+    overwrite: bool,
+) -> Result<()> {
     let program = if file.extension().is_some_and(|e| e == "pfc") {
         prismforge::script::decode(&std::fs::read(file)?)?
     } else {

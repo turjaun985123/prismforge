@@ -18,8 +18,8 @@ pub mod generators5;
 pub mod gpu;
 pub mod noise;
 pub mod quality;
-pub mod sdf;
 pub mod script;
+pub mod sdf;
 pub mod serve;
 pub mod similarity;
 

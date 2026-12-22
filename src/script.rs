@@ -92,7 +92,10 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 None => {
                     return Err(diagnostic(
                         source,
-                        Span { start, end: start + 2 },
+                        Span {
+                            start,
+                            end: start + 2,
+                        },
                         "unterminated block comment",
                     ));
                 }
@@ -101,7 +104,10 @@ fn lex(source: &str) -> Result<Vec<Token>> {
         if source[i..].starts_with("->") {
             tokens.push(Token {
                 kind: TokenKind::Arrow,
-                span: Span { start, end: start + 2 },
+                span: Span {
+                    start,
+                    end: start + 2,
+                },
             });
             i += 2;
             continue;
@@ -113,7 +119,10 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 if i >= bytes.len() {
                     return Err(diagnostic(
                         source,
-                        Span { start, end: start + 1 },
+                        Span {
+                            start,
+                            end: start + 1,
+                        },
                         "unterminated string",
                     ));
                 }
@@ -243,14 +252,20 @@ fn lex(source: &str) -> Result<Vec<Token>> {
         if "{}()[],;:=+-*/%.<>!".contains(c) {
             tokens.push(Token {
                 kind: TokenKind::Symbol(c),
-                span: Span { start, end: start + 1 },
+                span: Span {
+                    start,
+                    end: start + 1,
+                },
             });
             i += 1;
             continue;
         }
         return Err(diagnostic(
             source,
-            Span { start, end: start + 1 },
+            Span {
+                start,
+                end: start + 1,
+            },
             &format!("unexpected character '{c}'"),
         ));
     }
@@ -745,11 +760,7 @@ impl<'a> Compiler<'a> {
                     _ => {
                         return Err(self.error(
                             expr.span,
-                            &format!(
-                                "incompatible types: {} {op} {}",
-                                lty.name(),
-                                rty.name()
-                            ),
+                            &format!("incompatible types: {} {op} {}", lty.name(), rty.name()),
                         ));
                     }
                 };
@@ -1036,10 +1047,7 @@ pub fn decode(data: &[u8]) -> Result<Program> {
         let opcode = reader.u8()?;
         let instr = match opcode {
             1 => Instr::ConstFloat(reader.u16()?, reader.f32()?),
-            2 => Instr::ConstColor(
-                reader.u16()?,
-                [reader.f32()?, reader.f32()?, reader.f32()?],
-            ),
+            2 => Instr::ConstColor(reader.u16()?, [reader.f32()?, reader.f32()?, reader.f32()?]),
             3 => Instr::LoadUv(reader.u16()?),
             4 => Instr::LoadCenteredUv(reader.u16()?),
             5 => Instr::Move(reader.u16()?, reader.u16()?),
@@ -1085,7 +1093,10 @@ pub fn decode(data: &[u8]) -> Result<Program> {
 fn verify(program: &Program) -> Result<()> {
     let check = |reg: u16| -> Result<()> {
         if reg >= program.registers {
-            bail!("register {reg} out of range ({} registers)", program.registers);
+            bail!(
+                "register {reg} out of range ({} registers)",
+                program.registers
+            );
         }
         Ok(())
     };
@@ -1149,11 +1160,7 @@ fn execute(program: &Program, u: f32, v: f32, aspect: f32) -> LinearRgb {
         match *instr {
             Instr::ConstFloat(r, value) => regs[r as usize] = Value::scalar(value),
             Instr::ConstColor(r, c) => regs[r as usize] = Value { v: c },
-            Instr::LoadUv(r) => {
-                regs[r as usize] = Value {
-                    v: [u, v, 0.0],
-                }
-            }
+            Instr::LoadUv(r) => regs[r as usize] = Value { v: [u, v, 0.0] },
             Instr::LoadCenteredUv(r) => {
                 regs[r as usize] = Value {
                     v: [(u * 2.0 - 1.0) * aspect, v * 2.0 - 1.0, 0.0],
@@ -1234,11 +1241,7 @@ fn execute(program: &Program, u: f32, v: f32, aspect: f32) -> LinearRgb {
                     "max" => Value::scalar(a[0].max(b[0])),
                     "fract" => Value::scalar(a[0].fract()),
                     "floor" => Value::scalar(a[0].floor()),
-                    "noise" => Value::scalar(crate::noise::value_noise(
-                        a[0],
-                        a[1],
-                        program.seed,
-                    )),
+                    "noise" => Value::scalar(crate::noise::value_noise(a[0], a[1], program.seed)),
                     "fbm" => Value::scalar(crate::noise::fbm(
                         a[0],
                         a[1],
