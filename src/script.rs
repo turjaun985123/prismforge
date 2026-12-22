@@ -2420,7 +2420,11 @@ const BUILTIN_SIGS: &[BuiltinSig] = &[
     },
     BuiltinSig {
         name: "mat3",
-        params: &[bpo("c0", PT::Vec3), bpo("c1", PT::Vec3), bpo("c2", PT::Vec3)],
+        params: &[
+            bpo("c0", PT::Vec3),
+            bpo("c1", PT::Vec3),
+            bpo("c2", PT::Vec3),
+        ],
         ret: RT::Mat3,
     },
     BuiltinSig {
@@ -2636,8 +2640,12 @@ impl<'a> Compiler<'a> {
         let mut arg_regs = [0u16; 4];
         arg_regs[..args.len()].copy_from_slice(args);
         let out = self.alloc();
-        self.instrs
-            .push(Instr::CallBuiltin(out, index as u8, arg_regs, args.len() as u8));
+        self.instrs.push(Instr::CallBuiltin(
+            out,
+            index as u8,
+            arg_regs,
+            args.len() as u8,
+        ));
         out
     }
     /// Assemble a vec2/vec3/vec4 from scalar lane registers using
@@ -2734,12 +2742,7 @@ impl<'a> Compiler<'a> {
                 let ty = match annotation {
                     Some(type_name) => {
                         let declared = self.resolve_type(*span, type_name)?;
-                        self.check_assignable(
-                            *span,
-                            declared,
-                            ty,
-                            &format!("variable '{name}'"),
-                        )?;
+                        self.check_assignable(*span, declared, ty, &format!("variable '{name}'"))?;
                         declared
                     }
                     None => ty,
@@ -2771,12 +2774,7 @@ impl<'a> Compiler<'a> {
                 let (value_reg, value_ty) = self.compile_expr(expr)?;
                 match *op {
                     "=" => {
-                        self.check_assignable(
-                            *span,
-                            ty,
-                            value_ty,
-                            &format!("variable '{name}'"),
-                        )?;
+                        self.check_assignable(*span, ty, value_ty, &format!("variable '{name}'"))?;
                         self.copy_regs(reg, value_reg, ty.width());
                     }
                     compound => {
@@ -2789,14 +2787,9 @@ impl<'a> Compiler<'a> {
                             "/=" => "/",
                             _ => unreachable!(),
                         };
-                        let (result_reg, result_ty) =
-                            self.compile_binary_regs(*span, binary_op, reg, ty, value_reg, value_ty)?;
-                        self.check_assignable(
-                            *span,
-                            ty,
-                            result_ty,
-                            &format!("variable '{name}'"),
-                        )?;
+                        let (result_reg, result_ty) = self
+                            .compile_binary_regs(*span, binary_op, reg, ty, value_reg, value_ty)?;
+                        self.check_assignable(*span, ty, result_ty, &format!("variable '{name}'"))?;
                         self.copy_regs(reg, result_reg, ty.width());
                     }
                 }
@@ -2922,10 +2915,8 @@ impl<'a> Compiler<'a> {
                 } else {
                     Type::Float
                 };
-                self.scopes.push(HashMap::from([(
-                    name.clone(),
-                    (counter, counter_ty, true),
-                )]));
+                self.scopes
+                    .push(HashMap::from([(name.clone(), (counter, counter_ty, true))]));
                 let loop_start = self.instrs.len();
                 let cmp_reg = self.alloc();
                 self.instrs.push(Instr::Cmp(cmp_reg, 0, counter, end_reg));
@@ -2953,18 +2944,17 @@ impl<'a> Compiler<'a> {
                 Ok((reg, Type::Float))
             }
             ExprKind::Int(v) => {
-                if v.abs() > (1 << 24) {
-                    return Err(self.error(
-                        expr.span,
-                        "E0801",
-                        &format!(
-                            "integer literal {v} exceeds the exact int range (|value| <= 16777216)"
-                        ),
-                    ));
-                }
+                // Literals beyond the exact int range are float
+                // literals (existing programs use huge loop
+                // bounds); assigning one to an int is a type error.
                 let reg = self.alloc();
                 self.instrs.push(Instr::ConstFloat(reg, *v as f32));
-                Ok((reg, Type::Int))
+                let ty = if v.abs() <= (1 << 24) {
+                    Type::Int
+                } else {
+                    Type::Float
+                };
+                Ok((reg, ty))
             }
             ExprKind::Bool(v) => {
                 let reg = self.alloc();
@@ -3133,7 +3123,10 @@ impl<'a> Compiler<'a> {
             let out = self.member_reg(reg, lanes[0]);
             return Ok((out, Type::Float));
         }
-        let lane_regs: Vec<u16> = lanes.iter().map(|lane| self.member_reg(reg, *lane)).collect();
+        let lane_regs: Vec<u16> = lanes
+            .iter()
+            .map(|lane| self.member_reg(reg, *lane))
+            .collect();
         let out = self.make_vec(&lane_regs);
         let out_ty = match lanes.len() {
             2 => Type::Vec2,
@@ -3422,9 +3415,7 @@ impl<'a> Compiler<'a> {
             return Err(incompatible(self));
         }
         // Vector/color componentwise with scalar broadcast.
-        let out_ty = if lty == rty && !lty.is_scalar() {
-            lty
-        } else if !lty.is_scalar() && rty.is_scalar() {
+        let out_ty = if !lty.is_scalar() && (lty == rty || rty.is_scalar()) {
             lty
         } else if lty.is_scalar() && !rty.is_scalar() {
             rty
@@ -3572,6 +3563,57 @@ impl<'a> Compiler<'a> {
         args: &[(Option<String>, Expr)],
     ) -> Result<(u16, Type)> {
         match name {
+            "vec2" | "vec3" => {
+                // Scalar forms emit the same builtin instruction
+                // as before (identical IR); vec3(vec2, z) is new.
+                let dim = if name == "vec2" { 2 } else { 3 };
+                if args.iter().any(|(arg_name, _)| arg_name.is_some()) {
+                    let params: &[(&str, bool)] = if dim == 2 {
+                        &[("x", false), ("y", true)]
+                    } else {
+                        &[("x", false), ("y", true), ("z", true)]
+                    };
+                    let slots = self.reorder_args(span, name, params, args)?;
+                    let mut regs = Vec::new();
+                    for slot in slots.iter().flatten() {
+                        let value = self.compile_expr(slot)?;
+                        regs.push(self.scalar_lane(slot.span, value, name)?);
+                    }
+                    let out = self.emit_builtin(name, &regs);
+                    return Ok((out, if dim == 2 { Type::Vec2 } else { Type::Vec3 }));
+                }
+                let values = self.compile_positional(span, name, args)?;
+                if dim == 3
+                    && values.len() == 2
+                    && values[0].1 == Type::Vec2
+                    && values[1].1.is_scalar()
+                {
+                    let lanes = vec![
+                        self.member_reg(values[0].0, 0),
+                        self.member_reg(values[0].0, 1),
+                        values[1].0,
+                    ];
+                    let out = self.make_vec(&lanes);
+                    return Ok((out, Type::Vec3));
+                }
+                if values.is_empty()
+                    || values.len() > dim
+                    || !values.iter().all(|value| value.1.is_scalar())
+                {
+                    return Err(self.error(
+                        span,
+                        "E0402",
+                        &format!(
+                            "{name} forms: {name}(s), {name}({}){}",
+                            if dim == 2 { "x, y" } else { "x, y, z" },
+                            if dim == 3 { ", vec3(vec2, z)" } else { "" }
+                        ),
+                    ));
+                }
+                let regs: Vec<u16> = values.iter().map(|value| value.0).collect();
+                let out = self.emit_builtin(name, &regs);
+                Ok((out, if dim == 2 { Type::Vec2 } else { Type::Vec3 }))
+            }
             "int" | "trunc" => {
                 let slots = self.reorder_args(span, name, &[("x", false)], args)?;
                 let arg = slots[0].expect("required argument checked");
@@ -3605,11 +3647,12 @@ impl<'a> Compiler<'a> {
                 let values = self.compile_positional(span, name, args)?;
                 let types: Vec<Type> = values.iter().map(|value| value.1).collect();
                 let mut lanes: Vec<u16> = Vec::new();
-                let push_vec = |compiler: &mut Self, lanes: &mut Vec<u16>, value: (u16, Type)| {
-                    for lane in 0..value.1.lanes() {
-                        lanes.push(compiler.member_reg(value.0, lane as u8));
-                    }
-                };
+                let push_vec =
+                    |compiler: &mut Self, lanes: &mut Vec<u16>, value: (u16, Type), count: u8| {
+                        for lane in 0..count {
+                            lanes.push(compiler.member_reg(value.0, lane));
+                        }
+                    };
                 match types.as_slice() {
                     [t] if t.is_scalar() => {
                         lanes = vec![values[0].0; 4];
@@ -3629,15 +3672,15 @@ impl<'a> Compiler<'a> {
                         lanes = values.iter().map(|value| value.0).collect();
                     }
                     [Type::Vec3 | Type::Color, t] if t.is_scalar() => {
-                        push_vec(self, &mut lanes, values[0]);
+                        push_vec(self, &mut lanes, values[0], 3);
                         lanes.push(values[1].0);
                     }
                     [Type::Vec2, Type::Vec2] => {
-                        push_vec(self, &mut lanes, values[0]);
-                        push_vec(self, &mut lanes, values[1]);
+                        push_vec(self, &mut lanes, values[0], 2);
+                        push_vec(self, &mut lanes, values[1], 2);
                     }
                     [Type::Vec2, a, b] if a.is_scalar() && b.is_scalar() => {
-                        push_vec(self, &mut lanes, values[0]);
+                        push_vec(self, &mut lanes, values[0], 2);
                         lanes.push(values[1].0);
                         lanes.push(values[2].0);
                     }
@@ -4044,7 +4087,9 @@ impl<'a> Compiler<'a> {
         // int/trunc conversion, vec4 length/distance/normalize.
         if matches!(
             name,
-            "vec4"
+            "vec2"
+                | "vec3"
+                | "vec4"
                 | "mat3"
                 | "mat4"
                 | "int"
@@ -10089,7 +10134,7 @@ scene "LoopPalette" {
         for body in [
             "let a: int = 1.5; color = #FF0000;",
             "var a: int = 1; a = 2.5; color = #FF0000;",
-            "let a = 20000000; color = #FF0000;",
+            "let a: int = 20000000; color = #FF0000;",
             "let a: bogus = 1.0; color = #FF0000;",
         ] {
             let source = format!(
