@@ -4416,7 +4416,21 @@ impl<'a> Compiler<'a> {
                         &format!("color must be assigned a color, got {}", ty.name()),
                     ));
                 }
-                self.instrs.push(Instr::StoreColor(reg));
+                // A local variable named `color` shadows the layer
+                // output: `color = ...` assigns the variable.
+                if let Some((var_reg, var_ty, mutable)) = self.lookup_var("color") {
+                    if !mutable {
+                        return Err(self.error(
+                            expr.span,
+                            "E0504",
+                            "variable 'color' is immutable; declare it with `var`",
+                        ));
+                    }
+                    self.check_assignable(expr.span, var_ty, ty, "variable 'color'")?;
+                    self.copy_regs(var_reg, reg, var_ty.width(self.structs));
+                } else {
+                    self.instrs.push(Instr::StoreColor(reg));
+                }
                 Ok(None)
             }
             Stmt::AssignAlpha(expr) => {
@@ -16377,6 +16391,23 @@ scene "LoopPalette" {
         );
         assert_eq!(builtin_param_labels("random"), vec!["p", "[salt]"]);
         assert_eq!(builtin_param_labels("hsv"), vec!["h", "s", "v"]);
+    }
+
+    #[test]
+    #[test]
+    fn local_var_named_color_shadows_layer_output() {
+        // `color = ...` inside a function assigns a local variable
+        // named color when one is in scope (generator examples
+        // accumulate into `var color`); without a local it is the
+        // layer output assignment.
+        let source = "fn shade(u: float) -> color { var color = rgb(0.0, 0.0, 0.0); \
+                      if u < 0.5 { color = rgb(1.0, 0.0, 0.0); } \
+                      if u >= 0.5 { color = rgb(0.0, 0.0, 1.0); } return color; } \
+                      scene \"t\" { resolution 16 x 4; layer m { color = shade(uv.x); } }";
+        let program = compile(source).unwrap();
+        let fb = render_scaled(&program, 16, 4);
+        assert!(fb.pixels[0].r > 0.9 && fb.pixels[0].b < 0.1, "{:?}", fb.pixels[0]);
+        assert!(fb.pixels[15].b > 0.9 && fb.pixels[15].r < 0.1, "{:?}", fb.pixels[15]);
     }
 
     #[test]
