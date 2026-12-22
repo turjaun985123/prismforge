@@ -157,7 +157,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct ScriptUniforms {
@@ -352,7 +351,10 @@ impl GpuContext {
     /// shared context is dropped then so the next render recreates
     /// instance/adapter/device instead of reusing a dead device.
     pub fn is_lost(&self) -> bool {
-        self.lost.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.lost
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     /// Last successfully rendered framebuffer, if any. Failed
@@ -365,10 +367,7 @@ impl GpuContext {
     }
 
     pub fn clear_pipeline_cache(&self) {
-        self.cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     pub fn stats(&self) -> GpuStats {
@@ -488,10 +487,7 @@ impl GpuContext {
         pollster::block_on(self.render_design_async(id, settings))
     }
 
-    pub fn render_script_blocking(
-        &self,
-        program: &crate::script::Program,
-    ) -> Result<Framebuffer> {
+    pub fn render_script_blocking(&self, program: &crate::script::Program) -> Result<Framebuffer> {
         pollster::block_on(self.render_script_async(program))
     }
 
@@ -544,7 +540,7 @@ impl GpuContext {
         // Validation error scope: shader/pipeline creation errors
         // surface here instead of silently producing a bad
         // pipeline that would be cached.
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let key = self.cache_key(ir_hash);
         let cached = self
             .cache
@@ -568,10 +564,10 @@ impl GpuContext {
                         cache: None,
                     },
                 ));
-                if let Some(error) = device.pop_error_scope().await {
+                if let Some(error) = scope.pop().await {
                     return Err(anyhow::anyhow!("GPU pipeline creation failed: {error}"));
                 }
-                device.push_error_scope(wgpu::ErrorFilter::Validation);
+                scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 self.cache
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -629,7 +625,7 @@ impl GpuContext {
         }
         encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
         queue.submit(Some(encoder.finish()));
-        if let Some(error) = device.pop_error_scope().await {
+        if let Some(error) = scope.pop().await {
             return Err(anyhow::anyhow!("GPU dispatch failed: {error}"));
         }
         let slice = staging_buffer.slice(..);
@@ -742,9 +738,7 @@ pub async fn render_gpu_async(id: &str, settings: &RenderSettings) -> Result<Fra
 }
 
 /// Async PrismScript render on the shared context.
-pub async fn render_script_gpu_async(
-    program: &crate::script::Program,
-) -> Result<Framebuffer> {
+pub async fn render_script_gpu_async(program: &crate::script::Program) -> Result<Framebuffer> {
     let context = shared_context().await?;
     let result = context.render_script_async(program).await;
     if context.is_lost() {
@@ -846,7 +840,11 @@ mod tests {
             height: 36,
             ..RenderSettings::default()
         };
-        assert!(context.render_design_blocking("no-such-design", &settings).is_err());
+        assert!(
+            context
+                .render_design_blocking("no-such-design", &settings)
+                .is_err()
+        );
         let still_good = context.last_good_preview().expect("last-good kept");
         assert_eq!(good.pixels.len(), still_good.pixels.len());
         for (a, b) in good.pixels.iter().zip(still_good.pixels.iter()) {
