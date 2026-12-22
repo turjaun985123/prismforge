@@ -29,6 +29,34 @@ fn hit_glow(d: float, t: float, emissive: float) -> Hit {
     return Hit { d: d, t: t, roughness: 0.4, metalness: 0.0, emissive: emissive };
 }
 
+fn ground(p: vec3, t: float) -> Hit {
+    return hit(p.y, t, 0.85, 0.0);
+}
+
+fn menger(p: vec3) -> float {
+    var d = box3(p, vec3(1.0, 1.0, 1.0));
+    var scale = 1.0;
+    for i in 0..3 {
+        let a = vec3(
+            (p.x * scale) % 2.0 - 1.0,
+            (p.y * scale) % 2.0 - 1.0,
+            (p.z * scale) % 2.0 - 1.0
+        );
+        scale *= 3.0;
+        let r = vec3(
+            abs(1.0 - 3.0 * abs(a.x)),
+            abs(1.0 - 3.0 * abs(a.y)),
+            abs(1.0 - 3.0 * abs(a.z))
+        );
+        let da = max(r.x, r.y);
+        let db = max(r.y, r.z);
+        let dc = max(r.z, r.x);
+        let c = (min(min(da, db), dc) - 1.0) / scale;
+        d = max(d, c);
+    }
+    return d;
+}
+
 fn union_hit(a: Hit, b: Hit) -> Hit {
     if a.d < b.d { return a; }
     return b;
@@ -125,28 +153,28 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    let floor = ground(p, 0.88);
+    let floor_hit = ground(p, 0.88);
     let tier = hit(round_box3(
             p - vec3(0.0, 0.18, 0.0),
             vec3(1.25, 0.18, 0.95),
-            0.05,
+            0.05
         ), 0.80, 0.5, 0.05);
     let bottle = hit(round_box3(
             p - vec3(0.0, 1.05, 0.0),
             vec3(0.52, 0.68, 0.30),
-            0.10,
+            0.10
         ), 0.42, 0.12, 0.35);
     let neck = hit(cylinder3(p - vec3(0.0, 1.86, 0.0), 0.14, 0.16), 0.72, 0.15, 0.95);
     let cap = hit(round_box3(
             p - vec3(0.0, 2.18, 0.0),
             vec3(0.30, 0.24, 0.30),
-            0.05,
+            0.05
         ), 0.78, 0.12, 1.0);
     let orb = hit(sphere3(p - vec3(1.35, 0.42, 0.55), 0.42), 0.55, 0.15, 0.9);
-    return union_hit(
-        floor,
-        union_hit(tier, union_hit(bottle, union_hit(neck, union_hit(cap, orb)))),
-    );
+    union_hit(
+        floor_hit,
+        union_hit(tier, union_hit(bottle, union_hit(neck, union_hit(cap, orb))))
+    return );
 }
 
 fn camera_eye() -> vec3 { return vec3(0.0, 1.9, 5.8); }

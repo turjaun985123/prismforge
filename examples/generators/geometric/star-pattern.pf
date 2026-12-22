@@ -21,8 +21,8 @@ fn shade(u: float, v: float) -> color {
     let outline = smoothstep(0.035, 0.012, abs((r - star_r)));
     let inner = smoothstep(0.03, 0.01, abs((r - 0.30)));
     let diamond = smoothstep(0.03, 0.01, abs(((abs(px) + abs(py)) - 0.95)));
-    let dot = smoothstep(0.07, 0.05, r);
-    let lines = max(max(max(outline, inner), diamond * 0.8), dot);
+    let dot_hit = smoothstep(0.07, 0.05, r);
+    let lines = max(max(max(outline, inner), diamond * 0.8), dot_hit);
     let cell = hash2(vec2(floor((u * aspect * scale)), floor((v * scale))));
     var color = gradient(main, 0.04 + cell * 0.05);
     color = mix(color, gradient(main, 0.30), smoothstep(star_r, star_r - 0.05, r) * 0.5);

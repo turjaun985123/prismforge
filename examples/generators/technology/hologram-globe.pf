@@ -18,7 +18,7 @@ fn shade(u: float, v: float) -> color {
     if r2 < 0.16 {
         let z = sqrt((0.16 - r2));
         let lon = atan2(px, z);
-        let lat = (py / 0.4).asin();
+        let lat = atan2((py / 0.4), sqrt(max(1.0 - ((py / 0.4)) * ((py / 0.4)), 0.0)));
         let line_lon = smoothstep(0.06, 0.01, abs(sin((lon * 6.0))));
         let line_lat = smoothstep(0.06, 0.01, abs(sin((lat * 6.0))));
         let rim = smoothstep(0.14, 0.16, r2);

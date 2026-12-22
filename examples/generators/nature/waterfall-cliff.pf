@@ -17,7 +17,7 @@ fn shade(u: float, v: float) -> color {
     let is_cliff = max(smoothstep(cliff_edge, cliff_edge - 0.03, u), smoothstep(
         1.0 - cliff_edge,
         1.03 - cliff_edge,
-        u,
+        u
     ));
     color = mix(color, gradient(main, 0.12 + rock * 0.35), is_cliff);
     let falls = smoothstep(0.16, 0.05, abs((u - 0.5))) * smoothstep(0.12, 0.3, v);

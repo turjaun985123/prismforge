@@ -20,17 +20,14 @@ fn shade(u: float, v: float) -> color {
             let ay = (py % ry) - ry * 0.5;
             let bx = ((px - rx * 0.5) % rx) - rx * 0.5;
             let by = ((py - ry * 0.5) % ry) - ry * 0.5;
-            var _t7 = (ax, ay);
-    if !(ax * ax + ay * ay < bx * bx + by * by) { _t7 = (bx, by); }
+            var _t7 = vec2(ax, ay);
+    if !(ax * ax + ay * ay < bx * bx + by * by) { _t7 = vec2(bx, by); }
             let gvx = _t7.x;
             let gvy = _t7.y;
             let best = hex_distance(gvx, gvy);
-            let cell_id = (
-                int(round(((px - gvx) / rx))),
-                int(round(((py - gvy) / ry))),
-            );
+            let cell_id = vec2(float(round(((px - gvx) / rx))), float(round(((py - gvy) / ry))));
             let edge = smoothstep(0.045, 0.0, abs((best - 0.5)));
-            let pulse = hash2(vec2(cell_id.0, cell_id.1));
+            let pulse = hash2(vec2(cell_id.x, cell_id.y));
             let wave = fbm(vec2(u * 3.0, v * 3.0), 3.0, 39550.0);
             let lit = smoothstep(0.55, 0.85, pulse * 0.6 + wave * 0.55);
             var color = gradient(main, 0.04 + wave * 0.10);

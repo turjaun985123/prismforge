@@ -24,7 +24,7 @@ fn shade(u: float, v: float) -> color {
         let joint = smoothstep(
             0.03,
             0.0,
-            abs((fract((v * (5.0 + fl) + hash2(vec2(float(cell), 61.0)))) - 0.5)),
+            abs((fract((v * (5.0 + fl) + hash2(vec2(float(cell), 61.0)))) - 0.5))
         );
         let shade = 0.35 + fl * 0.16 - joint * 0.18;
         color = mix(color, gradient(main, clamp(shade, 0.0, 1.0)), stalk);

@@ -63,7 +63,7 @@ fn complexity_at(p: vec2) -> float {
 fn shade(u: float, v: float) -> color {
     let complexity = complexity_at(vec2(u, v));
     let horizon = 0.58;
-    var color;
+    var color = #000000;
     if v < horizon {
         // Sky: deep violet zenith to magenta horizon haze.
         color = gradient(main, clamp(0.05 + (v / horizon) * 0.55, 0.0, 1.0));

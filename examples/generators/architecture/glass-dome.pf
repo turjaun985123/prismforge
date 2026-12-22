@@ -29,6 +29,34 @@ fn hit_glow(d: float, t: float, emissive: float) -> Hit {
     return Hit { d: d, t: t, roughness: 0.4, metalness: 0.0, emissive: emissive };
 }
 
+fn ground(p: vec3, t: float) -> Hit {
+    return hit(p.y, t, 0.85, 0.0);
+}
+
+fn menger(p: vec3) -> float {
+    var d = box3(p, vec3(1.0, 1.0, 1.0));
+    var scale = 1.0;
+    for i in 0..3 {
+        let a = vec3(
+            (p.x * scale) % 2.0 - 1.0,
+            (p.y * scale) % 2.0 - 1.0,
+            (p.z * scale) % 2.0 - 1.0
+        );
+        scale *= 3.0;
+        let r = vec3(
+            abs(1.0 - 3.0 * abs(a.x)),
+            abs(1.0 - 3.0 * abs(a.y)),
+            abs(1.0 - 3.0 * abs(a.z))
+        );
+        let da = max(r.x, r.y);
+        let db = max(r.y, r.z);
+        let dc = max(r.z, r.x);
+        let c = (min(min(da, db), dc) - 1.0) / scale;
+        d = max(d, c);
+    }
+    return d;
+}
+
 fn union_hit(a: Hit, b: Hit) -> Hit {
     if a.d < b.d { return a; }
     return b;
@@ -125,7 +153,7 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    let ground_hit = hit(p.y, 0.12, 0.5, 0.2);
+    let ground_hit = vec2hit(p.y, 0.12, 0.5, 0.2);
     let dome = hit(max(sphere3(p - vec3(0.0, 0.0, -0.8), 2.1), -p.y), 0.55, 0.12, 0.55);
     let base = hit(cylinder3(p - vec3(0.0, 0.14, -0.8), 0.14, 2.3), 0.25, 0.5, 0.3);
     return union_hit(ground_hit, union_hit(dome, base));

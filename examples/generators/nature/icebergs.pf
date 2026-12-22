@@ -29,6 +29,34 @@ fn hit_glow(d: float, t: float, emissive: float) -> Hit {
     return Hit { d: d, t: t, roughness: 0.4, metalness: 0.0, emissive: emissive };
 }
 
+fn ground(p: vec3, t: float) -> Hit {
+    return hit(p.y, t, 0.85, 0.0);
+}
+
+fn menger(p: vec3) -> float {
+    var d = box3(p, vec3(1.0, 1.0, 1.0));
+    var scale = 1.0;
+    for i in 0..3 {
+        let a = vec3(
+            (p.x * scale) % 2.0 - 1.0,
+            (p.y * scale) % 2.0 - 1.0,
+            (p.z * scale) % 2.0 - 1.0
+        );
+        scale *= 3.0;
+        let r = vec3(
+            abs(1.0 - 3.0 * abs(a.x)),
+            abs(1.0 - 3.0 * abs(a.y)),
+            abs(1.0 - 3.0 * abs(a.z))
+        );
+        let da = max(r.x, r.y);
+        let db = max(r.y, r.z);
+        let dc = max(r.z, r.x);
+        let c = (min(min(da, db), dc) - 1.0) / scale;
+        d = max(d, c);
+    }
+    return d;
+}
+
 fn union_hit(a: Hit, b: Hit) -> Hit {
     if a.d < b.d { return a; }
     return b;
@@ -125,7 +153,7 @@ fn rot_z(p: vec3, angle: float) -> vec3 {
 }
 
 fn map_scene(p: vec3) -> Hit {
-    let water = hit(p.y, 0.35, 0.18, 0.35);
+    let water = vec2hit(p.y, 0.35, 0.18, 0.35);
     var scene = water;
     for i in 0..7 {
         let x = (hash2(vec2(float(i), 53.0)) - 0.5) * 7.5;
@@ -133,7 +161,7 @@ fn map_scene(p: vec3) -> Hit {
         let s = 0.55 + hash2(vec2(float(i), 61.0)) * 1.15;
         let q = rot_y(
             p - vec3(x, s * 0.28, z),
-            hash2(vec2(float(i), 67.0)) * 3.0,
+            hash2(vec2(float(i), 67.0)) * 3.0
         );
         let berg = hit(octahedron3(vec3(q.x / s, q.y / (s * 0.85), q.z / s), 1.0) * s * 0.8, 0.82, 0.35, 0.05);
         scene = union_hit(scene, berg);

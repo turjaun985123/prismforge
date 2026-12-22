@@ -42,7 +42,7 @@ fn shade(u: float, v: float) -> color {
         vec2(-0.701, 0.270),
         vec2(-0.835, -0.232),
         vec2(0.285, 0.010),
-        vec2(-0.726, 0.188),
+        vec2(-0.726, 0.188)
     ];
     let pick = int((hash2(vec2(5.0, 9.0)) * 5.0));
     let _t4 = family[pick];

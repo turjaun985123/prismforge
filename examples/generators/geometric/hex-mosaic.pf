@@ -20,8 +20,8 @@ fn shade(u: float, v: float) -> color {
             let ay = (py % ry) - ry * 0.5;
             let bx = ((px - rx * 0.5) % rx) - rx * 0.5;
             let by = ((py - ry * 0.5) % ry) - ry * 0.5;
-            var _t14 = (ax, ay);
-    if !(ax * ax + ay * ay < bx * bx + by * by) { _t14 = (bx, by); }
+            var _t14 = vec2(ax, ay);
+    if !(ax * ax + ay * ay < bx * bx + by * by) { _t14 = vec2(bx, by); }
             let gvx = _t14.x;
             let gvy = _t14.y;
             let d = max((abs(gvx) * 0.866 + abs(gvy) * 0.5), abs(gvy));

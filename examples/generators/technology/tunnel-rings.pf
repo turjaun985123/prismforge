@@ -29,6 +29,34 @@ fn hit_glow(d: float, t: float, emissive: float) -> Hit {
     return Hit { d: d, t: t, roughness: 0.4, metalness: 0.0, emissive: emissive };
 }
 
+fn ground(p: vec3, t: float) -> Hit {
+    return hit(p.y, t, 0.85, 0.0);
+}
+
+fn menger(p: vec3) -> float {
+    var d = box3(p, vec3(1.0, 1.0, 1.0));
+    var scale = 1.0;
+    for i in 0..3 {
+        let a = vec3(
+            (p.x * scale) % 2.0 - 1.0,
+            (p.y * scale) % 2.0 - 1.0,
+            (p.z * scale) % 2.0 - 1.0
+        );
+        scale *= 3.0;
+        let r = vec3(
+            abs(1.0 - 3.0 * abs(a.x)),
+            abs(1.0 - 3.0 * abs(a.y)),
+            abs(1.0 - 3.0 * abs(a.z))
+        );
+        let da = max(r.x, r.y);
+        let db = max(r.y, r.z);
+        let dc = max(r.z, r.x);
+        let c = (min(min(da, db), dc) - 1.0) / scale;
+        d = max(d, c);
+    }
+    return d;
+}
+
 fn union_hit(a: Hit, b: Hit) -> Hit {
     if a.d < b.d { return a; }
     return b;
@@ -128,9 +156,9 @@ fn map_scene(p: vec3) -> Hit {
     let period = 0.85;
     let z = (p.z % period) - period * 0.5;
     let q = vec3(p.x, p.y, z);
-    let ring = hit_glow(torus3(rot_x(q, 1.5707963), 1.45, 0.075), 0.88, 0.9);
-    let floor = hit(p.y + 1.55, 0.08, 0.3, 0.5);
-    return union_hit(ring, floor);
+    let ring = vec2hit_glow(torus3(rot_x(q, 1.5707963), 1.45, 0.075), 0.88, 0.9);
+    let floor_hit = vec2hit(p.y + 1.55, 0.08, 0.3, 0.5);
+    return union_hit(ring, floor_hit);
 }
 
 fn camera_eye() -> vec3 { return vec3(0.0, 0.0, 3.2); }

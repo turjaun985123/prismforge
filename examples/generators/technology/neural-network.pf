@@ -7,7 +7,7 @@
 // The palette below is the design's default; the host swaps in
 // another palette's stops when you pass --palette.
 
-fn node_pos(i: int) -> vec2 {
+fn node_pos(i: int) -> float {
 return vec2(0.06 + hash2(vec2(float(i), 37.0)) * 0.88, 0.08 + hash2(vec2(float(i), 41.0)) * 0.84);
 }
 

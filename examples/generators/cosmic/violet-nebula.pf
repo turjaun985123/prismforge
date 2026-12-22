@@ -79,7 +79,7 @@ fn shade(u: float, v: float) -> color {
     let dust = smoothstep(
         0.62,
         0.85,
-        fbm(vec2(wx * 3.2 + 13.0, wy * 3.2), 5.0, 53335.0),
+        fbm(vec2(wx * 3.2 + 13.0, wy * 3.2), 5.0, 53335.0)
     );
     color = color * (1.0 - dust * gas * 0.55);
     // Two star populations, dimmed inside dense gas.

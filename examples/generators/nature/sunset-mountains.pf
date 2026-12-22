@@ -83,8 +83,7 @@ fn shade(u: float, v: float) -> color {
     let band = smoothstep(0.08, 0.30, v) * (1.0 - smoothstep(0.42, 0.62, v));
     let cloud_alpha =
         smoothstep(0.52, 0.78, cloud_field) * band * 0.75 * (0.4 + 0.6 * complexity);
-    let cloud_color = ctx
-        mix(.gradient(0.30), gradient(main, 0.88), smoothstep(0.55, 0.9, cloud_field));
+    let cloud_color = mix(gradient(main, 0.30), gradient(main, 0.88), smoothstep(0.55, 0.9, cloud_field));
     color = mix(color, cloud_color, cloud_alpha);
 
     // Five ridge layers, far to near, with atmospheric perspective.
@@ -130,8 +129,8 @@ fn shade(u: float, v: float) -> color {
             }
         }
         if v > ground {
-            let floor = #0D0920;
-            color = mix(color, floor, smoothstep(ground, ground + 0.02, v));
+            let floor_hit = #0D0920;
+            color = mix(color, floor_hit, smoothstep(ground, ground + 0.02, v));
         }
     }
 
