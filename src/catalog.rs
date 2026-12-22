@@ -835,6 +835,39 @@ mod tests {
     }
 
     #[test]
+    fn debug_galaxy() {
+        let design = find_design("galaxy-spiral").unwrap();
+        let settings = RenderSettings {
+            width: 192,
+            height: 108,
+            samples: 4,
+            quiet: true,
+            ..RenderSettings::default()
+        };
+        let program = compile_design(&design, &settings).unwrap();
+        eprintln!("fields: {}", program.fields.len());
+        for field in &program.fields {
+            eprintln!(
+                "field {} instrs {} registers {}",
+                field.name,
+                field.instrs.len(),
+                field.registers
+            );
+        }
+        let fields = script::compute_fields(&program, 192, 108);
+        for data in &fields {
+            eprintln!(
+                "data {}x{} sum {} max {}",
+                data.width,
+                data.height,
+                data.data.iter().sum::<f32>(),
+                data.data.iter().fold(0.0f32, |a, b| a.max(*b))
+            );
+        }
+        panic!("debug");
+    }
+
+    #[test]
     fn every_example_compiles_and_varies() {
         // Compile-check all 100 and assert a meaningful image
         // (luminance stddev) at a small size, deterministically.
