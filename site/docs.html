@@ -209,7 +209,8 @@ in CI and opens prefilled in the playground.</p>
 </article>
 <article class="lesson" id="math-noise">
 <h3>4. Math and noise</h3>
-<p>The standard library is shader-style: sin/cos/exp/pow, clamp, smoothstep, mix, plus seeded noise — `noise`, `fbm` (fractal octaves), `ridged`, `worley`, `curl`, `domain_warp`, `random`. Noise is deterministic: same seed, same field, every machine.</p>
+<p>The standard library is shader-style: sin/cos/exp/pow, clamp, smoothstep, mix, plus seeded noise — <code>noise</code>, <code>fbm</code> (fractal octaves), <code>ridged</code>, <code>worley</code>, <code>curl</code>, <code>domain_warp</code>, <code>random</code>. Noise is deterministic: same seed, same field, every machine.</p>
+<p>Every builtin also has a stdlib namespace, usable qualified with no import — <code>noise.fbm(uv)</code>, <code>math.sin(x)</code>, <code>color.hsv(h, s, v)</code>, <code>sdf.sd_circle(p, r)</code>, <code>vector.length(p)</code>, <code>geometry.glow(d, w)</code>, <code>sampling.random(p)</code>, <code>animation.smoothstep(a, b, t)</code>, <code>math.noise.fbm(uv)</code> — same signature/type checking and identical lowering as the flat name, which keeps working. Namespaces: <code>math</code>, <code>vector</code>, <code>color</code>, <code>noise</code>, <code>sdf</code>, <code>geometry</code>, <code>sampling</code>, <code>animation</code>. Unknown namespace/member is E0302 naming the valid ones; a builtin in the wrong namespace (<code>math.fbm</code>) is rejected, not guessed. See <code>examples/namespaces.pf</code>; LSP completion groups members by namespace.</p>
 <div class="codeblock"><button class="copy" type="button">Copy</button><pre data-check="1">scene &quot;Marble&quot; {
     resolution 1280 x 720;
     seed 777;

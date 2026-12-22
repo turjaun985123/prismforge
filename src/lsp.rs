@@ -207,6 +207,35 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
             .collect();
         let tail = &before[dot + 1..];
         if tail.chars().all(|c| c.is_alphanumeric() || c == '_') && !qualifier.is_empty() {
+            // Stdlib namespace member completion: `noise.` offers
+            // fbm/noise/worley/... with signatures, grouped by
+            // namespace in the item detail.
+            if let Some(members) = types::stdlib_namespace_members(&qualifier) {
+                let mut items: Vec<Value> = members
+                    .iter()
+                    .map(|member| {
+                        json!({
+                            "label": member,
+                            "kind": 3,
+                            "detail": format!(
+                                "{qualifier}.{}",
+                                types::builtin_signature(member)
+                            ),
+                            "labelDetails": {"description": qualifier},
+                        })
+                    })
+                    .collect();
+                // `math.` also reaches the nested noise namespace.
+                if qualifier == "math" {
+                    items.push(json!({
+                        "label": "noise",
+                        "kind": 9,
+                        "detail": "stdlib namespace math.noise",
+                        "labelDetails": {"description": "math"},
+                    }));
+                }
+                return Value::Array(items);
+            }
             // Offer vector/color swizzles after a qualifier.
             let swizzles = ["x", "y", "z", "r", "g", "b", "a"];
             return Value::Array(
@@ -244,6 +273,33 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
     for (name, _, _) in types::builtin_signatures() {
         let signature = types::builtin_signature(name);
         push(&mut items, name, 3, &signature);
+    }
+    // Stdlib namespaces, grouped: the namespace itself plus every
+    // qualified `namespace.member` form (flat names above keep
+    // working; qualified access needs no import).
+    for namespace in types::STDLIB_NAMESPACES {
+        let members = types::stdlib_namespace_members(namespace).unwrap_or(&[]);
+        push(
+            &mut items,
+            namespace,
+            9,
+            &format!("stdlib namespace: {}", members.join(", ")),
+        );
+        for member in members {
+            let qualified = format!("{namespace}.{member}");
+            if !seen.iter().any(|existing| existing == &qualified) {
+                seen.push(qualified.clone());
+                items.push(json!({
+                    "label": qualified,
+                    "kind": 3,
+                    "detail": format!(
+                        "{namespace}.{}",
+                        types::builtin_signature(member)
+                    ),
+                    "labelDetails": {"description": namespace},
+                }));
+            }
+        }
     }
     for keyword in types::KEYWORDS {
         push(&mut items, keyword, 14, "keyword");
@@ -445,9 +501,10 @@ fn signature_help(analysis: &Analysis, line: u32, character: u32) -> Value {
             .unwrap_or_else(|| symbol.detail.clone());
         (label, symbol.params.clone())
     } else if let Some((builtin, _, _)) = types::builtin_lookup(flat) {
+        let params = types::builtin_param_labels(builtin);
         (
-            types::builtin_signature(builtin),
-            types::builtin_param_labels(builtin),
+            format!("{name}({})", params.join(", ")),
+            params,
         )
     } else {
         return Value::Null;
@@ -492,7 +549,12 @@ fn hover(analysis: &Analysis, line: u32, character: u32) -> Value {
             } else {
                 format!("{min_args}-{max_args} arguments")
             };
-            let namespace = String::new();
+            let namespace = match types::builtin_namespace(name) {
+                Some(namespace) => {
+                    format!(" Also available qualified as `{namespace}.{name}(...)`.")
+                }
+                None => String::new(),
+            };
             return markdown(format!(
                 "```prismscript\n{}\n```\n\nBuiltin function ({arity}).{namespace}",
                 types::builtin_signature(name)
@@ -503,6 +565,16 @@ fn hover(analysis: &Analysis, line: u32, character: u32) -> Value {
             .find(|(name, _)| *name == word)
         {
             return markdown(format!("```prismscript\n{word}\n```\n\n{detail}"));
+        }
+        // Namespace hover last: `color`/`noise` keep their
+        // variable/builtin hover above.
+        if let Some(members) = types::stdlib_namespace_members(&word) {
+            return markdown(format!(
+                "```prismscript\n{word}.member(...)\n```\n\n\
+                 Stdlib namespace (no import needed; flat names also \
+                 work). Members: {}.",
+                members.join(", ")
+            ));
         }
         if types::is_keyword(&word) {
             return markdown(format!("`{word}` — PrismScript keyword."));
@@ -1042,6 +1114,68 @@ scene \"Demo\" {
         assert_eq!(find("scale")["detail"], "param scale: float");
         assert_eq!(find("main")["detail"], "layer main");
         assert_eq!(find("uv")["kind"], 6);
+    }
+
+    #[test]
+    fn completion_groups_stdlib_namespaces() {
+        let items = completion_items(SAMPLE);
+        let items = items.as_array().unwrap();
+        let find = |label: &str| {
+            items
+                .iter()
+                .find(|item| item["label"] == label)
+                .unwrap_or_else(|| panic!("no completion item {label}"))
+        };
+        // Namespace item (Module kind) + qualified members grouped
+        // by namespace, flat names still present.
+        assert_eq!(find("noise")["kind"], 9);
+        assert!(
+            find("noise")["detail"]
+                .as_str()
+                .unwrap()
+                .contains("fbm")
+        );
+        assert_eq!(find("noise.fbm")["detail"], "noise.fbm(p, [octaves])");
+        assert_eq!(find("noise.fbm")["labelDetails"]["description"], "noise");
+        assert_eq!(find("math.sin")["labelDetails"]["description"], "math");
+        assert_eq!(find("sdf.sd_circle")["kind"], 3);
+        assert_eq!(find("fbm")["detail"], "fbm(p, [octaves])");
+        // Member completion after `noise.` offers namespace
+        // members, not swizzles.
+        let source = "scene \"S\" { layer main { color = mix(#000000, #FFFFFF, noise.); } }";
+        let analysis = analyze("untitled.pf", source);
+        let character = source.find("noise.").unwrap() as u32 + 6;
+        let items = completion_items_at(&analysis, "", 0, character);
+        let labels: Vec<&str> = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        assert!(labels.contains(&"fbm"), "{labels:?}");
+        assert!(labels.contains(&"worley"), "{labels:?}");
+        assert!(!labels.contains(&"x"), "swizzle leaked: {labels:?}");
+        // Hover: namespace word lists members; builtin hover names
+        // its qualified form.
+        let source = "scene \"S\" { layer main { let t = noise.fbm(uv); \
+                      color = mix(#000000, #FFFFFF, t); } }";
+        let analysis = analyze("untitled.pf", source);
+        let noise_at = source.find("noise").unwrap() as u32 + 1;
+        let text = hover(&analysis, 0, noise_at)["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("noise.fbm"), "{text}");
+        let fbm_at = source.find("fbm").unwrap() as u32 + 1;
+        let text = hover(&analysis, 0, fbm_at)["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("qualified as `noise.fbm(...)`"), "{text}");
+        // Signature help keeps the qualified label as written.
+        let inside = source.find("fbm(uv").unwrap() as u32 + 4;
+        let help = signature_help(&analysis, 0, inside);
+        assert_eq!(help["signatures"][0]["label"], "noise.fbm(p, [octaves])");
     }
 
     #[test]

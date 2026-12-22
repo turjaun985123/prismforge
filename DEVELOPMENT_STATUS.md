@@ -9,14 +9,31 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P1 slice 5: stdlib namespaces (landed)
+Qualified builtin access (`noise.fbm`, `math.sin`, `color.hsv`,
+`sdf.sd_circle`, `vector.*`, `geometry.*`, `sampling.*`,
+`animation.*`, `math.noise.fbm`) with no import, in addition to
+flat names; identical checking/lowering (flat-vs-qualified IR
+hash asserted), E0302 unknown namespace/member diagnostics in
+single-file and module compilation, LSP completion grouped by
+namespace + member completion + hover/signature labels,
+`examples/namespaces.pf`. Limits: namespaces are builtin-only
+(no user namespaces beyond module aliases); `animation` is
+easing helpers only (no time/frame inputs yet).
+
 ### V3 P1 slice 4: GPU context/pipeline cache (landed)
 Long-lived `GpuContext` (instance/adapter/device/queue once) +
 bounded clearable pipeline cache keyed by IR hash + adapter caps
 + compiler/wgpu version, stats counters, async API with CLI
 blocking at the boundary, last-good preview preserved across
 device-loss/pipeline errors, `gpu-bench` cold/warm medians with
-CI counter assertions (llvmpipe). Measured numbers recorded
-below once CI reports them.
+CI counter assertions (llvmpipe). Measured (ci-gpu run
+51043374548, commit 9686977, llvmpipe LLVM 22.1.2 Vulkan Cpu,
+examples/first.pf 320x180, median of 5): cold (fresh
+context+pipeline per render) 24.579 ms, warm (shared context,
+cached pipeline) 0.648 ms, 37.90x; warm adapter/device requests
+unchanged and pipeline hits 5/5 asserted in CI. llvmpipe is
+software Vulkan — real-GPU numbers are the user's machine.
 
 ### V3 P1 slice 3: typed HIR/CFG (landed)
 Shared CFG (blocks/edges/dominators) + typed HIR (inferred

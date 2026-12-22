@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased — V3 P1 slice 5: stdlib namespaces
+
+- Namespace-qualified builtin access with no import:
+  `noise.fbm`, `math.sin`, `color.hsv`, `sdf.sd_circle`,
+  `vector.length`, `geometry.glow`, `sampling.random`,
+  `animation.smoothstep`, `math.noise.fbm` — in addition to flat
+  names, with identical signature/type checking and identical IR
+  lowering (asserted flat-vs-qualified). Namespaces: math,
+  vector, color, noise, sdf, geometry, sampling, animation;
+  every builtin resolves through its primary namespace (tested
+  against the signature table). Special-cased builtins
+  (`color.gradient`, `sampling.sample_field`, `vector.vec2`)
+  work qualified; named arguments too.
+- Unknown namespace/member is E0302 naming the valid
+  namespaces/members (`prismforge explain E0302`), in both
+  single-file and module-graph compilation; a builtin in the
+  wrong namespace (`math.fbm`) is rejected, not guessed. LSP
+  quick fixes suggest typo corrections for namespaces/members.
+  `import math.noise as noise;` keeps working.
+- LSP completion groups by namespace: namespace items, qualified
+  `namespace.member` items with signatures, and member
+  completion after `noise.`; hover lists namespace members and
+  names each builtin's qualified form; signature help keeps the
+  qualified label as written. Example: `examples/namespaces.pf`.
+  `.pfc` v3 unchanged.
+
 ## Unreleased — V3 P1 slice 4: GPU context + pipeline cache
 
 - `src/gpu.rs` rewritten around a long-lived `GpuContext`:
@@ -20,7 +46,9 @@
   pipeline per render) vs warm (shared context, cached pipeline)
   medians as JSON with reuse counters; CI (llvmpipe) asserts warm
   renders re-request neither adapter nor device and hit the
-  pipeline cache every time. Bench GPU stage now measures the
+  pipeline cache every time. Measured on llvmpipe (ci-gpu run
+  51043374548, first.pf 320x180, median of 5): cold 24.579 ms,
+  warm 0.648 ms (37.90x). Bench GPU stage now measures the
   shared-context path. `.pfc` v3 unchanged.
 
 ## Unreleased — V3 P1 slice 3: typed HIR/CFG + verifier

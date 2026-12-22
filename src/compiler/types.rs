@@ -199,6 +199,64 @@ pub fn stdlib_module_namespace(segments: &[String]) -> Option<&'static str> {
     }
 }
 
+/// Resolve a namespace-qualified builtin call name to its flat
+/// builtin name: `noise.fbm` -> `fbm`, `math.noise.fbm` -> `fbm`.
+/// Returns `None` for flat names (no dot). Unknown namespaces and
+/// unknown members are diagnostics (E0302 at the call site) whose
+/// messages name the valid namespaces/members; the first quoted
+/// name is the bad one, so LSP quick fixes can suggest a typo fix.
+/// Qualified access needs no import; `import math.noise as noise;`
+/// remains available and means the same thing.
+pub fn resolve_qualified_builtin(name: &str) -> Option<Result<&'static str, String>> {
+    if !name.contains('.') {
+        return None;
+    }
+    let parts: Vec<&str> = name.split('.').collect();
+    let (namespace, member) = match parts.as_slice() {
+        [namespace, member] => {
+            match STDLIB_NAMESPACES.iter().copied().find(|ns| ns == namespace) {
+                Some(namespace) => (namespace, *member),
+                None => {
+                    return Some(Err(format!(
+                        "unknown stdlib namespace '{namespace}' in '{name}' \
+                         (namespaces: {})",
+                        STDLIB_NAMESPACES.join(", ")
+                    )));
+                }
+            }
+        }
+        [first, second, member] => {
+            let segments = vec![first.to_string(), second.to_string()];
+            match stdlib_module_namespace(&segments) {
+                Some(namespace) => (namespace, *member),
+                None => {
+                    return Some(Err(format!(
+                        "unknown stdlib namespace '{first}.{second}' in '{name}' \
+                         (namespaces: {})",
+                        STDLIB_NAMESPACES.join(", ")
+                    )));
+                }
+            }
+        }
+        _ => {
+            return Some(Err(format!(
+                "unknown stdlib namespace in '{name}' (use namespace.member, \
+                 e.g. noise.fbm; namespaces: {})",
+                STDLIB_NAMESPACES.join(", ")
+            )));
+        }
+    };
+    let members = stdlib_namespace_members(namespace).unwrap_or(&[]);
+    Some(match members.iter().copied().find(|candidate| *candidate == member) {
+        Some(flat) => Ok(flat),
+        None => Err(format!(
+            "unknown member '{member}' in stdlib namespace '{namespace}' \
+             (members: {})",
+            members.join(", ")
+        )),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,5 +295,45 @@ mod tests {
         assert_eq!(dotted(&["math", "noise"]), Some("noise"));
         assert_eq!(dotted(&["lib", "helpers"]), None);
         assert_eq!(dotted(&["math", "helpers"]), None);
+    }
+
+    #[test]
+    fn qualified_builtin_resolution() {
+        assert_eq!(resolve_qualified_builtin("fbm"), None);
+        assert_eq!(resolve_qualified_builtin("noise.fbm"), Some(Ok("fbm")));
+        assert_eq!(resolve_qualified_builtin("math.sin"), Some(Ok("sin")));
+        assert_eq!(resolve_qualified_builtin("color.hsv"), Some(Ok("hsv")));
+        assert_eq!(
+            resolve_qualified_builtin("sdf.sd_circle"),
+            Some(Ok("sd_circle"))
+        );
+        assert_eq!(
+            resolve_qualified_builtin("math.noise.fbm"),
+            Some(Ok("fbm"))
+        );
+        // Every builtin resolves through its primary namespace.
+        for (name, _, _) in builtin_signatures() {
+            let namespace = builtin_namespace(name).unwrap();
+            let qualified = format!("{namespace}.{name}");
+            assert_eq!(
+                resolve_qualified_builtin(&qualified),
+                Some(Ok(name)),
+                "{qualified}"
+            );
+        }
+        let unknown_ns = resolve_qualified_builtin("noize.fbm").unwrap().unwrap_err();
+        assert!(unknown_ns.contains("unknown stdlib namespace 'noize'"), "{unknown_ns}");
+        assert!(unknown_ns.contains("noise"), "{unknown_ns}");
+        let unknown_member = resolve_qualified_builtin("noise.fbmm")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            unknown_member.contains("unknown member 'fbmm'"),
+            "{unknown_member}"
+        );
+        assert!(unknown_member.contains("fbm"), "{unknown_member}");
+        // A real builtin in the wrong namespace is still unknown.
+        assert!(resolve_qualified_builtin("math.fbm").unwrap().is_err());
+        assert!(resolve_qualified_builtin("a.b.c.d").unwrap().is_err());
     }
 }

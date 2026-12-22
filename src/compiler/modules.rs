@@ -546,10 +546,14 @@ struct Rewriter<'a> {
 
 impl Rewriter<'_> {
     fn error(&self, span: Span, message: String) -> anyhow::Error {
+        self.error_code(span, "E1001", message)
+    }
+
+    fn error_code(&self, span: Span, code: &str, message: String) -> anyhow::Error {
         let module = &self.modules[self.module_id];
         let (line, col) = line_col(&module.source, span.start);
         anyhow::anyhow!(
-            "error[E1001]: {message}\n  --> {}:{line}:{col}",
+            "error[{code}]: {message}\n  --> {}:{line}:{col}",
             module.path.display()
         )
     }
@@ -566,9 +570,14 @@ impl Rewriter<'_> {
                 if members.contains(&name) {
                     Ok(Some(name.to_string()))
                 } else {
-                    Err(self.error(
+                    Err(self.error_code(
                         span,
-                        format!("stdlib namespace '{namespace}' has no member '{name}'"),
+                        "E0302",
+                        format!(
+                            "unknown member '{name}' in stdlib namespace \
+                             '{namespace}' (members: {})",
+                            members.join(", ")
+                        ),
                     ))
                 }
             }
@@ -628,27 +637,20 @@ impl Rewriter<'_> {
             ExprKind::Call(name, args) => {
                 if let Some((alias, member)) = name.split_once('.') {
                     let (alias, member) = (alias.to_string(), member.to_string());
-                    // `math.noise.fbm`: alias may itself be dotted.
+                    // Imported alias first; then bare stdlib
+                    // namespace access (`noise.fbm`, `math.sin`,
+                    // `math.noise.fbm`) which needs no import.
                     let resolved = match self.qualified(expr.span, &alias, &member)? {
                         Some(replacement) => Some(replacement),
-                        None => {
-                            let parts: Vec<&str> = name.split('.').collect();
-                            if parts.len() == 3 {
-                                let segments: Vec<String> =
-                                    parts[..2].iter().map(|part| part.to_string()).collect();
-                                match types::stdlib_module_namespace(&segments) {
-                                    Some(namespace)
-                                        if types::stdlib_namespace_members(namespace)
-                                            .is_some_and(|members| members.contains(&parts[2])) =>
-                                    {
-                                        Some(parts[2].to_string())
-                                    }
-                                    _ => None,
-                                }
-                            } else {
-                                None
+                        None => match types::resolve_qualified_builtin(name) {
+                            Some(Ok(flat)) => Some(flat.to_string()),
+                            Some(Err(message))
+                                if types::STDLIB_NAMESPACES.contains(&alias.as_str()) =>
+                            {
+                                return Err(self.error_code(expr.span, "E0302", message));
                             }
-                        }
+                            _ => None,
+                        },
                     };
                     match resolved {
                         Some(replacement) => *name = replacement,
@@ -656,7 +658,10 @@ impl Rewriter<'_> {
                             return Err(self.error(
                                 expr.span,
                                 format!(
-                                    "unknown module alias '{alias}' (import it first: import \"...\" as {alias};)"
+                                    "unknown module alias '{alias}' (import it first: \
+                                     import \"...\" as {alias}; stdlib namespaces \
+                                     need no import: {})",
+                                    types::STDLIB_NAMESPACES.join(", ")
                                 ),
                             ));
                         }
@@ -1214,6 +1219,29 @@ scene "M" {
         let program = compile(dir.path(), "main.pf").unwrap();
         let fb = crate::script::render(&program);
         assert!(fb.pixels.iter().any(|pixel| pixel.r > 0.01));
+    }
+
+    #[test]
+    fn bare_stdlib_namespaces_need_no_import() {
+        // V3 P1 slice 5: qualified stdlib access in a file-based
+        // compile resolves without any import; unknown members
+        // are E0302 with the member list.
+        let dir = project(&[(
+            "main.pf",
+            &SCENE.replace(
+                "VALUE",
+                "noise.fbm(uv) + math.sin(uv.x) + math.noise.fbm(uv)",
+            ),
+        )]);
+        assert!(compile(dir.path(), "main.pf").is_ok());
+        let dir = project(&[(
+            "main.pf",
+            &SCENE.replace("VALUE", "noise.fbmm(uv)"),
+        )]);
+        let error = compile(dir.path(), "main.pf").unwrap_err().to_string();
+        assert!(error.contains("E0302"), "{error}");
+        assert!(error.contains("unknown member 'fbmm'"), "{error}");
+        assert!(error.contains("main.pf"), "{error}");
     }
 
     #[test]

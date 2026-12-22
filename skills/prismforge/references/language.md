@@ -135,7 +135,14 @@ scene "Studio" {
 - `import "path.pf";` brings exported functions/consts/params/materials;
   `import "path.pf" as alias;` namespaces them (`alias.fn(...)`,
   `alias.CONST`); `import math.noise as noise;` aliases a stdlib
-  namespace; `pub` = exported, non-`pub` = private (module with no
+  namespace;
+- Stdlib namespaces need no import: `noise.fbm(uv)`, `math.sin(x)`,
+  `color.hsv(h,s,v)`, `sdf.sd_circle(p,r)`, `vector.length(p)`,
+  `geometry.glow(d,w)`, `sampling.random(p)`,
+  `animation.smoothstep(a,b,t)`, `math.noise.fbm(uv)` — same
+  checking/lowering as flat names (which keep working). Unknown
+  namespace/member = E0302 with valid list; wrong-namespace
+  builtin (`math.fbm`) rejected. Example: `examples/namespaces.pf`. `pub` = exported, non-`pub` = private (module with no
   `pub` exports everything); `pub import` re-exports. Missing/cyclic/
   ambiguous/private imports are E1001 with original file:line.
   Content-hash module cache; `module-bench` measures cold vs warm.

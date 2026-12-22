@@ -68,6 +68,7 @@ impl Analysis {
                     self.symbols.iter().map(|s| s.name.as_str()).collect();
                 candidates.extend(types::builtin_signatures().into_iter().map(|(n, _, _)| n));
                 candidates.extend(types::BUILTIN_VARIABLES.iter().map(|(n, _)| *n));
+                candidates.extend(types::STDLIB_NAMESPACES.iter().copied());
                 diagnostics::from_compiler_message(&self.source, &error.to_string(), &candidates)
             }
         }

@@ -1,0 +1,14 @@
+scene "Namespaces" {
+    resolution 1280 x 720;
+    seed 7;
+    palette ramp { #041122, #00DDEE, #FFFFFF }
+    layer main {
+        let p = vector.vec2(uv.x * 3.0, uv.y * 3.0);
+        let field = noise.fbm(p) + math.sin(uv.x * 6.2831) * 0.1;
+        let d = sdf.sd_circle(centered_uv, 0.35);
+        let ring = geometry.glow(math.abs(d), 0.08);
+        let base = color.gradient(ramp, math.clamp(field, 0.0, 1.0));
+        color = math.mix(base, color.hsv(0.55, 0.7, 1.0), ring);
+    }
+    export "namespaces.png";
+}

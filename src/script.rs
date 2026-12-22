@@ -102,6 +102,9 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0301" => {
             "Unknown name: variable, function, palette or layer is not defined in this scope."
         }
+        "E0302" => {
+            "Unknown stdlib namespace or member: qualified builtin access is namespace.member (math, vector, color, noise, sdf, geometry, sampling, animation), e.g. noise.fbm(uv) or math.sin(x). Flat builtin names keep working and need no import."
+        }
         "E0402" => {
             "Type mismatch: operands or assignment have incompatible types (float, vec2, vec3, color, bool)."
         }
@@ -2893,6 +2896,19 @@ impl<'a> Compiler<'a> {
         name: &str,
         args: &[(Option<String>, Expr)],
     ) -> Result<(u16, Type)> {
+        // Stdlib namespace-qualified access (V3 P1): `noise.fbm`,
+        // `math.sin`, `color.hsv`, `sdf.sd_circle`,
+        // `math.noise.fbm` resolve to the flat builtin, with the
+        // same signature/type checking. No import needed; module
+        // aliases are rewritten before this point, so a dotted
+        // name reaching here is stdlib or an error (E0302).
+        let flat_name: Option<String> =
+            match crate::compiler::types::resolve_qualified_builtin(name) {
+                Some(Ok(flat)) => Some(flat.to_string()),
+                Some(Err(message)) => return Err(self.error(span, "E0302", &message)),
+                None => None,
+            };
+        let name: &str = flat_name.as_deref().unwrap_or(name);
         // Palette sampling: gradient(palette_name, t). The palette
         // parameter is a name, not a value; named arguments still
         // reorder, e.g. gradient(t: 0.5, palette: ramp).
@@ -8634,6 +8650,63 @@ scene "LoopPalette" {
         assert_eq!(builtin_param_labels("fbm"), vec!["p", "[octaves]"]);
         assert_eq!(builtin_param_labels("random"), vec!["p", "[salt]"]);
         assert_eq!(builtin_param_labels("hsv"), vec!["h", "s", "v"]);
+    }
+
+    #[test]
+    fn stdlib_namespaces_qualified_and_flat_both_typecheck() {
+        // V3 P1 slice 5: namespace-qualified access in addition to
+        // flat names, same signature/type checking, identical IR.
+        let wrap = |expr: &str| {
+            format!(
+                "scene \"t\" {{ resolution 8 x 8; seed 1; \
+                 palette ramp {{ #000000, #FFFFFF }} \
+                 layer m {{ let v = {expr}; color = rgb(0.1, 0.2, 0.3); }} }}"
+            )
+        };
+        // One representative per namespace, flat vs qualified.
+        let pairs: &[(&str, &str)] = &[
+            ("sin(uv.x)", "math.sin(uv.x)"),
+            ("length(uv)", "vector.length(uv)"),
+            ("hsv(0.5, 1.0, 1.0)", "color.hsv(0.5, 1.0, 1.0)"),
+            ("fbm(uv)", "noise.fbm(uv)"),
+            ("fbm(uv)", "math.noise.fbm(uv)"),
+            ("sd_circle(uv, 0.5)", "sdf.sd_circle(uv, 0.5)"),
+            ("glow(0.5, 1.0)", "geometry.glow(0.5, 1.0)"),
+            ("random(uv)", "sampling.random(uv)"),
+            ("smoothstep(0.0, 1.0, 0.5)", "animation.smoothstep(0.0, 1.0, 0.5)"),
+            // Special-cased builtins resolve through namespaces too.
+            ("gradient(ramp, 0.5)", "color.gradient(ramp, 0.5)"),
+            ("sample_field(uv)", "sampling.sample_field(uv)"),
+            ("vec2(0.5)", "vector.vec2(0.5)"),
+            // Named arguments work qualified.
+            ("fbm(p: uv, octaves: 3)", "noise.fbm(octaves: 3, p: uv)"),
+        ];
+        for (flat, qualified) in pairs {
+            let flat_program = compile(&wrap(flat))
+                .unwrap_or_else(|error| panic!("flat {flat} rejected: {error}"));
+            let qualified_program = compile(&wrap(qualified))
+                .unwrap_or_else(|error| panic!("qualified {qualified} rejected: {error}"));
+            assert_eq!(
+                program_ir_hash(&flat_program),
+                program_ir_hash(&qualified_program),
+                "flat {flat} and qualified {qualified} must lower identically"
+            );
+        }
+        // Type errors are still type errors qualified.
+        let error = compile(&wrap("noise.fbm(0.5)")).unwrap_err().to_string();
+        assert!(error.contains("E0402"), "{error}");
+        // Unknown namespace / member diagnostics (E0302).
+        for (expr, needle) in [
+            ("noize.fbm(uv)", "unknown stdlib namespace 'noize'"),
+            ("noise.fbmm(uv)", "unknown member 'fbmm'"),
+            ("math.fbm(uv)", "unknown member 'fbm'"),
+            ("bogus.thing(uv)", "unknown stdlib namespace 'bogus'"),
+        ] {
+            let error = compile(&wrap(expr)).unwrap_err().to_string();
+            assert!(error.contains("E0302"), "{expr}: {error}");
+            assert!(error.contains(needle), "{expr}: {error}");
+        }
+        assert!(explain("E0302").is_some());
     }
 
     #[test]

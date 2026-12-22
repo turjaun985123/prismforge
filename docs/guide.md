@@ -87,6 +87,21 @@ Expected: A noise-bent sunset gradient. Swap the palette stops and the whole moo
 
 The standard library is shader-style: sin/cos/exp/pow, clamp, smoothstep, mix, plus seeded noise — `noise`, `fbm` (fractal octaves), `ridged`, `worley`, `curl`, `domain_warp`, `random`. Noise is deterministic: same seed, same field, every machine.
 
+Every builtin also has a stdlib namespace, usable qualified with
+no import — `noise.fbm(uv)`, `math.sin(x)`, `color.hsv(h, s, v)`,
+`sdf.sd_circle(p, r)`, `vector.length(p)`, `geometry.glow(d, w)`,
+`sampling.random(p)`, `animation.smoothstep(a, b, t)`,
+`math.noise.fbm(uv)` — with the same signature/type checking and
+identical lowering as the flat name, which keeps working.
+Namespaces: `math`, `vector`, `color`, `noise`, `sdf`, `geometry`,
+`sampling`, `animation`. An unknown namespace or member is E0302
+naming the valid ones (`prismforge explain E0302`); a builtin in
+the wrong namespace (`math.fbm`) is rejected, not guessed.
+`import math.noise as noise;` still works and means the same.
+See `examples/namespaces.pf`. LSP completion groups members by
+namespace (`noise.` completes its members), hover names the
+qualified form, and signature help keeps the label as written.
+
 ```prismscript
 scene "Marble" {
     resolution 1280 x 720;

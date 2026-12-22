@@ -94,6 +94,17 @@ SDF: sd_circle sd_box sd_ring sd_segment sdf_union
 sdf_intersection sdf_difference sdf_smooth_union glow
 Field: sample_field(uv) for simulation declarations
 
+Namespaces (qualified access, no import needed; flat names keep
+working, identical lowering): `math.*` (sin/cos/.../mix/remap),
+`vector.*` (vec2/vec3/length/dot/distance/normalize/rotate),
+`color.*` (rgb/hsv/luminance/gradient/palette), `noise.*`
+(noise/fbm/worley/ridged/curl/domain_warp), `sdf.*` (sd_circle/
+sd_box/sd_ring/sd_segment/sdf_union/sdf_smooth_union/
+sdf_intersection/sdf_difference), `geometry.*` (rotate/glow/
+domain_warp), `sampling.*` (random/sample_field), `animation.*`
+(step/smoothstep/mix/lerp); `math.noise.fbm` also resolves.
+Unknown namespace/member: E0302 with the valid list.
+
 ## Scene resources
 - `particles name { count; seed; size; opacity; steps; flow; color }`
   deterministic spawn, curl-noise advection, additive splat
