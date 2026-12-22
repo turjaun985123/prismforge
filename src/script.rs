@@ -534,7 +534,7 @@ impl<'a> Parser<'a> {
             false
         }
     }
-    fn accept_op(&mut self, op: &str) -> bool {
+    fn accept_op(&mut self, op: &'static str) -> bool {
         if self.peek().kind == TokenKind::Op(op) {
             self.next();
             true
@@ -977,7 +977,7 @@ impl<'a> Parser<'a> {
             kind: ExprKind::Color([1.0, 1.0, 1.0]),
             span,
         });
-        let p = bin(ident("centered_uv"), "-", position);
+        let p = bin(ident("centered_uv"), "-", position.clone());
         let distance = match kind {
             "circle" => {
                 let radius = props.remove("radius").unwrap_or(Expr {
