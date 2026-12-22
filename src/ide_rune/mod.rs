@@ -474,7 +474,7 @@ impl GeneratorState {
     pub fn categories(&self) -> Vec<(String, usize)> {
         let mut cats: Vec<(String, usize)> = Vec::new();
         for info in &self.catalog.entries {
-            match cats.iter_mut().find(|(c, _)| c == info.category) {
+            match cats.iter_mut().find(|(c, _)| *c == info.category) {
                 Some((_, n)) => *n += 1,
                 None => cats.push((info.category.clone(), 1)),
             }
