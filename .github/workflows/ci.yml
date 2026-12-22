@@ -107,6 +107,20 @@ jobs:
             ./target/release/prismforge benchmark --design $design --resolution 1280x720
           done
 
+      - name: GPU backend (wgpu compute, llvmpipe)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools
+          cargo build --release --features gpu
+          mkdir -p output/gpu
+          for design in obsidian-gold emerald-aurora julia-sapphire mandelbrot-gold golden-guilloche liquid-chrome; do
+            ./target/release/prismforge render --design $design --gpu \
+              --resolution 1280x720 --format jpg \
+              --output output/gpu --overwrite
+          done
+          ls -lh output/gpu
+          file output/gpu/*.jpg
+
       - name: Upload rendered previews
         uses: actions/upload-artifact@v4
         with:

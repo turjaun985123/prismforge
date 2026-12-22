@@ -10,6 +10,8 @@ pub mod config;
 pub mod engine;
 pub mod export;
 pub mod generators;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod generators2;
 pub mod generators3;
 pub mod generators4;

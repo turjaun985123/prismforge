@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 — GPU backend
+
+- Optional wgpu compute backend (`--features gpu`, `--gpu` flag)
+- Six designs ported to WGSL: obsidian-gold, emerald-aurora,
+  julia-sapphire, mandelbrot-gold, golden-guilloche, liquid-chrome
+- Non-ported designs error clearly; no silent CPU fallback
+
 ## 0.7.0 — Phase 7
 
 - WebP, TIFF and BMP export formats

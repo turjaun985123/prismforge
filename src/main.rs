@@ -235,6 +235,9 @@ struct RenderArgs {
     /// Print effective settings and exit without rendering
     #[arg(long)]
     dry_run: bool,
+    /// Render on GPU (requires build with --features gpu; 6 designs ported)
+    #[arg(long)]
+    gpu: bool,
 }
 
 fn main() -> Result<()> {
@@ -554,7 +557,19 @@ fn render(args: RenderArgs) -> Result<()> {
         format.extension()
     );
     let started = Instant::now();
-    let (fb, info) = render_design(&design, settings.clone())?;
+    let (fb, info) = if args.gpu {
+        #[cfg(feature = "gpu")]
+        {
+            let info = prismforge::engine::find_generator(&design)?.info();
+            (prismforge::gpu::render_gpu(&design, &settings)?, info)
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            anyhow::bail!("GPU support not compiled in; rebuild with --features gpu")
+        }
+    } else {
+        render_design(&design, settings.clone())?
+    };
     let render_ms = started.elapsed().as_millis();
     let report = quality::validate(&fb);
     let bytes = export::save_image(&fb, &path, format, jpeg_quality, overwrite)?;

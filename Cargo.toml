@@ -1,6 +1,6 @@
 [package]
 name = "prismforge"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -25,3 +25,21 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[features]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies.wgpu]
+version = "23"
+optional = true
+default-features = false
+features = ["wgsl", "vulkan", "metal", "dx12"]
+
+[dependencies.pollster]
+version = "0.4"
+optional = true
+
+[dependencies.bytemuck]
+version = "1"
+optional = true
+features = ["derive"]
