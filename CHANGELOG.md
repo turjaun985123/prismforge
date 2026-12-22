@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 — PrismForge V2 Milestone 1 (PrismScript)
+
+- Real compiler: lexer, parser, AST, static type checking, typed
+  register IR, portable .pfc bytecode with verifier, register VM
+- Commands: check, compile, run, ir; render accepts .pf/.pfc
+- Five example programs in examples/
+
 ## 0.8.0 — GPU backend
 
 - Optional wgpu compute backend (`--features gpu`, `--gpu` flag)

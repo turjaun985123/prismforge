@@ -1,0 +1,11 @@
+scene "Energy Waves" {
+    resolution 1280 x 720;
+    seed 5041;
+    layer energy {
+        let p = centered_uv;
+        let wave = sin(p.x * 8.0 + p.y * 4.0) + cos(p.y * 10.0);
+        let intensity = exp(-abs(wave) * 4.0);
+        color = mix(#010617, #00DAFF, intensity);
+    }
+    export "energy.png";
+}

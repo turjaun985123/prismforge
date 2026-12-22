@@ -1,0 +1,9 @@
+scene "Sunset" {
+    resolution 1280 x 720;
+    seed 12345;
+    layer sky {
+        let sun = exp(-length(centered_uv - vec2(0.35, -0.1)) * 3.0);
+        color = mix(#32185A, #FFAE65, uv.y) + #FFD98A * sun;
+    }
+    export "sunset.jpg";
+}

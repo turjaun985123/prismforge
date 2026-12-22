@@ -1,0 +1,10 @@
+scene "Glow Rings" {
+    resolution 1280 x 720;
+    layer rings {
+        let d = length(centered_uv);
+        let ring = exp(-abs(d - 0.45) * 18.0) + exp(-abs(d - 0.25) * 22.0);
+        let t = clamp(ring, 0.0, 1.0);
+        color = mix(#050510, #FF77CC, t);
+    }
+    export "rings.png";
+}

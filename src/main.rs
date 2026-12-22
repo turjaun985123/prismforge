@@ -30,6 +30,24 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Type-check a PrismScript .pf program
+    Check { file: PathBuf },
+    /// Compile a PrismScript .pf program to .pfc bytecode
+    Compile {
+        file: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Compile and render a PrismScript .pf program
+    Run {
+        file: PathBuf,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Print typed IR for a PrismScript .pf program
+    Ir { file: PathBuf },
     /// List implemented generators
     List {
         /// Only show one category (luxury, cosmic, nature, ...)
@@ -167,6 +185,8 @@ struct BatchArgs {
 
 #[derive(Args)]
 struct RenderArgs {
+    /// PrismScript .pf source or .pfc bytecode file
+    file: Option<PathBuf>,
     /// Design id, e.g. obsidian-gold (see `prismforge list`)
     #[arg(long)]
     design: Option<String>,
@@ -268,6 +288,14 @@ fn main() -> Result<()> {
             resolution,
             seed,
         } => benchmark(&design, &resolution, seed),
+        Command::Check { file } => script_check(&file),
+        Command::Compile { file, output } => script_compile(&file, output.as_deref()),
+        Command::Run {
+            file,
+            output,
+            overwrite,
+        } => script_run(&file, output.as_deref(), overwrite),
+        Command::Ir { file } => script_ir(&file),
         Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
         Command::Random {
@@ -532,6 +560,9 @@ fn output_path(output: &Path, design: &str, seed: u64, format: ImageFormat) -> P
 }
 
 fn render(args: RenderArgs) -> Result<()> {
+    if let Some(file) = &args.file {
+        return script_run(file, None, args.overwrite);
+    }
     let (design, settings, output, format, jpeg_quality, overwrite) = resolve_settings(&args)?;
     let path = output_path(&output, &design, settings.seed, format);
     if args.dry_run {
@@ -1149,6 +1180,68 @@ fn compare_command(input: &Path, threshold: f32) -> Result<()> {
     println!(
         "Compared {} image(s); {flagged} pair(s) at or above {threshold:.2}",
         files.len()
+    );
+    Ok(())
+}
+
+fn script_check(file: &std::path::Path) -> Result<()> {
+    let source = std::fs::read_to_string(file)?;
+    let program = prismforge::script::compile(&source)?;
+    println!(
+        "ok: {:?} {}x{} seed {}",
+        program.name, program.width, program.height, program.seed
+    );
+    Ok(())
+}
+
+fn script_compile(file: &std::path::Path, output: Option<&std::path::Path>) -> Result<()> {
+    let source = std::fs::read_to_string(file)?;
+    let program = prismforge::script::compile(&source)?;
+    let bytes = prismforge::script::encode(&program);
+    let out = output
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| file.with_extension("pfc"));
+    std::fs::write(&out, &bytes)?;
+    println!("compiled {} ({} bytes)", out.display(), bytes.len());
+    Ok(())
+}
+
+fn script_ir(file: &std::path::Path) -> Result<()> {
+    let source = std::fs::read_to_string(file)?;
+    let program = prismforge::script::compile(&source)?;
+    print!("{}", prismforge::script::print_ir(&program));
+    Ok(())
+}
+
+fn script_run(file: &std::path::Path, output: Option<&std::path::Path>, overwrite: bool) -> Result<()> {
+    let program = if file.extension().is_some_and(|e| e == "pfc") {
+        prismforge::script::decode(&std::fs::read(file)?)?
+    } else {
+        let source = std::fs::read_to_string(file)?;
+        prismforge::script::compile(&source)?
+    };
+    let started = Instant::now();
+    let fb = prismforge::script::render(&program);
+    let out = output
+        .map(|p| p.to_path_buf())
+        .or_else(|| program.export.as_ref().map(PathBuf::from))
+        .unwrap_or_else(|| file.with_extension("png"));
+    let format = match out.extension().and_then(|e| e.to_str()) {
+        Some("jpg") | Some("jpeg") => export::ImageFormat::Jpeg,
+        Some("webp") => export::ImageFormat::WebP,
+        Some("tiff") | Some("tif") => export::ImageFormat::Tiff,
+        Some("bmp") => export::ImageFormat::Bmp,
+        _ => export::ImageFormat::Png,
+    };
+    let bytes = export::save_image(&fb, &out, format, 95, overwrite)?;
+    println!(
+        "rendered {:?} {}x{} in {} ms -> {} ({} bytes)",
+        program.name,
+        program.width,
+        program.height,
+        started.elapsed().as_millis(),
+        out.display(),
+        bytes
     );
     Ok(())
 }
