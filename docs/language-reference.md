@@ -80,7 +80,7 @@ Swizzles: `.x/.y/.z/.w` and `.r/.g/.b/.a`, multi-component
 xyzw/rgba never mixed. `vec4` forms: `vec4(s)`, `vec4(x,y,z,w)`,
 `vec4(vec3, w)`, `vec4(color, a)`, `vec4(vec2, vec2)`,
 `vec4(vec2, z, w)`. `length`/`distance`/`normalize`/`dot` cover
-vec4 fully (vec2/vec3 `length` keeps its legacy xy form).
+vec4 fully (`length`/`distance` on vec3/vec4 measure all lanes; vec2 keeps xy).
 
 Matrices: `mat3()`/`mat4()` identity, `mat3(s)` diagonal
 (`mat4(s)` keeps w = 1), column constructors

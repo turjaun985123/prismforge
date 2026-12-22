@@ -6292,9 +6292,10 @@ impl<'a> Compiler<'a> {
                         &format!("{name} expects vec2, vec3 or vec4, got {}", ty.name()),
                     ));
                 }
-                if ty == Type::Vec4 {
-                    // Full 4-lane length (the vec2/vec3 builtin
-                    // keeps its legacy xy length; see docs).
+                if ty == Type::Vec4 || (name == "length" && ty == Type::Vec3) {
+                    // Full length via dot (the length builtin is
+                    // the legacy xy length; vec3/vec4 need z/w).
+                    // normalize(vec3) already uses xyz in the VM.
                     let squared = self.emit_builtin("dot", &[reg, reg]);
                     let len = self.emit_builtin("sqrt", &[squared]);
                     if name == "length" {
@@ -6324,7 +6325,7 @@ impl<'a> Compiler<'a> {
                         ),
                     ));
                 }
-                if a_ty == Type::Vec4 {
+                if a_ty == Type::Vec4 || a_ty == Type::Vec3 {
                     let delta = self.alloc();
                     self.instrs.push(Instr::Sub(delta, a_reg, b_reg));
                     let squared = self.emit_builtin("dot", &[delta, delta]);
@@ -16391,6 +16392,24 @@ scene "LoopPalette" {
         );
         assert_eq!(builtin_param_labels("random"), vec!["p", "[salt]"]);
         assert_eq!(builtin_param_labels("hsv"), vec!["h", "s", "v"]);
+    }
+
+    #[test]
+    #[test]
+    fn length_and_distance_use_z_for_vec3() {
+        // The length/distance builtins are legacy xy forms; the
+        // typed frontend lowers vec3 length/distance via dot so
+        // SDF examples measure true 3D distances.
+        let source = "scene \"t\" { resolution 4 x 4; layer m { \
+                      color = rgb(length(vec3(0.0, 0.0, 2.0)) * 0.25, \
+                                  distance(vec3(0.0, 0.0, 0.0), vec3(0.0, 3.0, 4.0)) * 0.1, \
+                                  length(vec2(3.0, 4.0)) * 0.1); } }";
+        let program = compile(source).unwrap();
+        let fb = render_scaled(&program, 4, 4);
+        let p = fb.pixels[0];
+        assert!((p.r - 0.5).abs() < 1e-5, "{p:?}");
+        assert!((p.g - 0.5).abs() < 1e-5, "{p:?}");
+        assert!((p.b - 0.5).abs() < 1e-5, "{p:?}");
     }
 
     #[test]

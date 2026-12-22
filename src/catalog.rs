@@ -835,54 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn debug_perfume() {
-        // Minimal SDF: ground + box + sphere union, raymarch.
-        let source = r#"
-struct Hit { d: float, t: float, roughness: float, metalness: float, emissive: float }
-fn hit(d: float, t: float, r: float, m: float) -> Hit {
-    return Hit { d: d, t: t, roughness: r, metalness: m, emissive: 0.0 };
-}
-fn union_hit(a: Hit, b: Hit) -> Hit { if a.d < b.d { return a; } return b; }
-fn box3(p: vec3, b: vec3) -> float {
-    let q = vec3(abs(p.x), abs(p.y), abs(p.z)) - b;
-    return length(vec3(max(q.x, 0.0), max(q.y, 0.0), max(q.z, 0.0)))
-        + min(max(max(q.x, q.y), q.z), 0.0);
-}
-fn map_scene(p: vec3) -> Hit {
-    let floor_hit = hit(p.y, 0.88, 0.85, 0.0);
-    let bottle = hit(box3(p - vec3(0.0, 1.05, 0.0), vec3(0.52, 0.68, 0.30)), 0.42, 0.12, 0.35);
-    let orb = hit(length(p - vec3(1.35, 0.42, 0.55)) - 0.42, 0.55, 0.15, 0.9);
-    return union_hit(floor_hit, union_hit(bottle, orb));
-}
-fn shade(u: float, v: float) -> color {
-    let eye = vec3(0.0, 1.9, 5.8);
-    let target = vec3(0.0, 1.15, 0.0);
-    let forward = normalize(target - eye);
-    let right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
-    let up = cross(right, forward);
-    let focal = 1.0 / tan(40.0 * 0.008726646);
-    let dir = normalize(forward * focal + right * (u - 0.5) * 2.0 * aspect + up * (0.5 - v) * 2.0);
-    var t = 0.05;
-    var found = 0.0;
-    var mat_t = 0.0;
-    for i in 0..88 {
-        let h = map_scene(eye + dir * t);
-        if h.d < 0.0012 * max(t, 1.0) { found = 1.0; mat_t = h.t; break; }
-        t += h.d * 0.92;
-        if t > 40.0 { break; }
-    }
-    return rgb(t * 0.1, mat_t, found);
-}
-scene "t" { resolution 320 x 180; layer m { color = rgb(map_scene(vec3(0.0, 1.73, 4.51)).d * 0.1, map_scene(vec3(0.0, 1.05, 0.3)).d, map_scene(vec3(0.0, 1.9, 5.8)).d * 0.1); } }
-"#;
-        let program = script::compile(source).unwrap();
-        let fb = script::render_scaled(&program, 320, 180);
-        eprintln!("center {:?}", fb.pixels[90 * 320 + 160]);
-        eprintln!("corner {:?}", fb.pixels[0]);
-        panic!("debug");
-    }
-
-    #[test]
     fn every_example_compiles_and_varies() {
         // Compile-check all 100 and assert a meaningful image
         // (luminance stddev) at a small size, deterministically.
