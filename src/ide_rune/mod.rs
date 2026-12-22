@@ -817,8 +817,8 @@ impl IdeState {
 
     /// Queue a debounced latest-wins render (typing, slider drags).
     pub fn request_render(&mut self) {
-        let Some(tab) = self.active_tab() else { return };
         self.render_seq += 1;
+        let Some(tab) = self.active_tab() else { return };
         let job = RenderJob {
             seq: self.render_seq,
             tab_id: tab.id,
@@ -837,8 +837,8 @@ impl IdeState {
     /// Synchronous render for explicit actions (Render button, tab
     /// switch, scene setup): deterministic, including headless.
     pub fn render_now(&mut self) {
-        let Some(tab) = self.active_tab() else { return };
         self.render_seq += 1;
+        let Some(tab) = self.active_tab() else { return };
         let job = RenderJob {
             seq: self.render_seq,
             tab_id: tab.id,
@@ -1190,7 +1190,7 @@ impl IdeState {
                 quiet: true,
                 ..RenderSettings::default()
             };
-            if let Ok((fb, _)) = render_design(&id, &settings) {
+            if let Ok((fb, _)) = render_design(&id, settings.clone()) {
                 let mut pixels = Pixels::new();
                 pixels.set(fb.width, fb.height, fb_to_rgba(&fb));
                 self.generators.thumbs.insert(id, pixels);
@@ -1213,7 +1213,7 @@ impl IdeState {
         }
         let settings = self.generators.settings(640, 360);
         let started = Instant::now();
-        match render_design(&id, &settings) {
+        match render_design(&id, settings.clone()) {
             Ok((fb, info)) => {
                 self.generators.preview.set(fb.width, fb.height, fb_to_rgba(&fb));
                 self.generators.preview_size = (fb.width, fb.height);
@@ -1288,7 +1288,7 @@ impl IdeState {
         let palette = self.generators.palette.clone();
         let started = Instant::now();
         let result = (|| -> Result<u64> {
-            let (fb, info) = render_design(&id, &settings)?;
+            let (fb, info) = render_design(&id, settings.clone())?;
             let bytes = save_image(&fb, &path, format, quality, true)?;
             let checksum = file_checksum(&path)?;
             let manifest = build_manifest(ManifestInput {
@@ -1621,7 +1621,7 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
                 i += 1;
             }
             spans.push(
-                Span::new(start as u32, i as u32)
+                Span::new(start, i)
                     .color(theme::faint())
                     .italic(),
             );
@@ -1632,7 +1632,7 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
                 i += 1;
             }
             i = (i + 1).min(bytes.len());
-            spans.push(Span::new(start as u32, i as u32).color(theme::gold()));
+            spans.push(Span::new(start, i).color(theme::gold()));
         } else if byte == b'#' {
             let start = i;
             i += 1;
@@ -1645,7 +1645,7 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
                 .filter(|_| hex.len() == 6)
                 .map(rune::Color::srgb)
                 .unwrap_or_else(theme::pink);
-            spans.push(Span::new(start as u32, i as u32).color(color));
+            spans.push(Span::new(start, i).color(color));
         } else if byte.is_ascii_digit() {
             let start = i;
             while i < bytes.len()
@@ -1653,14 +1653,14 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
             {
                 i += 1;
             }
-            spans.push(Span::new(start as u32, i as u32).color(theme::amber()));
+            spans.push(Span::new(start, i).color(theme::amber()));
         } else if byte.is_ascii_alphabetic() || byte == b'_' {
             let start = i;
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
             let word = &source[start..i];
-            let span = Span::new(start as u32, i as u32);
+            let span = Span::new(start, i);
             if types::KEYWORDS.contains(&word) {
                 spans.push(span.color(theme::pink()).bold());
             } else if types::TYPE_NAMES.contains(&word) {
@@ -1865,7 +1865,7 @@ fn scene_ir(state: &mut IdeState) {
 /// headless tooling invocation).
 pub fn app_spec() -> AppSpec<IdeState> {
     AppSpec {
-        title: "PrismForge IDE",
+        title: std::borrow::Cow::Borrowed("PrismForge IDE"),
         size: (1600.0, 1000.0),
         min_size: Some((1180.0, 720.0)),
         init: IdeState::new,

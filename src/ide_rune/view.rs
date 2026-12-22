@@ -121,9 +121,7 @@ fn kv(key: &str, value: String) -> El {
         .gap(12.0)
         .child(txt(key.to_string(), theme::small(), theme::faint()))
         .child(
-            txt(value, theme::mono_small(), theme::text())
-                .truncate()
-                .align(rune::Align::Right),
+            txt(value, theme::mono_small(), theme::text()).truncate(),
         )
 }
 
