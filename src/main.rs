@@ -481,10 +481,7 @@ fn main() -> Result<()> {
         ),
         Command::EmitWgsl { file } => script_emit_wgsl(&file),
         Command::Capabilities => {
-            println!(
-                "{:<46} {:<10} {:<24} {}",
-                "feature", "cpu (VM)", "gpu (WGSL)", "jit"
-            );
+            println!("{:<46} {:<10} {:<24} jit", "feature", "cpu (VM)", "gpu (WGSL)");
             for (feature, vm, gpu, jit) in prismforge::script::backend_capabilities() {
                 println!("{feature:<46} {vm:<10} {gpu:<24} {jit}");
             }
