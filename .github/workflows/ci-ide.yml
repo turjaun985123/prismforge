@@ -73,7 +73,7 @@ jobs:
       - name: Scripted input smoke (open example, edit, render)
         run: |
           ./target/release/prismforge-ide --script ide/headless/edit-render.json \
-            --frames 90 --every 30 --strip headless/script-strip.png \
+            --frames 200 --every 50 --strip headless/script-strip.png \
             --size 1600x1000
           ls -lh headless/script-strip.png
       - name: Binary size
@@ -81,6 +81,7 @@ jobs:
       - name: Format sources (diff is checked below; formatted files ride the artifact)
         run: cargo fmt
       - name: Upload headless PNGs, tree, lockfile, formatted sources
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: prismforge-ide-headless

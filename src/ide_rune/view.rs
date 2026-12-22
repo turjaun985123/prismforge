@@ -426,6 +426,7 @@ fn rail(state: &IdeState) -> El {
                 state.sidebar_open && state.sidebar == Sidebar::Examples,
                 accent,
             )
+            .key("rail-examples")
             .on_press(|state: &mut IdeState, _tx: &mut Tx| {
                 state.workspace = Workspace::Script;
                 if state.sidebar == Sidebar::Examples {
