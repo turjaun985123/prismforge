@@ -2342,7 +2342,12 @@ pub fn instruction_count(program: &Program) -> usize {
 
 /// Largest register file any layer or texture program needs.
 pub fn max_registers(program: &Program) -> u16 {
-    let layers = program.layers.iter().map(|l| l.registers).max().unwrap_or(0);
+    let layers = program
+        .layers
+        .iter()
+        .map(|l| l.registers)
+        .max()
+        .unwrap_or(0);
     let textures = program
         .scene3d
         .as_ref()
@@ -5503,7 +5508,10 @@ scene "LoopPalette" {
         // O1 folds in place: same count as O0. O2 DCE removes the
         // dead chain. O3 is currently identical to O2.
         assert_eq!(levels[1].0, levels[0].0, "O1 must not change count");
-        assert!(levels[2].0 < levels[1].0, "O2 DCE must shrink jump-free layer");
+        assert!(
+            levels[2].0 < levels[1].0,
+            "O2 DCE must shrink jump-free layer"
+        );
         assert_eq!(levels[3].0, levels[2].0, "O3 == O2 today");
         for level in &levels {
             assert_eq!(level.1, levels[0].1, "O-level changed pixels");

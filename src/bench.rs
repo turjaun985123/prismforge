@@ -378,10 +378,10 @@ fn bench_gpu(
     BackendStage::unavailable("not compiled in (rebuild with --features gpu)".to_string())
 }
 
-struct CorpusItem {
+struct CorpusItem<'a> {
     name: String,
     source_label: String,
-    load: Box<dyn Fn() -> Result<String>>,
+    load: Box<dyn Fn() -> Result<String> + 'a>,
 }
 
 /// Run the whole corpus. `load_file` resolves imports for example
@@ -446,7 +446,7 @@ pub fn run_bench(
     })
 }
 
-fn bench_entry(item: &CorpusItem, config: &BenchConfig) -> Result<BenchEntry> {
+fn bench_entry(item: &CorpusItem<'_>, config: &BenchConfig) -> Result<BenchEntry> {
     let iterations = config.iterations.max(1);
     // Load/import stage (file read + import flattening for examples).
     let load_import = time_iterations(config.warmup, iterations, || (item.load)(), |_| Ok(()))?;
@@ -552,7 +552,10 @@ pub fn print_report(report: &BenchReport) {
         env.threads,
         env.features.join(",")
     );
-    println!("cpu: {} | os: {} {} | {}", env.cpu, env.os, env.arch, env.rustc);
+    println!(
+        "cpu: {} | os: {} {} | {}",
+        env.cpu, env.os, env.arch, env.rustc
+    );
     println!(
         "{:<16} {:>6} {:>8} {:>8} {:>8} {:>9} {:>9} {:>10} {:>12}",
         "entry", "instrs", "load", "lex", "parse", "lower", "opt", "render_vm", "px/s"
@@ -594,7 +597,6 @@ pub fn print_report(report: &BenchReport) {
 pub fn report_json(report: &BenchReport) -> Result<String> {
     Ok(serde_json::to_string_pretty(report)?)
 }
-
 
 #[cfg(test)]
 mod tests {
