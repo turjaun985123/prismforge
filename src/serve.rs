@@ -49,7 +49,6 @@ q.oninput=draw;cat.onchange=draw;go.onclick=draw;
 load();
 </script></body></html>"#;
 
-
 const STUDIO_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8">
 <title>PrismForge Studio</title><style>
 body{background:#101014;color:#eee;font-family:system-ui;margin:20px}
@@ -194,7 +193,12 @@ fn handle(mut stream: std::net::TcpStream) {
         .map(|(_, body)| body.to_string())
         .unwrap_or_default();
     if route == "/studio" {
-        respond(&mut stream, "200 OK", "text/html; charset=utf-8", STUDIO_PAGE.as_bytes());
+        respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            STUDIO_PAGE.as_bytes(),
+        );
     } else if route == "/api/examples" {
         let names: Vec<String> = STUDIO_EXAMPLES
             .iter()
@@ -208,10 +212,18 @@ fn handle(mut stream: std::net::TcpStream) {
         );
     } else if let Some(name) = route.strip_prefix("/api/example/") {
         match STUDIO_EXAMPLES.iter().find(|(n, _)| n == &name) {
-            Some((_, source)) => {
-                respond(&mut stream, "200 OK", "text/plain; charset=utf-8", source.as_bytes())
-            }
-            None => respond(&mut stream, "404 Not Found", "text/plain", b"unknown example"),
+            Some((_, source)) => respond(
+                &mut stream,
+                "200 OK",
+                "text/plain; charset=utf-8",
+                source.as_bytes(),
+            ),
+            None => respond(
+                &mut stream,
+                "404 Not Found",
+                "text/plain",
+                b"unknown example",
+            ),
         }
     } else if route == "/api/params" && method == "POST" {
         match crate::script::compile(&body) {
@@ -225,8 +237,11 @@ fn handle(mut stream: std::net::TcpStream) {
                 &mut stream,
                 "200 OK",
                 "application/json",
-                format!("{{\"parameters\": [], \"error\": \"{}\"}}", json_escape(&error.to_string()))
-                    .as_bytes(),
+                format!(
+                    "{{\"parameters\": [], \"error\": \"{}\"}}",
+                    json_escape(&error.to_string())
+                )
+                .as_bytes(),
             ),
         }
     } else if route == "/api/run" && method == "POST" {
@@ -245,7 +260,8 @@ fn handle(mut stream: std::net::TcpStream) {
                         &mut stream,
                         "500 Internal Server Error",
                         "application/json",
-                        format!("{{\"error\": \"{}\"}}", json_escape(&error.to_string())).as_bytes(),
+                        format!("{{\"error\": \"{}\"}}", json_escape(&error.to_string()))
+                            .as_bytes(),
                     ),
                 }
             }
