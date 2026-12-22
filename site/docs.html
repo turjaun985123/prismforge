@@ -122,7 +122,7 @@ of the same design; keep it to reproduce an approved image exactly.</p></article
 <table>
 <tr><th>Backend</th><th>Use it for</th><th>Limits</th></tr>
 <tr><td>CPU VM (default)</td><td>Everything; the semantic reference. Row-parallel, allocation-free hot path.</td><td>None — full language incl. 3D.</td></tr>
-<tr><td>JIT (<code>--backend jit</code>)</td><td>Fast repeated 2D renders of trusted local programs.</td><td>Optional <code>jit</code> feature; rejects 3D scenes.</td></tr>
+<tr><td>JIT (<code>--backend jit</code>)</td><td>Fast repeated 2D renders of trusted local programs; compiled layers are cached (bounded, keyed by optimized-IR hash) so repeat renders and <code>watch --backend jit</code> skip code generation, and common math builtins are emitted inline.</td><td>Optional <code>jit</code> feature; rejects 3D scenes.</td></tr>
 <tr><td>GPU (<code>--backend gpu</code>)</td><td>Single-layer 2D programs via generated WGSL/wgpu.</td><td>Subset: no palettes/control flow/simulation/textures yet; clear errors, no silent fallback.</td></tr>
 <tr><td>Auto (<code>--backend auto</code>)</td><td>GPU when possible, CPU otherwise (with a message).</td><td>Same subset as GPU.</td></tr>
 <tr><td>WASM playground</td><td>Learning, sharing, quick previews in the browser.</td><td>Preview resolutions; same compiler.</td></tr>

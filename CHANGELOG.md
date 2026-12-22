@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — V3 sprint PR3: JIT callback cleanup, cache, differential
+
+- No `Vec` anywhere in the JIT callback path: host-call argument
+  emission uses a fixed-size stack array, `pf_builtin` already
+  used stack arguments, and the per-row register file is a fixed
+  stack buffer (<=64 registers) or one heap buffer per row task,
+  never a per-pixel allocation.
+- Common math builtins are emitted inline in Cranelift IR
+  (abs/sqrt/floor/ceil/fract/sign/clamp/saturate/min/max/step/
+  smoothstep/mix/lerp, vec2/vec3/rgb constructors, SDF
+  union/intersection/difference) with VM-exact NaN semantics, or
+  as direct scalar host calls with exact Rust `f32` semantics
+  (sin/cos/tan/exp/log/pow/atan2; pow is not approximated).
+  Noise/fbm/worley/curl/domain_warp/random, SDF shapes, hsv,
+  length/dot/normalize/distance/rotate, glow, palette/field
+  sampling and `mod` keep the shared VM host-call fallback.
+- Bounded LRU JIT compile cache keyed by optimized-IR hash
+  (`script::program_ir_hash`, canonical `.pfc` encoding) +
+  target features + compiler/Cranelift version; clearable, with
+  hit/miss/eviction stats. `render_jit`, `run --backend jit` and
+  the new `watch --backend jit` reuse it across repeated renders;
+  a hit renders bit-identical pixels to a miss (asserted).
+- `prismforge bench` JSON gains `jit.cached_compile` (cache-hit
+  compile median) beside uncached `jit.compile` and `jit.render`.
+- JIT-vs-VM differential tests expanded to every builtin in the
+  table (incl. palette/gradient/sample_field with simulation),
+  all 9 blend modes, effects, parameter overrides, nested
+  branches/loops, and odd/square resolutions. Documented
+  tolerance: 1e-4 max channel difference.
+- `.pfc` format v3 unchanged; no new dependencies.
+
 ## Unreleased — documentation guide
 
 - `site/docs.html`: end-to-end guide on GitHub Pages — how it works

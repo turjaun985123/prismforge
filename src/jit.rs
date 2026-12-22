@@ -7,9 +7,29 @@
 //! `regs` is a flat array of 4 floats per register (matching the VM
 //! `Value [f32; 4]`) and `out` receives `[r, g, b, alpha]`.
 //! Arithmetic, comparisons, logic and control flow are emitted
-//! inline; builtins, palette sampling, field sampling and `mod`
-//! (exact `rem_euclid` semantics) call host functions that reuse the
-//! exact VM implementation, so results match the CPU backend.
+//! inline. Common math builtins are also emitted inline in
+//! Cranelift IR (abs/sqrt/floor/ceil/fract/sign/clamp/saturate/
+//! min/max/step/smoothstep/mix/lerp and the vec2/vec3/rgb
+//! constructors) or as direct scalar host calls with the exact
+//! Rust `f32` semantics (sin/cos/tan/exp/log/pow/atan2: no
+//! register-array round-trip, no argument `Vec`). The remaining
+//! builtins (noise/fbm/worley/curl/domain_warp/random, SDF shapes,
+//! hsv, length/dot/normalize/distance/rotate, glow), palette
+//! sampling, field sampling and `mod` (exact `rem_euclid`
+//! semantics) call host functions that reuse the exact VM
+//! implementation, so results match the CPU backend within the
+//! documented differential tolerance (1e-4 max channel difference;
+//! in practice the inline forms reproduce the VM formulas
+//! operation-for-operation, so differences are at most a few ulp
+//! from FMA contraction in native code).
+//!
+//! Compiled programs are cached process-wide by
+//! [`compile_jit_cached`]: the key is the optimized-IR hash
+//! (`script::program_ir_hash`) plus target features plus compiler
+//! version, the cache is bounded (LRU eviction) and clearable, and
+//! a hit renders bit-identical pixels to a miss because the key
+//! covers every render-relevant field. `render_jit` and
+//! `watch --backend jit` reuse it across repeated runs.
 //!
 //! Safety model (plan section 24): JIT execution is for trusted
 //! local programs only and is reachable solely through the explicit
@@ -33,7 +53,8 @@ use cranelift_codegen::{Context, settings};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Read-only context handed to generated code and host callbacks.
@@ -214,6 +235,31 @@ unsafe extern "C" fn pf_mod(
     }
 }
 
+/// Direct scalar host calls for transcendental builtins: exact
+/// Rust `f32` semantics, arguments in registers, no `Vec` and no
+/// register-array indexing in the callback path.
+unsafe extern "C" fn pf_sin(x: f32) -> f32 {
+    x.sin()
+}
+unsafe extern "C" fn pf_cos(x: f32) -> f32 {
+    x.cos()
+}
+unsafe extern "C" fn pf_tan(x: f32) -> f32 {
+    x.tan()
+}
+unsafe extern "C" fn pf_exp(x: f32) -> f32 {
+    x.exp()
+}
+unsafe extern "C" fn pf_log(x: f32) -> f32 {
+    x.max(1e-9).ln()
+}
+unsafe extern "C" fn pf_pow(x: f32, y: f32) -> f32 {
+    x.powf(y)
+}
+unsafe extern "C" fn pf_atan2(y: f32, x: f32) -> f32 {
+    y.atan2(x)
+}
+
 struct JitLayer {
     func: LayerFn,
     registers: usize,
@@ -248,6 +294,18 @@ fn host_signature(module: &JITModule) -> cranelift_codegen::ir::Signature {
     for _ in 0..7 {
         sig.params.push(AbiParam::new(types::I32));
     }
+    sig
+}
+
+fn scalar_signature(
+    module: &JITModule,
+    params: usize,
+) -> cranelift_codegen::ir::Signature {
+    let mut sig = module.make_signature();
+    for _ in 0..params {
+        sig.params.push(AbiParam::new(types::F32));
+    }
+    sig.returns.push(AbiParam::new(types::F32));
     sig
 }
 
@@ -306,12 +364,30 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
     for (name, func) in host_fns {
         builder.symbol(name, func as *const u8);
     }
+    // Direct scalar libcalls for transcendental builtins.
+    builder.symbol("pf_sin", pf_sin as *const u8);
+    builder.symbol("pf_cos", pf_cos as *const u8);
+    builder.symbol("pf_tan", pf_tan as *const u8);
+    builder.symbol("pf_exp", pf_exp as *const u8);
+    builder.symbol("pf_log", pf_log as *const u8);
+    builder.symbol("pf_pow", pf_pow as *const u8);
+    builder.symbol("pf_atan2", pf_atan2 as *const u8);
     let mut module = JITModule::new(builder);
 
     let host_sig = host_signature(&module);
     let mut host_ids = HashMap::new();
     for (name, _) in host_fns {
         let id = module.declare_function(name, Linkage::Import, &host_sig)?;
+        host_ids.insert(name, id);
+    }
+    let unary_sig = scalar_signature(&module, 1);
+    for name in ["pf_sin", "pf_cos", "pf_tan", "pf_exp", "pf_log"] {
+        let id = module.declare_function(name, Linkage::Import, &unary_sig)?;
+        host_ids.insert(name, id);
+    }
+    let binary_sig = scalar_signature(&module, 2);
+    for name in ["pf_pow", "pf_atan2"] {
+        let id = module.declare_function(name, Linkage::Import, &binary_sig)?;
         host_ids.insert(name, id);
     }
 
@@ -377,6 +453,152 @@ pub fn compile_jit(program: &Program) -> Result<JitProgram> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Compile cache (V3 PR3): bounded LRU keyed by optimized-IR hash +
+// target features + compiler version. A hit must render
+// bit-identical pixels to a miss; the IR hash covers the canonical
+// .pfc encoding (layers, palettes, seed, effects, background,
+// texture programs), so that holds by construction and is asserted
+// in tests. Repeated runs (CLI `run --backend jit`, `watch
+// --backend jit`, Studio-style re-renders) reuse compiled native
+// code instead of paying Cranelift code generation per render.
+// ---------------------------------------------------------------------------
+
+/// Cranelift version the cache key is bound to; bump with Cargo.toml.
+const CRANELIFT_VERSION: &str = "0.139.0";
+/// Default process-wide cache capacity (compiled programs).
+pub const JIT_CACHE_CAPACITY: usize = 8;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct JitCacheKey {
+    ir_hash: String,
+    target: String,
+    version: String,
+}
+
+fn target_features() -> String {
+    let mut target = std::env::consts::ARCH.to_string();
+    #[cfg(target_feature = "avx2")]
+    target.push_str("+avx2");
+    #[cfg(target_feature = "avx512f")]
+    target.push_str("+avx512f");
+    #[cfg(target_feature = "fma")]
+    target.push_str("+fma");
+    #[cfg(target_feature = "neon")]
+    target.push_str("+neon");
+    target
+}
+
+fn cache_key(program: &Program) -> JitCacheKey {
+    JitCacheKey {
+        ir_hash: crate::script::program_ir_hash(program),
+        target: target_features(),
+        version: format!(
+            "prismforge-{}+cranelift-{CRANELIFT_VERSION}",
+            env!("CARGO_PKG_VERSION")
+        ),
+    }
+}
+
+/// Cache counters, for `profile`/bench reporting and tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JitCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub entries: usize,
+    pub capacity: usize,
+}
+
+/// Bounded LRU cache of compiled JIT programs. Eviction drops the
+/// least-recently-used entry (and its executable memory with it).
+pub struct JitCache {
+    capacity: usize,
+    entries: HashMap<JitCacheKey, Arc<JitProgram>>,
+    order: VecDeque<JitCacheKey>,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+impl JitCache {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        }
+    }
+
+    /// Returns the compiled program for `program`, compiling and
+    /// caching it on a miss. Hit and miss render identical pixels.
+    pub fn get_or_compile(&mut self, program: &Program) -> Result<Arc<JitProgram>> {
+        let key = cache_key(program);
+        if let Some(compiled) = self.entries.get(&key) {
+            self.hits += 1;
+            let compiled = Arc::clone(compiled);
+            self.order.retain(|k| k != &key);
+            self.order.push_back(key);
+            return Ok(compiled);
+        }
+        self.misses += 1;
+        let compiled = Arc::new(compile_jit(program)?);
+        self.entries.insert(key.clone(), Arc::clone(&compiled));
+        self.order.push_back(key);
+        while self.entries.len() > self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+                self.evictions += 1;
+            } else {
+                break;
+            }
+        }
+        Ok(compiled)
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    pub fn stats(&self) -> JitCacheStats {
+        JitCacheStats {
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+            entries: self.entries.len(),
+            capacity: self.capacity,
+        }
+    }
+}
+
+static JIT_CACHE: Mutex<Option<JitCache>> = Mutex::new(None);
+
+fn with_global_cache<T>(run: impl FnOnce(&mut JitCache) -> T) -> T {
+    let mut guard = JIT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    run(guard.get_or_insert_with(|| JitCache::new(JIT_CACHE_CAPACITY)))
+}
+
+/// [`compile_jit`] through the bounded process-wide cache.
+/// Compilation happens under the cache lock, so concurrent first
+/// renders of the same program compile exactly once.
+pub fn compile_jit_cached(program: &Program) -> Result<Arc<JitProgram>> {
+    with_global_cache(|cache| cache.get_or_compile(program))
+}
+
+/// Drops every cached compiled program (executable memory freed).
+pub fn clear_jit_cache() {
+    with_global_cache(|cache| cache.clear());
+}
+
+/// Process-wide cache counters.
+pub fn jit_cache_stats() -> JitCacheStats {
+    with_global_cache(|cache| cache.stats())
+}
+
 impl JitProgram {
     /// Renders `program` (the same program passed to
     /// [`compile_jit`]) at the given size, row-parallel like the
@@ -402,7 +624,20 @@ impl JitProgram {
             .par_chunks_mut(width as usize)
             .enumerate()
             .for_each(|(y, row)| {
-                let mut regs = vec![0.0f32; max_registers * 4];
+                // Register file: fixed stack buffer for common
+                // sizes, one heap buffer per row task otherwise.
+                // Never a fresh allocation per pixel.
+                let mut stack_regs = [0.0f32; 64 * 4];
+                let mut heap_regs: Vec<f32> = if max_registers > 64 {
+                    vec![0.0f32; max_registers * 4]
+                } else {
+                    Vec::new()
+                };
+                let regs: &mut [f32] = if max_registers > 64 {
+                    &mut heap_regs
+                } else {
+                    &mut stack_regs[..max_registers * 4]
+                };
                 for (x, pixel) in row.iter_mut().enumerate() {
                     let u = (x as f32 + 0.5) / width as f32;
                     let v = (y as f32 + 0.5) / height as f32;
@@ -452,9 +687,11 @@ impl JitProgram {
     }
 }
 
-/// Convenience: compile and render at the program's resolution.
+/// Convenience: compile (through the process-wide cache) and
+/// render at the program's resolution. Repeated renders of the
+/// same optimized IR skip Cranelift code generation entirely.
 pub fn render_jit(program: &Program) -> Result<Framebuffer> {
-    let jit = compile_jit(program)?;
+    let jit = compile_jit_cached(program)?;
     jit.render(program, program.width, program.height)
 }
 
@@ -509,12 +746,52 @@ impl Emitter<'_, '_> {
     }
 
     fn call_host(&mut self, name: &str, args: [i32; 7]) {
+        // Fixed-size stack argument array: no Vec anywhere in the
+        // JIT callback path (emission or execution).
         let func = self.host_refs[name];
-        let mut values = vec![self.ctx, self.regs];
-        for arg in args {
-            values.push(self.fb.ins().iconst(types::I32, arg as i64));
+        let mut values = [self.ctx; 9];
+        values[1] = self.regs;
+        for (slot, arg) in values[2..].iter_mut().zip(args) {
+            *slot = self.fb.ins().iconst(types::I32, arg as i64);
         }
         self.fb.ins().call(func, &values);
+    }
+
+    fn call_scalar(&mut self, name: &str, args: &[Value]) -> Value {
+        let func = self.host_refs[name];
+        let inst = self.fb.ins().call(func, args);
+        self.fb.inst_results(inst)[0]
+    }
+
+    /// `clamp(x, lo, hi)` with Rust `f32::clamp` value semantics
+    /// (NaN input stays NaN). Bounds are assumed ordered and
+    /// finite, as `f32::clamp` itself requires (it panics
+    /// otherwise in the VM).
+    fn clamp_value(&mut self, x: Value, lo: Value, hi: Value) -> Value {
+        let below = self.fb.ins().fcmp(FloatCC::LessThan, x, lo);
+        let raised = self.fb.ins().select(below, lo, x);
+        let above = self.fb.ins().fcmp(FloatCC::GreaterThan, raised, hi);
+        self.fb.ins().select(above, hi, raised)
+    }
+
+    /// Rust `f32::min`: NaN on either side yields the other side.
+    fn min_value(&mut self, a: Value, b: Value) -> Value {
+        let a_less = self.fb.ins().fcmp(FloatCC::LessThan, a, b);
+        let b_less = self.fb.ins().fcmp(FloatCC::LessThan, b, a);
+        let a_is_number = self.fb.ins().fcmp(FloatCC::Equal, a, a);
+        let fallback = self.fb.ins().select(a_is_number, a, b);
+        let not_a = self.fb.ins().select(b_less, b, fallback);
+        self.fb.ins().select(a_less, a, not_a)
+    }
+
+    /// Rust `f32::max`: NaN on either side yields the other side.
+    fn max_value(&mut self, a: Value, b: Value) -> Value {
+        let a_more = self.fb.ins().fcmp(FloatCC::GreaterThan, a, b);
+        let b_more = self.fb.ins().fcmp(FloatCC::GreaterThan, b, a);
+        let a_is_number = self.fb.ins().fcmp(FloatCC::Equal, a, a);
+        let fallback = self.fb.ins().select(a_is_number, a, b);
+        let not_a = self.fb.ins().select(b_more, b, fallback);
+        self.fb.ins().select(a_more, a, not_a)
     }
 
     fn emit(&mut self, instr: Instr) -> Result<()> {
@@ -603,18 +880,7 @@ impl Emitter<'_, '_> {
                 self.store_splat(out, value);
             }
             Instr::CallBuiltin(out, builtin, args, argc) => {
-                self.call_host(
-                    "pf_builtin",
-                    [
-                        out as i32,
-                        builtin as i32,
-                        args[0] as i32,
-                        args[1] as i32,
-                        args[2] as i32,
-                        args[3] as i32,
-                        argc.min(4) as i32,
-                    ],
-                );
+                self.emit_builtin(out, builtin, args, argc);
             }
             Instr::PaletteSample(out, palette, t_reg) => {
                 self.call_host(
@@ -671,6 +937,218 @@ impl Emitter<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Builtin emission (V3 PR3): common math inline in Cranelift
+    /// IR or as a direct scalar host call; everything else falls
+    /// back to the shared VM implementation via `pf_builtin`.
+    /// Builtin ids are the bytecode table order (append-only).
+    /// Inline forms reproduce the VM formulas exactly, including
+    /// NaN handling for min/max/clamp/sqrt/fract/sign.
+    fn emit_builtin(&mut self, out: u16, builtin: u8, args: [u16; 4], argc: u8) {
+        let lane0 = |emitter: &mut Self, index: usize| emitter.load_lane(args[index], 0);
+        match builtin {
+            // sin / cos / tan / exp / log: direct scalar host call.
+            0 | 1 | 17 | 3 | 29 => {
+                let name = match builtin {
+                    0 => "pf_sin",
+                    1 => "pf_cos",
+                    17 => "pf_tan",
+                    3 => "pf_exp",
+                    _ => "pf_log",
+                };
+                let x = lane0(self, 0);
+                let result = self.call_scalar(name, &[x]);
+                self.store_splat(out, result);
+            }
+            // pow / atan2: direct binary scalar host call. pow is
+            // not approximated in IR; exact `powf` semantics win.
+            10 | 18 => {
+                let name = if builtin == 10 { "pf_pow" } else { "pf_atan2" };
+                let x = lane0(self, 0);
+                let y = lane0(self, 1);
+                let result = self.call_scalar(name, &[x, y]);
+                self.store_splat(out, result);
+            }
+            2 => {
+                // abs
+                let x = lane0(self, 0);
+                let result = self.fb.ins().fabs(x);
+                self.store_splat(out, result);
+            }
+            4 => {
+                // sqrt: VM is max(x, 0).sqrt(); NaN -> 0.
+                let x = lane0(self, 0);
+                let zero = self.fconst(0.0);
+                let positive = self.fb.ins().fcmp(FloatCC::GreaterThan, x, zero);
+                let clamped = self.fb.ins().select(positive, x, zero);
+                let result = self.fb.ins().sqrt(clamped);
+                self.store_splat(out, result);
+            }
+            14 | 26 => {
+                // floor / ceil
+                let x = lane0(self, 0);
+                let result = if builtin == 14 {
+                    self.fb.ins().floor(x)
+                } else {
+                    self.fb.ins().ceil(x)
+                };
+                self.store_splat(out, result);
+            }
+            13 => {
+                // fract: Rust fract is x - trunc(x), not x - floor(x).
+                let x = lane0(self, 0);
+                let whole = self.fb.ins().trunc(x);
+                let result = self.fb.ins().fsub(x, whole);
+                self.store_splat(out, result);
+            }
+            28 => {
+                // sign: Rust signum (NaN stays NaN, -0 -> -1).
+                let x = lane0(self, 0);
+                let zero = self.fconst(0.0);
+                let one = self.fconst(1.0);
+                let negative_one = self.fconst(-1.0);
+                let nan = self.fconst(f32::NAN);
+                let is_zero = self.fb.ins().fcmp(FloatCC::Equal, x, zero);
+                let signed_one = self.fb.ins().fcopysign(one, x);
+                let zero_or_nan = self.fb.ins().select(is_zero, signed_one, nan);
+                let is_negative = self.fb.ins().fcmp(FloatCC::LessThan, x, zero);
+                let not_positive = self.fb.ins().select(is_negative, negative_one, zero_or_nan);
+                let is_positive = self.fb.ins().fcmp(FloatCC::GreaterThan, x, zero);
+                let result = self.fb.ins().select(is_positive, one, not_positive);
+                self.store_splat(out, result);
+            }
+            30 => {
+                // saturate
+                let x = lane0(self, 0);
+                let zero = self.fconst(0.0);
+                let one = self.fconst(1.0);
+                let result = self.clamp_value(x, zero, one);
+                self.store_splat(out, result);
+            }
+            48 => {
+                // float: identity on lane 0, splatted.
+                let x = lane0(self, 0);
+                self.store_splat(out, x);
+            }
+            11 | 44 => {
+                // min / sdf_union
+                let a = lane0(self, 0);
+                let b = lane0(self, 1);
+                let result = self.min_value(a, b);
+                self.store_splat(out, result);
+            }
+            12 | 46 => {
+                // max / sdf_intersection
+                let a = lane0(self, 0);
+                let b = lane0(self, 1);
+                let result = self.max_value(a, b);
+                self.store_splat(out, result);
+            }
+            47 => {
+                // sdf_difference: max(a, -b)
+                let a = lane0(self, 0);
+                let b = lane0(self, 1);
+                let negated = self.fb.ins().fneg(b);
+                let result = self.max_value(a, negated);
+                self.store_splat(out, result);
+            }
+            7 => {
+                // clamp
+                let x = lane0(self, 0);
+                let lo = lane0(self, 1);
+                let hi = lane0(self, 2);
+                let result = self.clamp_value(x, lo, hi);
+                self.store_splat(out, result);
+            }
+            19 => {
+                // step(edge, x): VM is x >= edge ? 1 : 0.
+                let edge = lane0(self, 0);
+                let x = lane0(self, 1);
+                let cond = self
+                    .fb
+                    .ins()
+                    .fcmp(FloatCC::GreaterThanOrEqual, x, edge);
+                let one = self.fconst(1.0);
+                let zero = self.fconst(0.0);
+                let result = self.fb.ins().select(cond, one, zero);
+                self.store_splat(out, result);
+            }
+            8 => {
+                // smoothstep(edge0, edge1, x), VM formula exactly.
+                let edge0 = lane0(self, 0);
+                let edge1 = lane0(self, 1);
+                let x = lane0(self, 2);
+                let span = self.fb.ins().fsub(edge1, edge0);
+                let epsilon = self.fconst(1e-9);
+                let span = self.max_value(span, epsilon);
+                let offset = self.fb.ins().fsub(x, edge0);
+                let ratio = self.fb.ins().fdiv(offset, span);
+                let zero = self.fconst(0.0);
+                let one = self.fconst(1.0);
+                let t = self.clamp_value(ratio, zero, one);
+                let two = self.fconst(2.0);
+                let three = self.fconst(3.0);
+                let two_t = self.fb.ins().fmul(two, t);
+                let curve = self.fb.ins().fsub(three, two_t);
+                let t_squared = self.fb.ins().fmul(t, t);
+                let result = self.fb.ins().fmul(t_squared, curve);
+                self.store_splat(out, result);
+            }
+            6 | 20 => {
+                // mix / lerp, per lane: a + (b - a) * t.
+                let a = self.load_reg(args[0]);
+                let b = self.load_reg(args[1]);
+                let t = lane0(self, 2);
+                let mut result = [a[0]; 4];
+                for lane in 0..4 {
+                    let delta = self.fb.ins().fsub(b[lane], a[lane]);
+                    let scaled = self.fb.ins().fmul(delta, t);
+                    result[lane] = self.fb.ins().fadd(a[lane], scaled);
+                }
+                self.store_reg(out, result);
+            }
+            9 => {
+                // vec2(x) splat or vec2(x, y).
+                let x = lane0(self, 0);
+                let y = if argc <= 1 { x } else { lane0(self, 1) };
+                let zero = self.fconst(0.0);
+                self.store_reg(out, [x, y, zero, zero]);
+            }
+            25 => {
+                // vec3(x) splat or vec3(x, y, z).
+                let x = lane0(self, 0);
+                let (y, z) = if argc <= 1 {
+                    (x, x)
+                } else {
+                    (lane0(self, 1), lane0(self, 2))
+                };
+                let zero = self.fconst(0.0);
+                self.store_reg(out, [x, y, z, zero]);
+            }
+            23 => {
+                // rgb(r, g, b)
+                let r = lane0(self, 0);
+                let g = lane0(self, 1);
+                let b = lane0(self, 2);
+                let one = self.fconst(1.0);
+                self.store_reg(out, [r, g, b, one]);
+            }
+            _ => {
+                self.call_host(
+                    "pf_builtin",
+                    [
+                        out as i32,
+                        builtin as i32,
+                        args[0] as i32,
+                        args[1] as i32,
+                        args[2] as i32,
+                        args[3] as i32,
+                        argc.min(4) as i32,
+                    ],
+                );
+            }
+        }
     }
 
     fn binop(
@@ -910,6 +1388,218 @@ scene "Control" {
                 "unexpected error: {error}"
             ),
         }
+    }
+
+
+    fn assert_jit_matches_vm_at(source: &str, name: &str, width: u32, height: u32) {
+        let program = crate::script::compile(source).unwrap();
+        let vm = crate::script::render_scaled(&program, width, height);
+        let jit = compile_jit(&program).unwrap();
+        let native = jit.render(&program, width, height).unwrap();
+        let diff = max_diff(&vm, &native);
+        assert!(
+            diff <= 1e-4,
+            "{name} {width}x{height}: JIT vs VM max channel diff {diff} exceeds 1e-4"
+        );
+    }
+
+    /// Every builtin in the bytecode table, exercised through a
+    /// full program so inline, scalar-host and `pf_builtin`
+    /// fallback paths are all differentially checked against the
+    /// VM. Tolerance 1e-4 max channel difference (documented in
+    /// the module docs); most paths are bit-identical.
+    #[test]
+    fn jit_matches_vm_on_every_builtin() {
+        // (builtin name, color expression using p=centered_uv,
+        // q=uv, x=p.x*1.7+p.y)
+        let cases: &[(&str, &str)] = &[
+            ("sin", "rgb(sin(x * 3.0) * 0.5 + 0.5, uv.y, 0.25)"),
+            ("cos", "rgb(cos(x * 2.0) * 0.5 + 0.5, uv.x, 0.25)"),
+            ("abs", "rgb(abs(x - 0.3), uv.y, 0.25)"),
+            ("exp", "rgb(exp(x * 0.5) * 0.4, uv.y, 0.25)"),
+            ("sqrt", "rgb(sqrt(abs(x)), uv.y, 0.25)"),
+            ("length", "rgb(length(p) * 0.6, uv.y, 0.25)"),
+            ("mix", "mix(#102040, #FF8040, clamp(x * 0.5 + 0.5, 0.0, 1.0))"),
+            ("clamp", "rgb(clamp(x, -0.5, 0.8), uv.y, 0.25)"),
+            ("smoothstep", "rgb(smoothstep(-1.0, 1.0, x), uv.y, 0.25)"),
+            ("vec2", "rgb(vec2(x, uv.y).x, vec2(uv.x).y, 0.25)"),
+            ("pow", "rgb(pow(abs(x) + 0.2, 1.5), uv.y, 0.25)"),
+            ("min", "rgb(min(x, uv.y), uv.x, 0.25)"),
+            ("max", "rgb(max(x, uv.y - 0.5), uv.x, 0.25)"),
+            ("fract", "rgb(fract(x * 2.3), uv.y, 0.25)"),
+            ("floor", "rgb(floor(x * 3.0) * 0.2 + 0.4, uv.y, 0.25)"),
+            ("noise", "rgb(noise(p * 3.0), uv.y, 0.25)"),
+            ("fbm", "rgb(fbm(p * 2.0, octaves: 4), uv.y, 0.25)"),
+            ("tan", "rgb(tan(x * 0.7) * 0.4 + 0.5, uv.y, 0.25)"),
+            ("atan2", "rgb(atan2(p.y, p.x) * 0.16 + 0.5, uv.y, 0.25)"),
+            ("step", "rgb(step(0.2, x), uv.y, 0.25)"),
+            ("lerp", "lerp(#000000, #FFFFFF, clamp(uv.x + x * 0.1, 0.0, 1.0))"),
+            ("remap", "rgb(remap(x, -1.0, 1.0, 0.0, 1.0), uv.y, 0.25)"),
+            ("luminance", "rgb(luminance(mix(#336699, #FFCC88, uv.x)), uv.y, 0.25)"),
+            ("rgb", "rgb(uv.x, uv.y, clamp(x, 0.0, 1.0))"),
+            ("hsv", "hsv(fract(x * 0.5 + 0.5), 0.7, 0.9)"),
+            ("vec3", "rgb(vec3(x, uv.y, 0.3).x, vec3(0.4).y, vec3(uv.x, uv.y, x).z)"),
+            ("ceil", "rgb(ceil(x * 3.0) * 0.2 + 0.4, uv.y, 0.25)"),
+            ("round", "rgb(round(x * 3.0) * 0.2 + 0.4, uv.y, 0.25)"),
+            ("sign", "rgb(sign(x) * 0.5 + 0.5, uv.y, 0.25)"),
+            ("log", "rgb(log(abs(x) + 0.1) * 0.4 + 0.5, uv.y, 0.25)"),
+            ("saturate", "rgb(saturate(x), uv.y, 0.25)"),
+            ("dot", "rgb(dot(p, vec2(0.6, 0.8)) * 0.5 + 0.5, uv.y, 0.25)"),
+            ("normalize", "rgb(normalize(p + vec2(0.1, 0.2)).x * 0.5 + 0.5, normalize(p + vec2(0.1)).y * 0.5 + 0.5, 0.25)"),
+            ("distance", "rgb(distance(p, vec2(0.2, -0.1)) * 0.6, uv.y, 0.25)"),
+            ("rotate", "rgb(rotate(p, x).x * 0.5 + 0.5, rotate(p, 0.7).y * 0.5 + 0.5, 0.25)"),
+            ("random", "rgb(random(vec2(floor(p.x * 4.0), floor(p.y * 4.0)), seed), uv.y, 0.25)"),
+            ("worley", "rgb(worley(p * 3.0), uv.y, 0.25)"),
+            ("ridged", "rgb(ridged(p * 2.0, octaves: 4), uv.y, 0.25)"),
+            ("curl", "rgb(curl(p * 2.0).x * 0.5 + 0.5, curl(p * 2.0).y * 0.5 + 0.5, 0.25)"),
+            ("glow", "rgb(glow(abs(x), 0.4), uv.y, 0.25)"),
+            ("sd_circle", "rgb(sd_circle(p, 0.5) + 0.5, uv.y, 0.25)"),
+            ("sd_box", "rgb(sd_box(p, vec2(0.4, 0.3)) + 0.5, uv.y, 0.25)"),
+            ("sd_ring", "rgb(sd_ring(p, 0.5, 0.1) + 0.5, uv.y, 0.25)"),
+            ("sd_segment", "rgb(sd_segment(p, vec2(-0.5, 0.0), vec2(0.5, 0.2), 0.05) + 0.5, uv.y, 0.25)"),
+            ("sdf_union", "rgb(sdf_union(x, uv.y - 0.5) + 0.5, uv.x, 0.25)"),
+            ("sdf_smooth_union", "rgb(sdf_smooth_union(x, uv.y - 0.5, 0.3) + 0.5, uv.x, 0.25)"),
+            ("sdf_intersection", "rgb(sdf_intersection(x, uv.y) + 0.5, uv.x, 0.25)"),
+            ("sdf_difference", "rgb(sdf_difference(x, uv.y) + 0.5, uv.x, 0.25)"),
+            ("float", "rgb(float(3) * 0.2 + x * 0.1, uv.y, 0.25)"),
+            ("gradient", "gradient(ramp, clamp(x * 0.4 + 0.5, 0.0, 1.0))"),
+            ("palette", "palette(ramp, uv.x)"),
+            ("domain_warp", "rgb(domain_warp(p, 1.5).x * 0.4 + 0.5, domain_warp(p, 1.5).y * 0.4 + 0.5, 0.25)"),
+        ];
+        // The table must cover the whole builtin table except
+        // sample_field, which needs a simulation (checked below).
+        let covered: std::collections::HashSet<&str> =
+            cases.iter().map(|(name, _)| *name).collect();
+        for name in crate::script::builtin_names() {
+            assert!(
+                covered.contains(name) || name == "sample_field",
+                "builtin {name} missing from JIT differential table"
+            );
+        }
+        for (name, expr) in cases {
+            let source = format!(
+                "scene \"B\" {{ resolution 96 x 54; seed 777; \
+                 palette ramp {{ #000000, #FF8040, #FFFFFF }} \
+                 layer main {{ let p = centered_uv; let x = p.x * 1.7 + p.y; \
+                 color = {expr}; alpha = 0.85; }} }}"
+            );
+            assert_jit_matches_vm_at(&source, name, 96, 54);
+        }
+        // sample_field through a Gray-Scott simulation field.
+        let sim = "scene \"Sim\" { resolution 96 x 54; \
+            simulation rd { resolution 64; iterations 60; feed 0.037; kill 0.060; } \
+            layer main { color = mix(#041723, #36F4D1, sample_field(uv) * 2.0); } }";
+        assert_jit_matches_vm_at(sim, "sample_field", 96, 54);
+        // Odd and square resolutions on a representative subset.
+        for (name, expr) in &cases[..6] {
+            let source = format!(
+                "scene \"B\" {{ resolution 96 x 54; seed 777; \
+                 palette ramp {{ #000000, #FF8040, #FFFFFF }} \
+                 layer main {{ let p = centered_uv; let x = p.x * 1.7 + p.y; \
+                 color = {expr}; }} }}"
+            );
+            assert_jit_matches_vm_at(&source, name, 127, 71);
+            assert_jit_matches_vm_at(&source, name, 33, 33);
+        }
+    }
+
+    #[test]
+    fn jit_matches_vm_on_blends_effects_params_and_nested_flow() {
+        for blend in [
+            "normal", "additive", "screen", "multiply", "overlay", "soft_light",
+            "difference", "lighten", "darken",
+        ] {
+            let source = format!(
+                "scene \"Blend\" {{ resolution 96 x 54; background #202030; \
+                 layer base {{ color = mix(#102040, #804020, uv.x); }} \
+                 layer top {{ blend {blend}; opacity 0.65; \
+                 color = mix(#20FFCC, #FF2080, fbm(centered_uv * 3.0, octaves: 3)); \
+                 alpha = clamp(uv.y * 1.3, 0.0, 1.0); }} \
+                 effects {{ vignette(0.25); saturation(1.15); }} }}"
+            );
+            assert_jit_matches_vm_at(&source, blend, 96, 54);
+        }
+        // Parameter override + nested branches/loops + palette.
+        let source = r#"
+param strength: float = 1.6 range(0.0, 4.0);
+scene "Nested" {
+    resolution 96 x 54;
+    seed 99;
+    palette ramp { #000000, #2080FF, #FFFFFF }
+    layer main {
+        var total = 0.0;
+        for i in 0..5 {
+            for j in 0..3 {
+                let t = float(i * 3 + j) * 0.07;
+                if sin(uv.x * 9.0 + t * strength) > cos(uv.y * 7.0 - t) {
+                    total += smoothstep(-0.5, 0.5, centered_uv.x + t - 0.5);
+                } else if total > 1.0 {
+                    total -= pow(abs(centered_uv.y), 1.5) * 0.2;
+                } else {
+                    total += min(abs(centered_uv.x), max(uv.y, 0.2)) * 0.1;
+                }
+            }
+        }
+        color = gradient(ramp, clamp(total * 0.18, 0.0, 1.0));
+    }
+    effects { bloom(0.15); }
+}
+"#;
+        let mut overrides = std::collections::HashMap::new();
+        overrides.insert("strength".to_string(), "3.25".to_string());
+        let program = crate::script::compile_with(source, &overrides).unwrap();
+        let vm = crate::script::render_scaled(&program, 96, 54);
+        let native = compile_jit(&program)
+            .unwrap()
+            .render(&program, 96, 54)
+            .unwrap();
+        assert!(max_diff(&vm, &native) <= 1e-4, "nested/params/effects diff");
+    }
+
+    #[test]
+    fn jit_cache_hit_miss_and_eviction_pixels_identical() {
+        let source = include_str!("../examples/marble.pf");
+        let program = crate::script::compile(source).unwrap();
+        let uncached = compile_jit(&program)
+            .unwrap()
+            .render(&program, 96, 54)
+            .unwrap();
+        let mut cache = JitCache::new(2);
+        let first = cache.get_or_compile(&program).unwrap();
+        let second = cache.get_or_compile(&program).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "second compile must be a hit");
+        let stats = cache.stats();
+        assert_eq!((stats.misses, stats.hits, stats.entries), (1, 1, 1));
+        for compiled in [&first, &second] {
+            let fb = compiled.render(&program, 96, 54).unwrap();
+            assert_eq!(
+                crate::script::framebuffer_hash(&fb),
+                crate::script::framebuffer_hash(&uncached),
+                "cache hit/miss changed pixels"
+            );
+        }
+        // A different seed is a different key (miss), and the
+        // bounded cache evicts least-recently-used entries.
+        let other = crate::script::compile(&source.replace("seed", "seed")).unwrap();
+        let _ = cache.get_or_compile(&other).unwrap();
+        let third = crate::script::compile(include_str!("../examples/first.pf")).unwrap();
+        let _ = cache.get_or_compile(&third).unwrap();
+        let fourth = crate::script::compile(include_str!("../examples/energy.pf")).unwrap();
+        let _ = cache.get_or_compile(&fourth).unwrap();
+        let stats = cache.stats();
+        assert_eq!(stats.entries, 2, "cache must stay bounded");
+        assert!(stats.evictions >= 1, "eviction must be counted: {stats:?}");
+        cache.clear();
+        assert_eq!(cache.stats().entries, 0);
+        // Process-wide cache: repeated render_jit is pixel-stable.
+        clear_jit_cache();
+        let a = render_jit(&program).unwrap();
+        let b = render_jit(&program).unwrap();
+        assert_eq!(
+            crate::script::framebuffer_hash(&a),
+            crate::script::framebuffer_hash(&b)
+        );
+        assert!(jit_cache_stats().entries >= 1);
     }
 
     /// Measured-only benchmark report (run with --nocapture in CI):

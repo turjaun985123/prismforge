@@ -131,6 +131,10 @@ enum Command {
         /// Stop after N renders (for CI smoke tests)
         #[arg(long)]
         max_renders: Option<u32>,
+        /// Execution backend: cpu or jit (native code, cached
+        /// across saves; trusted local programs only)
+        #[arg(long, default_value = "cpu")]
+        backend: String,
     },
     /// Create a new PrismScript project
     Init { name: String },
@@ -447,7 +451,8 @@ fn main() -> Result<()> {
             resolution,
             debounce_ms,
             max_renders,
-        } => script_watch(&file, &resolution, debounce_ms, max_renders),
+            backend,
+        } => script_watch(&file, &resolution, debounce_ms, max_renders, &backend),
         Command::Init { name } => script_init(&name),
         Command::Build => script_build(),
         Command::Clean => script_clean(),
@@ -1751,7 +1756,11 @@ fn script_watch(
     resolution: &str,
     debounce_ms: u64,
     max_renders: Option<u32>,
+    backend: &str,
 ) -> Result<()> {
+    if backend != "cpu" && backend != "jit" {
+        anyhow::bail!("unknown watch backend '{backend}' (cpu|jit)");
+    }
     let (width, height) = prismforge::engine::parse_resolution(resolution)?;
     let preview = file.with_extension("preview.png");
     let mut last_modified: Option<std::time::SystemTime> = None;
@@ -1763,7 +1772,32 @@ fn script_watch(
             std::thread::sleep(std::time::Duration::from_millis(debounce_ms));
             match load_script_source(file).and_then(|source| prismforge::script::compile(&source)) {
                 Ok(program) => {
-                    let fb = prismforge::script::render_scaled(&program, width, height);
+                    // JIT renders go through the bounded compile
+                    // cache: re-saving an unchanged (or previously
+                    // seen) program skips Cranelift code generation.
+                    let fb = if backend == "jit" {
+                        #[cfg(feature = "jit")]
+                        {
+                            match prismforge::jit::compile_jit_cached(&program)
+                                .and_then(|jit| jit.render(&program, width, height))
+                            {
+                                Ok(fb) => fb,
+                                Err(error) => {
+                                    eprintln!("jit error (keeping last preview): {error}");
+                                    continue;
+                                }
+                            }
+                        }
+                        #[cfg(not(feature = "jit"))]
+                        {
+                            eprintln!(
+                                "JIT support not compiled in; rebuild with --features jit"
+                            );
+                            return Ok(());
+                        }
+                    } else {
+                        prismforge::script::render_scaled(&program, width, height)
+                    };
                     export::save_image(&fb, &preview, export::ImageFormat::Png, 95, true)?;
                     renders += 1;
                     println!("preview rendered: {} ({renders})", preview.display());

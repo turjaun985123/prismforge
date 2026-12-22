@@ -2379,6 +2379,18 @@ pub fn framebuffer_hash(fb: &Framebuffer) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
+/// Deterministic hash of the program's optimized IR and every
+/// render-relevant field (seed, palettes, effects, background,
+/// layers, texture programs), via the canonical `.pfc` encoding.
+/// Backend compile caches (JIT today) key on this plus target
+/// features and compiler version; a cache hit therefore renders
+/// bit-identical pixels to a miss. Irrelevant metadata (name,
+/// export path) is included by the encoding, which can only cause
+/// an extra cache miss, never a wrong hit.
+pub fn program_ir_hash(program: &Program) -> String {
+    blake3::hash(&encode(program)).to_hex().to_string()
+}
+
 fn compile_ast(
     source: &str,
     ast: &ProgramAst,

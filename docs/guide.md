@@ -291,7 +291,12 @@ Troubleshooting: E0402 type mismatch (convert with mix/rgb/vec2),
 E0301 unknown name, missing `color =`, GPU subset rejection (use cpu/
 auto), JIT feature/3D limits, black image (alpha/blend/linear values,
 `debug --pixel`), slow render (`profile`, fewer octaves/iterations/
-samples, JIT for 2D).
+samples, JIT for 2D). JIT renders cache compiled layers in a
+bounded process-wide cache keyed by optimized-IR hash + target
+features + compiler version, so repeat renders and
+`watch --backend jit` skip Cranelift code generation with
+bit-identical pixels; common math builtins are emitted inline,
+the rest share the VM implementation via host calls.
 
 FAQ: not AI generation — deterministic mathematics; renders are yours
 to sell (MIT engine); use centered_uv for geometry; reproduce with

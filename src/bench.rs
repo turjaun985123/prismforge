@@ -155,6 +155,12 @@ pub struct BackendStage {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compile: Option<StageStats>,
+    /// JIT only: compile through the bounded process-wide cache
+    /// after a warm entry exists (the watch/Studio repeat-render
+    /// path). Compare with `compile` (always uncached) for the
+    /// cache saving; pixels are identical either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_compile: Option<StageStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<StageStats>,
     /// GPU only: first call in the process for this entry (device,
@@ -174,6 +180,7 @@ impl BackendStage {
         Self {
             status: reason,
             compile: None,
+            cached_compile: None,
             render: None,
             first_call_ms: None,
             max_abs_diff_vs_vm: None,
@@ -296,6 +303,18 @@ fn bench_jit(
         Ok(stats) => stats,
         Err(error) => return BackendStage::unavailable(format!("unavailable: {error}")),
     };
+    // Warm the process-wide cache once, then time cached compiles
+    // (hash + lookup) separately from uncached code generation.
+    if let Err(error) = crate::jit::compile_jit_cached(program) {
+        return BackendStage::unavailable(format!("unavailable: {error}"));
+    }
+    let cached_compile = time_iterations(
+        config.warmup.min(1),
+        config.iterations,
+        || crate::jit::compile_jit_cached(program),
+        |_| Ok(()),
+    )
+    .ok();
     let jit = match crate::jit::compile_jit(program) {
         Ok(jit) => jit,
         Err(error) => return BackendStage::unavailable(format!("unavailable: {error}")),
@@ -314,6 +333,7 @@ fn bench_jit(
         Ok(render) => BackendStage {
             status: "ok".to_string(),
             compile: Some(compile),
+            cached_compile,
             render: Some(render),
             first_call_ms: None,
             max_abs_diff_vs_vm: diff,
@@ -362,6 +382,7 @@ fn bench_gpu(
         Ok(render) => BackendStage {
             status: "ok".to_string(),
             compile: None,
+            cached_compile: None,
             render: Some(render),
             first_call_ms: Some(first_call_ms),
             max_abs_diff_vs_vm: diff,
@@ -581,6 +602,12 @@ pub fn print_report(report: &BenchReport) {
                     "{:<16} jit compile {:.3} ms, render {:.3} ms (median)",
                     "", compile.median_ms, render.median_ms
                 );
+                if let Some(cached) = &entry.jit.cached_compile {
+                    println!(
+                        "{:<16} jit cached compile {:.3} ms (median, cache hit)",
+                        "", cached.median_ms
+                    );
+                }
             }
         }
         if entry.gpu.status == "ok" {
