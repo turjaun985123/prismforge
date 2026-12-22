@@ -191,6 +191,28 @@ software, generator, seed and parameters. Classify submissions according to
 the current rules of the intended marketplace; PrismForge does not claim
 marketplace acceptance, and metadata never claims a render is a photograph.
 
+## Desktop Studio
+
+A native desktop editor for PrismScript, mirroring the web studio
+(`prismforge serve`, then `/studio`): code editor with line numbers,
+example browser, parameter sliders, live preview, diagnostics and PNG
+export. It is behind the optional `studio-desktop` feature (off by
+default, so the normal build stays GUI-free):
+
+```sh
+cargo build --release --features studio-desktop --bin prismforge-studio
+./target/release/prismforge-studio            # open the window
+./target/release/prismforge-studio --smoke    # headless compile+render check
+```
+
+On Linux the GUI needs X11/Wayland/OpenGL system libraries to build
+and run, e.g. on Debian/Ubuntu:
+
+```sh
+sudo apt-get install libxkbcommon-dev libwayland-dev libx11-dev \
+  libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev
+```
+
 ## Development
 
 Verification runs in GitHub Actions CI: `cargo fmt --check`,

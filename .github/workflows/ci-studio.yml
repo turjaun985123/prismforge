@@ -1,0 +1,57 @@
+name: CI Desktop Studio (egui)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/studio_desktop.rs"
+      - "src/bin/**"
+      - "src/serve.rs"
+      - "src/script.rs"
+      - "src/lib.rs"
+      - "examples/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-studio.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-studio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  studio:
+    name: desktop studio build + headless smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: studio
+      - name: Install Linux GUI system libraries (X11/Wayland/OpenGL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libgl1-mesa-dev libegl1-mesa-dev
+      - name: Build desktop studio (feature studio-desktop, off by default)
+        run: cargo build --release --features studio-desktop --bin prismforge-studio
+      - name: Clippy (desktop code must be warning-free)
+        run: cargo clippy --release --features studio-desktop --all-targets -- -D warnings
+      - name: Unit tests for studio state logic
+        run: cargo test --release --features studio-desktop studio_desktop
+      - name: Headless smoke (no display in CI; window verdict is the user's)
+        run: |
+          ./target/release/prismforge-studio --version
+          ./target/release/prismforge-studio --help
+          ./target/release/prismforge-studio --smoke | tee smoke.txt
+          grep -q "smoke ok: 640x360, 1 params" smoke.txt
+      - name: Default build has no studio binary requirement
+        run: cargo build --release

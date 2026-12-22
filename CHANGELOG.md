@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Desktop Studio: native `prismforge-studio` app behind the optional
+  `studio-desktop` feature (eframe/egui 0.38.1, glow/X11/Wayland, off
+  by default), mirroring the web studio — code editor with line
+  numbers, example browser (embedded examples plus `examples/*.pf` on
+  disk), Compile & Render at 640x360 preview, parameter sliders from
+  `ParamInfo` with override recompile, diagnostics panel, PNG export
+  to a typed path, backend/status line. `--smoke` / `--version` /
+  `--help` run headlessly before any window opens. CI: ci-studio.yml
+  (build, clippy, state unit tests, smoke assertion). Window
+  interaction is not CI-verified (no display); that verdict is the
+  user's.
+
 - JIT backend: optional `jit` feature (Cranelift 0.139) compiles
   each layer's verified register IR to native code; explicit
   `--backend jit`, trusted local programs only. Arithmetic/logic/

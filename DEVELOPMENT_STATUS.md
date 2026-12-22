@@ -17,7 +17,7 @@ contact sheets, metadata, SDF ray marching, formats
 | 6 3D scene compiler | Done: camera/lights/objects, ray-marched SDF, 50 examples |
 | 7 Productivity | Done: watch, Prism.toml projects, imports, sweep, compile-dir, metadata sidecars, VS Code files, LSP |
 | 8 Advanced backends | Done: WGSL generation + GPU script execution (llvmpipe), measured scalar-vs-batched VM |
-| 9 Studio | Done: /studio editor, /api/run, param sliders, example browser |
+| 9 Studio | Done: /studio editor, /api/run, param sliders, example browser; desktop app `prismforge-studio` (`--features studio-desktop`, eframe/egui) mirroring it, headless `--smoke` CI-verified |
 
 ## Honest limits
 - GPU script backend supports a subset (single layer, no
@@ -39,7 +39,14 @@ contact sheets, metadata, SDF ray marching, formats
   is jittered lens sampling, deterministic per pixel; sample count
   is the quality knob (default 16 when aperture > 0).
 - 3D is ray-marched SDF (no triangle meshes).
-- Studio is a web page served by `prismforge serve`, not a desktop app.
+- Studio exists both as a web page served by `prismforge serve`
+  (`/studio`) and as a native desktop app (`prismforge-studio`,
+  feature `studio-desktop`, off by default, eframe/egui glow backend).
+  CI builds it and runs its headless `--smoke` check (example load,
+  compile, preview render, parameter extraction) plus unit tests, but
+  CI has no display: actual window interaction, layout and appearance
+  verdicts are the user's, on a real machine. PNG export writes to a
+  typed path (no native file dialog).
 - JIT backend (`--features jit`, explicit `--backend jit`):
   Cranelift native code per layer, trusted local programs only.
   All layer IR is supported (builtins/palette/field via host

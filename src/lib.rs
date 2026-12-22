@@ -25,6 +25,8 @@ pub mod script;
 pub mod sdf;
 pub mod serve;
 pub mod similarity;
+#[cfg(feature = "studio-desktop")]
+pub mod studio_desktop;
 
 pub use engine::{
     CopySpace, Framebuffer, Generator, GeneratorInfo, PreparedScene, Profile, Quality,

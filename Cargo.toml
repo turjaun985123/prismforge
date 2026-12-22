@@ -26,7 +26,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+[[bin]]
+name = "prismforge-studio"
+path = "src/bin/prismforge-studio.rs"
+required-features = ["studio-desktop"]
+
 [features]
+studio-desktop = ["dep:eframe"]
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 jit = [
     "dep:cranelift-jit",
@@ -70,3 +76,9 @@ optional = true
 [dependencies.cranelift-native]
 version = "0.139.0"
 optional = true
+
+[dependencies.eframe]
+version = "0.38.1"
+optional = true
+default-features = false
+features = ["glow", "x11", "wayland", "default_fonts"]
