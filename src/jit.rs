@@ -630,9 +630,12 @@ impl Emitter<'_, '_> {
             Instr::StoreColor(reg) => {
                 for lane in 0..3u16 {
                     let value = self.load_lane(reg, lane);
-                    self.fb
-                        .ins()
-                        .store(MemFlagsData::trusted(), value, self.out, (lane as i32) * 4);
+                    self.fb.ins().store(
+                        MemFlagsData::trusted(),
+                        value,
+                        self.out,
+                        (lane as i32) * 4,
+                    );
                 }
             }
             Instr::StoreAlpha(reg) => {
