@@ -3099,7 +3099,7 @@ impl<'a> Compiler<'a> {
                     });
                 }
                 let (value_reg, value_ty) = self.compile_expr(expr)?;
-                self.assign_path(*span, reg, ty, &segments, op, value_reg, value_ty)?;
+                self.assign_path(*span, reg, ty, &segments, op, (value_reg, value_ty))?;
                 Ok(None)
             }
             Stmt::AssignColor(expr) => {
@@ -3663,16 +3663,15 @@ impl<'a> Compiler<'a> {
         ty: Type,
         path: &[CompiledSeg],
         op: &str,
-        value_reg: u16,
-        value_ty: Type,
+        value: (u16, Type),
     ) -> Result<()> {
         let Some((first, rest)) = path.split_first() else {
-            return self.assign_value(span, reg, ty, op, value_reg, value_ty);
+            return self.assign_value(span, reg, ty, op, value.0, value.1);
         };
         match (ty, first) {
             (Type::Struct(index), CompiledSeg::Field(field)) => {
                 let (offset, field_ty) = self.struct_field(span, index, field)?;
-                self.assign_path(span, reg + offset, field_ty, rest, op, value_reg, value_ty)
+                self.assign_path(span, reg + offset, field_ty, rest, op, value.0, value.1)
             }
             (Type::Array(_, _), CompiledSeg::Field(field)) if field == "len" => {
                 Err(self.error(span, "E0504", "array length is read-only"))
@@ -3694,8 +3693,7 @@ impl<'a> Compiler<'a> {
                         elem_ty,
                         rest,
                         op,
-                        value_reg,
-                        value_ty,
+                        value,
                     );
                 }
                 let clamped = self.clamp_index(*index_reg, len);
@@ -3710,8 +3708,7 @@ impl<'a> Compiler<'a> {
                         elem_ty,
                         rest,
                         op,
-                        value_reg,
-                        value_ty,
+                        value,
                     )?;
                     end_jumps.push(self.instrs.len());
                     self.instrs.push(Instr::Jump(0));
@@ -3740,7 +3737,7 @@ impl<'a> Compiler<'a> {
                     }
                 };
                 let column_ty = if dim == 3 { Type::Vec3 } else { Type::Vec4 };
-                self.assign_path(span, reg + column, column_ty, rest, op, value_reg, value_ty)
+                self.assign_path(span, reg + column, column_ty, rest, op, value.0, value.1)
             }
             (Type::Mat3 | Type::Mat4, CompiledSeg::Index(index_reg, constant)) => {
                 let dim = ty.mat_dim().expect("matrix") as u16;
@@ -3755,8 +3752,7 @@ impl<'a> Compiler<'a> {
                         column_ty,
                         rest,
                         op,
-                        value_reg,
-                        value_ty,
+                        value,
                     );
                 }
                 let clamped = self.clamp_index(*index_reg, dim);
@@ -3765,7 +3761,7 @@ impl<'a> Compiler<'a> {
                     let is_column = self.compare_const(clamped, f32::from(column));
                     let next = self.instrs.len();
                     self.instrs.push(Instr::JumpIfFalse(is_column, 0));
-                    self.assign_path(span, reg + column, column_ty, rest, op, value_reg, value_ty)?;
+                    self.assign_path(span, reg + column, column_ty, rest, op, value.0, value.1)?;
                     end_jumps.push(self.instrs.len());
                     self.instrs.push(Instr::Jump(0));
                     let after = self.instrs.len();
@@ -3781,7 +3777,7 @@ impl<'a> Compiler<'a> {
                 if !rest.is_empty() {
                     return Err(self.error(span, "E0402", "cannot assign through a vector lane"));
                 }
-                self.assign_lanes(span, reg, ty, field, op, value_reg, value_ty)
+                self.assign_lanes(span, reg, ty, field, op, value.0, value.1)
             }
             (
                 Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::Color,
@@ -3802,8 +3798,7 @@ impl<'a> Compiler<'a> {
                         ty,
                         &lane.to_string(),
                         op,
-                        value_reg,
-                        value_ty,
+                        value,
                     );
                 }
                 let clamped = self.clamp_index(*index_reg, lanes);
@@ -3813,7 +3808,7 @@ impl<'a> Compiler<'a> {
                     let next = self.instrs.len();
                     self.instrs.push(Instr::JumpIfFalse(is_lane, 0));
                     let name = "xyzw".chars().nth(lane as usize).expect("lane");
-                    self.assign_lanes(span, reg, ty, &name.to_string(), op, value_reg, value_ty)?;
+                    self.assign_lanes(span, reg, ty, &name.to_string(), op, value.0, value.1)?;
                     end_jumps.push(self.instrs.len());
                     self.instrs.push(Instr::Jump(0));
                     let after = self.instrs.len();
