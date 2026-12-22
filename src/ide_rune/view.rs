@@ -283,7 +283,7 @@ fn top_bar(state: &IdeState) -> El {
                         .size(32.0, 32.0)
                         .center()
                         .radius(9.0)
-                        .linear_gradient(std::f32::consts::FRAC_PI_2, &theme::prism_stops())
+                        .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops())
                         .child(icon(&theme::PRISM, 18.0).color(Color::srgb(0x14102a))),
                 )
                 .child(
@@ -361,7 +361,7 @@ fn top_bar(state: &IdeState) -> El {
         .child(
             el()
                 .h(2.0)
-                .linear_gradient(std::f32::consts::FRAC_PI_2, &theme::prism_stops()),
+                .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
         )
 }
 
@@ -1218,7 +1218,7 @@ fn timeline(state: &IdeState) -> Option<El> {
                                     .radius(999.0)
                                     .linear_gradient(
                                         std::f32::consts::FRAC_PI_2,
-                                        &theme::prism_stops(),
+                                        theme::prism_stops(),
                                     ),
                             ),
                     ),
@@ -1963,7 +1963,7 @@ fn command_palette(state: &IdeState, win_w: f32) -> El {
         )
         .child(el().h(2.0).linear_gradient(
             std::f32::consts::FRAC_PI_2,
-            &theme::prism_stops(),
+            theme::prism_stops(),
         ))
         .child(list);
     overlay_shell(win_w, 620.0, 96.0, card, |state: &mut IdeState| {

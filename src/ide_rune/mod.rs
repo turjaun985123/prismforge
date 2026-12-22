@@ -656,6 +656,12 @@ fn render_with_backend(
     }
 }
 
+impl Default for IdeState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IdeState {
     pub fn new() -> Self {
         let mut state = Self {
@@ -1191,7 +1197,7 @@ impl IdeState {
                 ..RenderSettings::default()
             };
             if let Ok((fb, _)) = render_design(&id, settings.clone()) {
-                let mut pixels = Pixels::new();
+                let pixels = Pixels::new();
                 pixels.set(fb.width, fb.height, fb_to_rgba(&fb));
                 self.generators.thumbs.insert(id, pixels);
             }
