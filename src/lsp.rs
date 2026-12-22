@@ -528,7 +528,22 @@ fn signature_help(analysis: &Analysis, line: u32, character: u32) -> Value {
 
 fn hover(analysis: &Analysis, line: u32, character: u32) -> Value {
     let markdown = |value: String| json!({"contents": {"kind": "markdown", "value": value}});
-    if let Some((word, _)) = analysis.word_at(line, character) {
+    if let Some((word, span)) = analysis.word_at(line, character) {
+        let qualified_qualifier = analysis
+            .source
+            .text
+            .get(span.end..span.end + 1)
+            .is_some_and(|next| next == ".");
+        if qualified_qualifier
+            && let Some(members) = types::stdlib_namespace_members(&word)
+        {
+            return markdown(format!(
+                "```prismscript\n{word}.member(...)\n```\n\n\
+                 Stdlib namespace (no import needed; flat names also \
+                 work). Members: {}.",
+                members.join(", ")
+            ));
+        }
         if let Some(symbol) = analysis.symbol_at(line, character) {
             let heading = symbol
                 .signature
@@ -1131,12 +1146,7 @@ scene \"Demo\" {
             .iter()
             .find(|item| item["label"] == "noise" && item["kind"] == 9)
             .expect("noise namespace completion item");
-        assert!(
-            namespace_item["detail"]
-                .as_str()
-                .unwrap()
-                .contains("fbm")
-        );
+        assert!(namespace_item["detail"].as_str().unwrap().contains("fbm"));
         // Flat `noise` builtin item coexists with the namespace.
         assert_eq!(find("noise")["kind"], 3);
         assert_eq!(find("noise.fbm")["detail"], "noise.fbm(p, [octaves])");
