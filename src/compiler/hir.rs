@@ -139,12 +139,9 @@ fn dest(instr: Instr) -> Option<u16> {
         | SampleTexture(r, ..)
         | SampleNamedField(r, ..)
         | SampleTarget(r, ..) => Some(r),
-        Jump(_)
-        | JumpIfFalse(..)
-        | StoreColor(_)
-        | StoreAlpha(_)
-        | Splat(..)
-        | StoreOutput(..) => None,
+        Jump(_) | JumpIfFalse(..) | StoreColor(_) | StoreAlpha(_) | Splat(..) | StoreOutput(..) => {
+            None
+        }
     }
 }
 

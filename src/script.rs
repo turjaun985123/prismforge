@@ -1884,10 +1884,9 @@ impl<'a> Parser<'a> {
                 "field" => {
                     let field = self.parse_field()?;
                     if scene.fields.iter().any(|f| f.name == field.name) {
-                        return Err(self.error(
-                            span,
-                            &format!("duplicate field name '{}'", field.name),
-                        ));
+                        return Err(
+                            self.error(span, &format!("duplicate field name '{}'", field.name))
+                        );
                     }
                     scene.fields.push(field);
                 }
@@ -2184,9 +2183,7 @@ impl<'a> Parser<'a> {
                 other => {
                     return Err(self.error(
                         span,
-                        &format!(
-                            "unknown field property '{other}' (resolution|splat)"
-                        ),
+                        &format!("unknown field property '{other}' (resolution|splat)"),
                     ));
                 }
             }
@@ -4406,7 +4403,8 @@ impl<'a> Compiler<'a> {
                         "emit radius and amount must be floats",
                     ));
                 }
-                self.instrs.push(Instr::Splat(pos_reg, radius_reg, amount_reg));
+                self.instrs
+                    .push(Instr::Splat(pos_reg, radius_reg, amount_reg));
                 Ok(None)
             }
             Stmt::AssignColor(expr) => {
@@ -10523,9 +10521,7 @@ fn verify_instrs(
             Instr::LoadTime(r, kind) => {
                 check(r)?;
                 if kind > 3 {
-                    bail!(
-                        "invalid input kind {kind} (0=time, 1=frame, 2=fps, 3=aspect)"
-                    );
+                    bail!("invalid input kind {kind} (0=time, 1=frame, 2=fps, 3=aspect)");
                 }
             }
             Instr::Splat(a, b, c) => {
@@ -10780,11 +10776,8 @@ pub const FEATURE_GEOMETRY: u32 = 1 << 3;
 /// Density fields, extended simulation, salted-noise builtins
 /// (ids >= 85) and the `aspect` input (LoadTime kind 3).
 pub const FEATURE_FIELDS: u32 = 1 << 4;
-const FEATURE_KNOWN: u32 = FEATURE_ANIMATION
-    | FEATURE_TEXTURES
-    | FEATURE_RENDER_GRAPH
-    | FEATURE_GEOMETRY
-    | FEATURE_FIELDS;
+const FEATURE_KNOWN: u32 =
+    FEATURE_ANIMATION | FEATURE_TEXTURES | FEATURE_RENDER_GRAPH | FEATURE_GEOMETRY | FEATURE_FIELDS;
 /// Target requirement bit 0: the CPU register VM semantics.
 const TARGET_CPU_VM: u32 = 1 << 0;
 const TARGET_KNOWN: u32 = TARGET_CPU_VM;
@@ -14181,15 +14174,8 @@ fn render_scaled_inner(program: &Program, width: u32, height: u32, frame: u32) -
     let field = program.simulation.as_ref().map(simulate_field);
     let fields = compute_fields(program, width, height);
     if program.layers.iter().any(|l| l.target.is_some()) {
-        let pixels = render_graph_pixels(
-            program,
-            width,
-            height,
-            frame,
-            field.as_ref(),
-            &fields,
-            true,
-        );
+        let pixels =
+            render_graph_pixels(program, width, height, frame, field.as_ref(), &fields, true);
         let mut fb = Framebuffer {
             width,
             height,
@@ -14348,15 +14334,7 @@ pub fn render_scalar(program: &Program, width: u32, height: u32) -> Framebuffer 
     let field = program.simulation.as_ref().map(simulate_field);
     let fields = compute_fields(program, width, height);
     if program.layers.iter().any(|l| l.target.is_some()) {
-        let pixels = render_graph_pixels(
-            program,
-            width,
-            height,
-            0,
-            field.as_ref(),
-            &fields,
-            false,
-        );
+        let pixels = render_graph_pixels(program, width, height, 0, field.as_ref(), &fields, false);
         return Framebuffer {
             width,
             height,
@@ -14808,7 +14786,7 @@ fn emit_wgsl_layer(body: &mut String, program: &Program, layer: &Layer) -> Resul
                 reg(r)
             )),
             Instr::LoadTime(r, kind) => {
-                if *kind == 3 {
+                if kind == 3 {
                     body.push_str(&format!(
                         "{} = vec4<f32>(aspect);\npc = {next}u;\n",
                         reg(r)
@@ -14936,9 +14914,7 @@ fn wgsl_builtin_expr(
         }
         "worley" => {
             if argc > 1 {
-                format!(
-                    "vec4<f32>(pf_worley({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({b}.x))))"
-                )
+                format!("vec4<f32>(pf_worley({a}.x, {a}.y, u64_xor(pf_seed(), pf_salt({b}.x))))")
             } else {
                 format!("vec4<f32>(pf_worley({a}.x, {a}.y, pf_seed()))")
             }
@@ -14967,9 +14943,7 @@ fn wgsl_builtin_expr(
                     "vec4<f32>(hash01(i32(trunc({a}.x)), i32(trunc({a}.y)), u64_xor(pf_seed(), pf_salt({b}.x))))"
                 )
             } else {
-                format!(
-                    "vec4<f32>(hash01(i32(trunc({a}.x)), i32(trunc({a}.y)), pf_seed()))"
-                )
+                format!("vec4<f32>(hash01(i32(trunc({a}.x)), i32(trunc({a}.y)), pf_seed()))")
             }
         }
         "voronoi" => {
@@ -16304,7 +16278,10 @@ scene "LoopPalette" {
             );
         }
         // Signature table sanity: labels the LSP shows.
-        assert_eq!(builtin_param_labels("fbm"), vec!["p", "[octaves]", "[salt]"]);
+        assert_eq!(
+            builtin_param_labels("fbm"),
+            vec!["p", "[octaves]", "[salt]"]
+        );
         assert_eq!(builtin_param_labels("random"), vec!["p", "[salt]"]);
         assert_eq!(builtin_param_labels("hsv"), vec!["h", "s", "v"]);
     }
@@ -16323,8 +16300,9 @@ scene "LoopPalette" {
             render_scaled(&program, 32, 18)
         };
         let plain = render_src("rgb(fbm(centered_uv * 3.0, 5.0), noise(centered_uv * 4.0), 0.0)");
-        let salted =
-            render_src("rgb(fbm(centered_uv * 3.0, 5.0, 48879.0), noise(centered_uv * 4.0, 4660.0), 0.0)");
+        let salted = render_src(
+            "rgb(fbm(centered_uv * 3.0, 5.0, 48879.0), noise(centered_uv * 4.0, 4660.0), 0.0)",
+        );
         let salt_zero =
             render_src("rgb(fbm(centered_uv * 3.0, 5.0, 0.0), noise(centered_uv * 4.0, 0.0), 0.0)");
         let differs = plain
@@ -16337,8 +16315,9 @@ scene "LoopPalette" {
             assert!((a.r - b.r).abs() < 1e-6 && (a.g - b.g).abs() < 1e-6);
         }
         // Deterministic: same source, same pixels.
-        let again =
-            render_src("rgb(fbm(centered_uv * 3.0, 5.0, 48879.0), noise(centered_uv * 4.0, 4660.0), 0.0)");
+        let again = render_src(
+            "rgb(fbm(centered_uv * 3.0, 5.0, 48879.0), noise(centered_uv * 4.0, 4660.0), 0.0)",
+        );
         for (a, b) in salted.pixels.iter().zip(&again.pixels) {
             assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b));
         }
@@ -16360,7 +16339,10 @@ scene "LoopPalette" {
         // design engine gradient (t=0.25 -> 0.15625, not 0.25).
         let stops = [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
         let sampled = sample_stops(&stops, 0.25);
-        assert!((sampled[0] - 0.15625).abs() < 1e-6, "smooth palette {sampled:?}");
+        assert!(
+            (sampled[0] - 0.15625).abs() < 1e-6,
+            "smooth palette {sampled:?}"
+        );
     }
 
     #[test]
@@ -16382,9 +16364,17 @@ scene "LoopPalette" {
             .map(|p| (p.r - mean) * (p.r - mean))
             .sum::<f32>()
             / first.pixels.len() as f32;
-        assert!(variance.sqrt() > 0.01, "field image must vary, stddev {}", variance.sqrt());
+        assert!(
+            variance.sqrt() > 0.01,
+            "field image must vary, stddev {}",
+            variance.sqrt()
+        );
         for (a, b) in first.pixels.iter().zip(&second.pixels) {
-            assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b), "field render deterministic");
+            assert_eq!(
+                (a.r, a.g, a.b),
+                (b.r, b.g, b.b),
+                "field render deterministic"
+            );
         }
         // Fixed-resolution field + .pfc v4 round-trip; v3 export
         // must refuse fields instead of dropping them.
@@ -16406,25 +16396,27 @@ scene "LoopPalette" {
         assert!(encode_v3_checked(&fixed).is_err(), "v3 must reject fields");
         // Errors: unknown field, emit outside a splat block,
         // field_sample inside a splat block, duplicate field.
-        assert!(compile(
-            "scene \"t\" { layer m { color = rgb(field_sample(nope, uv), 0.0, 0.0); } }"
-        )
-        .is_err());
-        assert!(compile(
-            "scene \"t\" { layer m { emit(vec2(0.5, 0.5), 4.0, 1.0); color = #FF0000; } }"
-        )
-        .is_err());
+        assert!(
+            compile("scene \"t\" { layer m { color = rgb(field_sample(nope, uv), 0.0, 0.0); } }")
+                .is_err()
+        );
+        assert!(
+            compile("scene \"t\" { layer m { emit(vec2(0.5, 0.5), 4.0, 1.0); color = #FF0000; } }")
+                .is_err()
+        );
         assert!(compile(
             "scene \"t\" { field a { splat { emit(vec2(field_sample(a, uv), 0.5), 4.0, 1.0); } } \
              layer m { color = #FF0000; } }"
         )
         .is_err());
-        assert!(compile(
-            "scene \"t\" { field a { splat { emit(vec2(0.5, 0.5), 4.0, 1.0); } } \
+        assert!(
+            compile(
+                "scene \"t\" { field a { splat { emit(vec2(0.5, 0.5), 4.0, 1.0); } } \
              field a { splat { emit(vec2(0.5, 0.5), 4.0, 1.0); } } \
              layer m { color = #FF0000; } }"
-        )
-        .is_err());
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -16449,7 +16441,10 @@ scene "LoopPalette" {
         let decoded_spec = decoded.simulation.as_ref().unwrap();
         assert_eq!((decoded_spec.resolution, decoded_spec.height), (96, 54));
         assert_eq!(decoded_spec.seed_blobs, 24);
-        assert!(encode_v3_checked(&program).is_err(), "v3 must reject extended sim");
+        assert!(
+            encode_v3_checked(&program).is_err(),
+            "v3 must reject extended sim"
+        );
     }
 
     #[test]

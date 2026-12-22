@@ -773,6 +773,11 @@ impl Rewriter<'_> {
                     }
                     self.stmts(default, &bound)?;
                 }
+                Stmt::Emit(args, _) => {
+                    for arg in args {
+                        self.expr(arg, &bound)?;
+                    }
+                }
                 Stmt::Break(_) | Stmt::Continue(_) => {}
             }
         }
@@ -864,6 +869,12 @@ fn adjust_stmts(stmts: &mut [Stmt], offset: usize) {
                     adjust_stmts(body, offset);
                 }
                 adjust_stmts(default, offset);
+            }
+            Stmt::Emit(args, span) => {
+                adjust_span(span, offset);
+                for arg in args {
+                    adjust_expr(arg, offset);
+                }
             }
             Stmt::Break(span) | Stmt::Continue(span) => adjust_span(span, offset),
         }
@@ -1181,6 +1192,10 @@ fn compile_inner(
             for layer in &mut scene.layers {
                 rewriter.stmts(&mut layer.statements, &HashSet::new())?;
                 adjust_stmts(&mut layer.statements, offset);
+            }
+            for field in &mut scene.fields {
+                rewriter.stmts(&mut field.statements, &HashSet::new())?;
+                adjust_stmts(&mut field.statements, offset);
             }
             merged.scene = scene;
         }

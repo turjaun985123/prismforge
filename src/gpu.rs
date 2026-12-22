@@ -488,8 +488,7 @@ impl GpuContext {
             .simulation
             .as_ref()
             .map(crate::script::simulate_field);
-        let fields =
-            crate::script::compute_fields(program, program.width, program.height);
+        let fields = crate::script::compute_fields(program, program.width, program.height);
         // Packed field buffer: simulation field at offset 0, then
         // each named density field; field_meta indexes into it.
         let mut packed: Vec<f32> = Vec::new();
