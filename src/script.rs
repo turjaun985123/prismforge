@@ -3679,8 +3679,22 @@ impl VmScratch {
         trace: Option<&mut Vec<String>>,
     ) -> ExecOutputs {
         if (registers as usize) <= STACK_REGISTERS {
-            let mut stack = [Value::default(); STACK_REGISTERS];
-            execute_instrs(ctx, instrs, registers, &mut stack, surface, aspect, trace)
+            // Only the registers this program uses are initialized
+            // (zeroing all 64 slots per pixel would cost more than
+            // the allocation this replaces for small programs).
+            let mut stack = [std::mem::MaybeUninit::<Value>::uninit(); STACK_REGISTERS];
+            for slot in &mut stack[..registers as usize] {
+                slot.write(Value::default());
+            }
+            // SAFETY: the first `registers` slots were just
+            // initialized above, `Value` is `Copy` with no drop
+            // glue, and `execute_instrs` slices its register file
+            // to exactly `registers` entries before any access.
+            let regs = unsafe {
+                &mut *(&mut stack[..registers as usize] as *mut [std::mem::MaybeUninit<Value>]
+                    as *mut [Value])
+            };
+            execute_instrs(ctx, instrs, registers, regs, surface, aspect, trace)
         } else {
             if self.heap.len() < registers as usize {
                 self.heap.resize(registers as usize, Value::default());
