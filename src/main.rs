@@ -681,7 +681,10 @@ fn list(category: Option<&str>) -> Result<()> {
         shown += 1;
     }
     if shown == 0 {
-        bail!("no generator examples in category '{}'", category.unwrap_or(""));
+        bail!(
+            "no generator examples in category '{}'",
+            category.unwrap_or("")
+        );
     }
     println!("\n{shown} generator example(s) in examples/generators/.");
     Ok(())
@@ -1011,7 +1014,10 @@ fn preview(
         .filter(|i| category.is_none_or(|c| i.category == c))
         .collect();
     if infos.is_empty() {
-        bail!("no generator examples match category '{}'", category.unwrap_or(""));
+        bail!(
+            "no generator examples match category '{}'",
+            category.unwrap_or("")
+        );
     }
     std::fs::create_dir_all(output)?;
     let mut thumbs = Vec::new();
