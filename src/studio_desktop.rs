@@ -8,7 +8,7 @@
 //! that verdict belongs to a human on a real machine.
 
 use crate::export::{ImageFormat, save_image};
-use crate::script::{ParamInfo, compile_with, render, render_scaled};
+use crate::script::{ParamInfo, compile_with, optimize_with_report, render, render_scaled};
 use anyhow::Result;
 use eframe::egui;
 use std::collections::HashMap;
@@ -84,6 +84,12 @@ pub struct StudioState {
     pub preview: Option<Preview>,
     pub export_path: String,
     pub last_render_ms: f64,
+    pub last_compile_ms: f64,
+    /// Backend selector: cpu (always), gpu/jit/auto (honest
+    /// availability errors when not compiled in / unsupported;
+    /// last-good preview is kept on error).
+    pub backend: String,
+    pub optimize_report: Option<String>,
 }
 
 impl Default for StudioState {
@@ -97,6 +103,9 @@ impl Default for StudioState {
             preview: None,
             export_path: "prismforge-studio.png".to_string(),
             last_render_ms: 0.0,
+            last_compile_ms: 0.0,
+            backend: "cpu".to_string(),
+            optimize_report: None,
         };
         state.load_example("first");
         state
@@ -161,6 +170,8 @@ impl StudioState {
         let started = Instant::now();
         match compile_with(&self.source, &self.overrides()) {
             Ok(program) => {
+                self.last_compile_ms = started.elapsed().as_secs_f64() * 1000.0;
+                let render_started = Instant::now();
                 let previous: HashMap<String, f32> = self
                     .params
                     .iter()
@@ -177,7 +188,18 @@ impl StudioState {
                         param
                     })
                     .collect();
-                let fb = render_scaled(&program, PREVIEW_WIDTH, PREVIEW_HEIGHT);
+                let fb = match self.render_backend(&program) {
+                    Ok(fb) => fb,
+                    Err(error) => {
+                        // Honest backend error; keep last-good preview.
+                        self.diagnostics = Some(format!("{error:#}"));
+                        self.status = format!(
+                            "{} backend unavailable — last-good preview kept",
+                            self.backend
+                        );
+                        return;
+                    }
+                };
                 let mut rgba = Vec::with_capacity(fb.pixels.len() * 4);
                 for pixel in &fb.pixels {
                     let [r, g, b] = pixel.to_srgb_u8(0.0);
@@ -189,21 +211,75 @@ impl StudioState {
                     rgba,
                 });
                 self.diagnostics = None;
-                self.last_render_ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.last_render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
                 self.status = format!(
-                    "cpu backend · {}x{} preview · {:.1} ms · {} param(s)",
+                    "{} backend · {}x{} preview · compile {:.1} ms · render {:.1} ms · {} param(s)",
+                    self.backend,
                     PREVIEW_WIDTH,
                     PREVIEW_HEIGHT,
+                    self.last_compile_ms,
                     self.last_render_ms,
                     self.params.len()
                 );
             }
             Err(error) => {
                 self.diagnostics = Some(format!("{error:#}"));
-                self.last_render_ms = started.elapsed().as_secs_f64() * 1000.0;
-                self.status = "compile error — see diagnostics".to_string();
+                self.last_compile_ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.status =
+                    "compile error — last-good preview kept, see diagnostics".to_string();
             }
         }
+    }
+
+    fn render_backend(
+        &self,
+        program: &crate::script::Program,
+    ) -> Result<crate::engine::Framebuffer> {
+        match self.backend.as_str() {
+            "cpu" => Ok(render_scaled(program, PREVIEW_WIDTH, PREVIEW_HEIGHT)),
+            "gpu" => {
+                #[cfg(feature = "gpu")]
+                {
+                    crate::gpu::render_script_gpu_frame(program, 0)
+                }
+                #[cfg(not(feature = "gpu"))]
+                {
+                    anyhow::bail!("GPU support not compiled in; rebuild with --features gpu")
+                }
+            }
+            "jit" => {
+                #[cfg(feature = "jit")]
+                {
+                    crate::jit::render_jit_frame(program, 0)
+                }
+                #[cfg(not(feature = "jit"))]
+                {
+                    anyhow::bail!("JIT support not compiled in; rebuild with --features jit")
+                }
+            }
+            "auto" => {
+                #[cfg(feature = "gpu")]
+                {
+                    match crate::gpu::render_script_gpu_frame(program, 0) {
+                        Ok(fb) => Ok(fb),
+                        Err(_) => Ok(render_scaled(program, PREVIEW_WIDTH, PREVIEW_HEIGHT)),
+                    }
+                }
+                #[cfg(not(feature = "gpu"))]
+                {
+                    Ok(render_scaled(program, PREVIEW_WIDTH, PREVIEW_HEIGHT))
+                }
+            }
+            other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|jit|auto)"),
+        }
+    }
+
+    /// Optimize-report (-O2) for the current source, shown in Studio.
+    pub fn refresh_optimize_report(&mut self) {
+        self.optimize_report = Some(match compile_with(&self.source, &self.overrides()) {
+            Ok(mut program) => optimize_with_report(&mut program, 2).to_text(),
+            Err(error) => format!("{error:#}"),
+        });
     }
 
     /// Set a float parameter by name and re-render. Returns false when
@@ -325,6 +401,25 @@ impl eframe::App for StudioApp {
             if ui.button("Compile & Render").clicked() {
                 run = true;
             }
+            egui::ComboBox::from_label("backend")
+                .selected_text(self.state.backend.clone())
+                .show_ui(ui, |ui| {
+                    for backend in ["cpu", "gpu", "jit", "auto"] {
+                        if ui
+                            .selectable_value(
+                                &mut self.state.backend,
+                                backend.to_string(),
+                                backend,
+                            )
+                            .changed()
+                        {
+                            run = true;
+                        }
+                    }
+                });
+            if ui.button("Optimize report").clicked() {
+                self.state.refresh_optimize_report();
+            }
             ui.label("export PNG to");
             ui.text_edit_singleline(&mut self.state.export_path);
             if ui.button("Export PNG").clicked() {
@@ -384,6 +479,10 @@ impl eframe::App for StudioApp {
                         left.label(format!("{}: {} (not editable)", param.name, param.ty));
                     }
                 }
+            }
+            if let Some(report) = &self.state.optimize_report {
+                left.separator();
+                left.label(egui::RichText::new(report).monospace().small());
             }
             if let Some(diagnostics) = &self.state.diagnostics {
                 left.separator();
@@ -475,6 +574,24 @@ mod tests {
         let diagnostics = state.diagnostics.expect("diagnostics captured");
         assert!(!diagnostics.is_empty());
         assert!(state.status.contains("compile error"));
+    }
+
+    #[test]
+    fn backend_selector_honest_and_last_good_kept() {
+        let mut state = StudioState::default();
+        assert!(state.load_example("first"));
+        let good = state.preview.clone().expect("preview").rgba;
+        state.backend = "nope".to_string();
+        state.run();
+        assert!(state.diagnostics.is_some(), "unknown backend errors");
+        assert_eq!(state.preview.expect("last-good kept").rgba, good);
+        state.backend = "cpu".to_string();
+        state.run();
+        assert!(state.diagnostics.is_none());
+        assert!(state.status.contains("compile"), "{}", state.status);
+        state.refresh_optimize_report();
+        let report = state.optimize_report.expect("report");
+        assert!(report.contains("optimize-report"), "{report}");
     }
 
     #[test]

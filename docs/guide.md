@@ -461,8 +461,16 @@ sweep cover folders, live preview and parameter combinations. The LSP
 (`prismforge lsp`) runs on the shared compiler frontend (same lexer,
 parser, symbols and diagnostics as the CLI): completion (including
 import paths), hover, definition, references, rename on resolved
-symbols, formatting, signature help, quick-fix code actions,
-semantic tokens, document links for imports and incremental sync.
+symbols (including texture/render_target/pass declarations),
+context completion (texture names in `sample_texture(`,
+render targets in `sample_target(`/`depends`/`mask`/`pass ->`,
+blend modes after `blend`), formatting (token-based,
+comment-preserving, idempotent), signature help, quick-fix
+code actions, semantic tokens, document links for imports and
+incremental sync. Studio (web `/studio` and desktop) has a
+cpu/gpu/jit/auto backend selector with honest availability
+errors, keeps the last-good preview on error, shows compile
+and render timings, and an optimize-report (-O2) view.
 
 ## How to use
 

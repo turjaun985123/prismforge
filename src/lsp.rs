@@ -193,9 +193,61 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
     if let Some(items) = import_completions(analysis, uri, line, character) {
         return items;
     }
-    // Member completion after `.`: swizzles.
+    // Context completion (V3 P3 slice 6): the expected-name
+    // position decides the offered symbols — texture names in
+    // sample_texture(, render targets in sample_target( /
+    // depends / mask / pass ->, blend modes after `blend`.
     let offset = analysis.source.offset(line, character);
     let before = &analysis.source.text[..offset.min(analysis.source.text.len())];
+    let tail_word: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let head = before[..before.len() - tail_word.len()].trim_end();
+    let symbol_items = |kind: SymbolKind, detail: &str| -> Value {
+        Value::Array(
+            analysis
+                .symbols
+                .iter()
+                .filter(|symbol| symbol.kind == kind)
+                .map(|symbol| {
+                    json!({"label": symbol.name, "kind": 9, "detail": detail})
+                })
+                .collect(),
+        )
+    };
+    if head.ends_with("sample_texture(") || head.ends_with("sample_texture4(") {
+        return symbol_items(SymbolKind::Texture, "texture");
+    }
+    if head.ends_with("sample_target(") || head.ends_with("sample_target4(") {
+        return symbol_items(SymbolKind::RenderTarget, "render target");
+    }
+    if head.ends_with("depends") || head.ends_with("mask") || head.ends_with("->") {
+        let mut items = match symbol_items(SymbolKind::RenderTarget, "render target") {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        };
+        if head.ends_with("->") {
+            items.push(json!({"label": "screen", "kind": 9, "detail": "final output"}));
+        }
+        return Value::Array(items);
+    }
+    if head.ends_with("blend") {
+        return Value::Array(
+            [
+                "normal", "additive", "screen", "multiply", "overlay", "soft_light",
+                "difference", "lighten", "darken",
+            ]
+            .iter()
+            .map(|mode| json!({"label": mode, "kind": 21, "detail": "blend mode"}))
+            .collect(),
+        );
+    }
+    // Member completion after `.`: swizzles.
     if let Some(dot) = before.rfind('.') {
         let qualifier: String = before[..dot]
             .chars()
@@ -262,6 +314,7 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
             SymbolKind::Layer => 9,
             SymbolKind::Material | SymbolKind::Palette => 7,
             SymbolKind::Struct => 22,
+            SymbolKind::Texture | SymbolKind::RenderTarget | SymbolKind::Pass => 9,
             SymbolKind::Const => 21,
             SymbolKind::Param | SymbolKind::Parameter | SymbolKind::Variable => 6,
             SymbolKind::Scene => continue,
@@ -326,6 +379,7 @@ fn document_symbols(analysis: &Analysis) -> Value {
                 SymbolKind::Param => 13,
                 SymbolKind::Const => 14,
                 SymbolKind::Struct => 23,
+                SymbolKind::Texture | SymbolKind::RenderTarget | SymbolKind::Pass => 3,
                 _ => return None,
             };
             let range = span_range(analysis, symbol.decl_span);
@@ -709,7 +763,11 @@ fn semantic_tokens(analysis: &Analysis) -> Value {
                         SymbolKind::Param | SymbolKind::Parameter => 3,
                         SymbolKind::Material | SymbolKind::Palette => 8,
                         SymbolKind::Struct => 7,
-                        SymbolKind::Scene | SymbolKind::Layer => 9,
+                        SymbolKind::Scene
+                        | SymbolKind::Layer
+                        | SymbolKind::Texture
+                        | SymbolKind::RenderTarget
+                        | SymbolKind::Pass => 9,
                         SymbolKind::Const | SymbolKind::Variable => 2,
                     }
                 } else if types::builtin_lookup(name).is_some() {
@@ -1129,6 +1187,47 @@ scene \"Demo\" {
         assert_eq!(find("scale")["detail"], "param scale: float");
         assert_eq!(find("main")["detail"], "layer main");
         assert_eq!(find("uv")["kind"], 6);
+    }
+
+    #[test]
+    fn completion_context_texture_target_blend() {
+        let source = "scene \"G\" {\n    texture checker { procedural checker; }\n    render_target base;\n    pass draw -> base { color = sample_texture(checker, uv); }\n    pass out -> screen { blend screen; color = sample_target(base, uv); }\n}\n";
+        let analysis = analyze("file:///g.pf", source);
+        let kinds: Vec<(&str, SymbolKind)> = analysis
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind))
+            .collect();
+        assert!(kinds.contains(&("checker", SymbolKind::Texture)), "{kinds:?}");
+        assert!(kinds.contains(&("base", SymbolKind::RenderTarget)), "{kinds:?}");
+        assert!(kinds.contains(&("draw", SymbolKind::Pass)), "{kinds:?}");
+        let labels_at = |needle: &str| -> Vec<String> {
+            for (line, text) in source.lines().enumerate() {
+                if let Some(col) = text.find(needle) {
+                    let items = completion_items_at(
+                        &analysis,
+                        "file:///g.pf",
+                        line as u32,
+                        (col + needle.len()) as u32,
+                    );
+                    return items
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|item| item["label"].as_str().unwrap().to_string())
+                        .collect();
+                }
+            }
+            panic!("{needle} not found");
+        };
+        assert_eq!(labels_at("sample_texture("), vec!["checker"]);
+        assert_eq!(labels_at("sample_target("), vec!["base"]);
+        let after_arrow = labels_at("pass draw -> ");
+        assert!(after_arrow.contains(&"base".to_string()), "{after_arrow:?}");
+        assert!(after_arrow.contains(&"screen".to_string()), "{after_arrow:?}");
+        let blends = labels_at("blend ");
+        assert!(blends.contains(&"additive".to_string()), "{blends:?}");
+        assert!(!blends.contains(&"checker".to_string()), "{blends:?}");
     }
 
     #[test]

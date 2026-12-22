@@ -423,6 +423,10 @@ combinations. The LSP (<code>prismforge lsp</code>) runs on the shared
 compiler frontend — same lexer, parser, symbols and diagnostics as
 the CLI — and gives editors completion (including import paths),
 hover, definition, references, rename on resolved symbols,
+context completion (texture names in <code>sample_texture(</code>,
+render targets in <code>sample_target(</code>/<code>depends</code>/<code>mask</code>/<code>pass -&gt;</code>,
+blend modes after <code>blend</code>; texture/render_target/pass are
+resolved symbols), token-based comment-preserving idempotent
 formatting, signature help, quick-fix code actions, semantic
 tokens, document links for imports and incremental sync;
 VS Code files ship in <code>editors/vscode</code>.</p></article>
@@ -475,7 +479,10 @@ prismforge params examples/warp.pf</pre>
 <p>Compile once, ship the <code>.pfc</code>; or share a playground link —
 the code travels in the URL hash (<code>playground.html#code=...</code>),
 nothing is uploaded. The web Studio (<code>prismforge serve</code>, then
-<code>/studio</code>) edits, renders and exposes param sliders locally.</p></article>
+<code>/studio</code>) edits, renders and exposes param sliders locally,
+with a cpu/gpu/jit/auto backend selector (honest availability
+errors, last-good preview kept), compile/render timings and an
+optimize-report view; the desktop Studio mirrors this.</p></article>
 
 <article id="troubleshooting"><h3>Troubleshooting</h3>
 <table>

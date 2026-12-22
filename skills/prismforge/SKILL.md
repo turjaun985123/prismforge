@@ -284,9 +284,15 @@ programs; they cover every feature and all render in CI.
 - Rust 2024, single crate + optional features `gpu`, `jit`,
   `studio-desktop` (egui `prismforge-studio` binary; CI builds +
   headless `--smoke`; window verdict is the user's).
-- CI: 6 individual path-filtered workflows — `ci-core` (fmt+clippy |
+- Tooling: token formatter (comment-preserving, idempotent);
+  LSP context completion (texture/target/blend names) +
+  texture/render_target/pass symbols; Studio web+desktop
+  backend selector cpu/gpu/jit/auto, last-good preview,
+  compile/render timings, optimize-report.
+- CI: path-filtered workflows — `ci-core` (fmt+clippy |
   tests), `ci-render` (previews | batch/formats/GUI), `ci-gpu`,
-  `ci-script`, `ci-jit`, `ci-desktop-studio`, plus release/pages
+  `ci-script`, `ci-jit`, `ci-desktop-studio`, `ci-fuzz`
+  (20k iterations push / 60k weekly, seed 42), plus release/pages
   workflows. Each area runs only when it changes; jobs parallel;
   cancel-in-progress. Keep new checks in the matching workflow.
 - Push to main directly (established pattern); watch every triggered

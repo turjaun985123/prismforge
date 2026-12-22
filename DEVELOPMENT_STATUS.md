@@ -9,6 +9,13 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P3 slice 6: tooling (in progress)
+Token formatter (idempotent/comment-preserving), LSP context
+completion + texture/target/pass symbols, Studio backend
+selector + stage timings + optimize-report (web+desktop),
+last-good preview. Fuzz lexer OOM root-caused/fixed; CI fuzz
+20,000 iterations green (seed 42).
+
 ### V3 P3 slice 5: expanded 2D geometry (in progress)
 Builtins 75-84: sd_bezier/bezier_point/stroke/fill/
 linear+radial gradients/repeat_uv+repeat_id instancing/

@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — V3 P3 slice 6: tooling
+
+- Formatter is token-based (replaces line trimming): canonical
+  spacing/indentation from the lexer token stream, comments
+  preserved (trailing/own-line), one blank line preserved,
+  idempotent and render-identical (tested on shipped examples).
+- LSP: texture/render_target/pass/pass_template are resolved
+  symbols (definition/references/rename/semantic tokens);
+  context completion offers texture names in `sample_texture(`,
+  render targets in `sample_target(`/`depends`/`mask`/`pass ->`
+  (plus `screen`), blend modes after `blend`; new keywords in
+  completion/semantic highlighting.
+- Studio (web + desktop): backend selector cpu/gpu/jit/auto
+  with honest availability errors, last-good preview kept on
+  any error, per-stage compile/render timings, optimize-report
+  (-O2) in Studio.
+- Fuzz-found fix: lexer misread UTF-8 lead bytes as Latin-1
+  letters; U+FFFD looped forever pushing empty idents (24 GiB
+  OOM). Real char decoding + regression test. CI fuzz now
+  completes 20,000 iterations (4,000/target, 1,642 accepted,
+  2.6 s, seed 42).
+
 ## Unreleased — V3 P3 slice 5: expanded 2D geometry
 
 - New builtins (ids 75-84, FEATURE_GEOMETRY, v3 rejects):

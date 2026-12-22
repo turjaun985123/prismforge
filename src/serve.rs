@@ -62,12 +62,14 @@ label{display:block;margin:6px 0}
 </style></head><body>
 <h1>PrismForge Studio — PrismScript</h1>
 <p><select id="examples"></select> <button id="run">Compile &amp; Render</button>
+<select id="backend"><option value="cpu">CPU</option><option value="gpu">GPU</option><option value="jit">JIT</option><option value="auto">Auto</option></select>
+<button id="opt">Optimize report</button> <span id="timings"></span></p><p>
 <label>frame <input id="frame" type="range" min="0" max="119" step="1" value="0">
 <span id="frame-value">0</span></label></p>
 <div class="layout">
 <div><textarea id="code" spellcheck="false"></textarea>
 <div id="params"></div><div id="diag"></div></div>
-<div><img id="preview" alt="preview"></div>
+<div><img id="preview" alt="preview"><pre id="optout"></pre></div>
 </div>
 <script>
 const code=document.getElementById('code'), diag=document.getElementById('diag'),
@@ -100,13 +102,22 @@ async function refreshParams(){
 async function render(){
   const frame=document.getElementById('frame').value;
   document.getElementById('frame-value').textContent=frame;
+  const backend=document.getElementById('backend').value;
   const query=Object.entries(paramValues).map(([k,v])=>k+'='+encodeURIComponent(v))
-    .concat(['frame='+frame]).join('&');
+    .concat(['frame='+frame,'backend='+backend]).join('&');
   const res=await fetch('/api/run'+(query?'?'+query:''),{method:'POST',body:code.value});
-  if(res.ok){diag.textContent='';preview.src=URL.createObjectURL(await res.blob());}
-  else{const data=await res.json();diag.textContent=data.error||'compile error';}
+  if(res.ok){diag.textContent='';preview.src=URL.createObjectURL(await res.blob());
+    document.getElementById('timings').textContent=
+      backend+' compile '+res.headers.get('x-prismforge-compile-ms')+' ms, render '+
+      res.headers.get('x-prismforge-render-ms')+' ms';}
+  else{const data=await res.json();diag.textContent=(data.error||'compile error')+' (last-good preview kept)';}
 }
 document.getElementById('run').onclick=()=>{refreshParams();render();};
+document.getElementById('backend').onchange=()=>render();
+document.getElementById('opt').onclick=async()=>{
+  const res=await fetch('/api/optimize-report',{method:'POST',body:code.value});
+  document.getElementById('optout').textContent=await res.text();
+};
 document.getElementById('frame').oninput=()=>render();
 loadExamples();
 </script></body></html>"#;
@@ -148,12 +159,66 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 }
 
 fn respond(stream: &mut std::net::TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    respond_headers(stream, status, content_type, body, "")
+}
+
+fn respond_headers(
+    stream: &mut std::net::TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    extra_headers: &str,
+) {
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
+}
+
+fn render_studio_backend(
+    program: &crate::script::Program,
+    backend: &str,
+    frame: u32,
+) -> Result<crate::engine::Framebuffer> {
+    match backend {
+        "cpu" => Ok(crate::script::render_scaled_frame(program, 960, 540, frame)),
+        "gpu" => {
+            #[cfg(feature = "gpu")]
+            {
+                crate::gpu::render_script_gpu_frame(program, frame)
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                anyhow::bail!("GPU support not compiled in; rebuild with --features gpu")
+            }
+        }
+        "jit" => {
+            #[cfg(feature = "jit")]
+            {
+                crate::jit::render_jit_frame(program, frame)
+            }
+            #[cfg(not(feature = "jit"))]
+            {
+                anyhow::bail!("JIT support not compiled in; rebuild with --features jit")
+            }
+        }
+        "auto" => {
+            #[cfg(feature = "gpu")]
+            {
+                match crate::gpu::render_script_gpu_frame(program, frame) {
+                    Ok(fb) => Ok(fb),
+                    Err(_) => Ok(crate::script::render_scaled_frame(program, 960, 540, frame)),
+                }
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                Ok(crate::script::render_scaled_frame(program, 960, 540, frame))
+            }
+        }
+        other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|jit|auto)"),
+    }
 }
 
 fn handle(mut stream: std::net::TcpStream) {
@@ -251,26 +316,64 @@ fn handle(mut stream: std::net::TcpStream) {
                 .as_bytes(),
             ),
         }
+    } else if route == "/api/optimize-report" && method == "POST" {
+        match crate::script::compile(&body) {
+            Ok(mut program) => {
+                let report = crate::script::optimize_with_report(&mut program, 2);
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "text/plain; charset=utf-8",
+                    report.to_text().as_bytes(),
+                );
+            }
+            Err(error) => respond(
+                &mut stream,
+                "422 Unprocessable Entity",
+                "application/json",
+                format!("{{\"error\": \"{}\"}}", json_escape(&error.to_string())).as_bytes(),
+            ),
+        }
     } else if route == "/api/run" && method == "POST" {
         let mut overrides = std::collections::HashMap::new();
         let mut frame = 0u32;
+        let mut backend = "cpu".to_string();
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             if let Some((key, value)) = pair.split_once('=') {
                 if key == "frame" {
                     frame = value.parse().unwrap_or(0);
+                } else if key == "backend" {
+                    backend = value.to_string();
                 } else {
                     overrides.insert(key.to_string(), value.to_string());
                 }
             }
         }
+        let compile_started = std::time::Instant::now();
         match crate::script::compile_with(&body, &overrides) {
             Ok(program) => {
-                let fb = crate::script::render_scaled_frame(&program, 960, 540, frame);
-                match encode_bytes(&fb, ImageFormat::Png, 95) {
-                    Ok(bytes) => respond(&mut stream, "200 OK", "image/png", &bytes),
+                let compile_ms = compile_started.elapsed().as_secs_f64() * 1000.0;
+                let render_started = std::time::Instant::now();
+                // Backend selector with honest availability:
+                // gpu/jit error explicitly when not compiled in
+                // or when the program exceeds the backend subset
+                // (textures/render graph); the page keeps the
+                // last-good preview on any error.
+                let rendered = render_studio_backend(&program, &backend, frame);
+                let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+                match rendered.and_then(|fb| encode_bytes(&fb, ImageFormat::Png, 95)) {
+                    Ok(bytes) => respond_headers(
+                        &mut stream,
+                        "200 OK",
+                        "image/png",
+                        &bytes,
+                        &format!(
+                            "X-PrismForge-Compile-Ms: {compile_ms:.1}\r\nX-PrismForge-Render-Ms: {render_ms:.1}\r\n"
+                        ),
+                    ),
                     Err(error) => respond(
                         &mut stream,
-                        "500 Internal Server Error",
+                        "422 Unprocessable Entity",
                         "application/json",
                         format!("{{\"error\": \"{}\"}}", json_escape(&error.to_string()))
                             .as_bytes(),

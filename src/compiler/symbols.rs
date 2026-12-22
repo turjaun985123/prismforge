@@ -21,6 +21,9 @@ pub enum SymbolKind {
     Palette,
     Struct,
     Variable,
+    Texture,
+    RenderTarget,
+    Pass,
 }
 
 impl SymbolKind {
@@ -36,6 +39,9 @@ impl SymbolKind {
             SymbolKind::Palette => "palette",
             SymbolKind::Struct => "struct",
             SymbolKind::Variable => "variable",
+            SymbolKind::Texture => "texture",
+            SymbolKind::RenderTarget => "render_target",
+            SymbolKind::Pass => "pass",
         }
     }
 
@@ -287,7 +293,35 @@ pub(crate) fn build(
                     );
                 }
             }
-            "layer" | "material" | "palette" | "struct" => {
+            "pass" | "pass_template" => {
+                if let Some(name) = ident_at(tokens, kw_index + 1) {
+                    let name = name.clone();
+                    push(
+                        &mut symbols,
+                        kw_index + 1,
+                        ident_name(&name).unwrap_or("").to_string(),
+                        SymbolKind::Pass,
+                        name.span,
+                        format!("{keyword} {}", ident_name(&name).unwrap_or("")),
+                        whole,
+                    );
+                }
+            }
+            "render_target" => {
+                if let Some(name) = ident_at(tokens, kw_index + 1) {
+                    let name = name.clone();
+                    push(
+                        &mut symbols,
+                        kw_index + 1,
+                        ident_name(&name).unwrap_or("").to_string(),
+                        SymbolKind::RenderTarget,
+                        name.span,
+                        format!("render_target {}", ident_name(&name).unwrap_or("")),
+                        whole,
+                    );
+                }
+            }
+            "layer" | "material" | "palette" | "struct" | "texture" => {
                 // Declaration is `keyword name {`; `material x;`
                 // inside an object is a use.
                 if sym_at(tokens, kw_index + 2, '{') {
@@ -296,6 +330,7 @@ pub(crate) fn build(
                             "layer" => SymbolKind::Layer,
                             "material" => SymbolKind::Material,
                             "struct" => SymbolKind::Struct,
+                            "texture" => SymbolKind::Texture,
                             _ => SymbolKind::Palette,
                         };
                         let name = name.clone();

@@ -1638,9 +1638,7 @@ impl<'a> Parser<'a> {
                             break;
                         }
                         if self.peek().kind == TokenKind::Eof {
-                            return Err(
-                                self.error(self.peek().span, "unterminated layer block")
-                            );
+                            return Err(self.error(self.peek().span, "unterminated layer block"));
                         }
                         match self.peek_ident() {
                             Some("blend") => {
@@ -7448,7 +7446,7 @@ pub(crate) fn compile_ast(
                 function_index: &function_index,
                 palettes: &scene.palettes,
                 textures: &textures,
-            targets: &scene.render_targets,
+                targets: &scene.render_targets,
                 call_stack: Vec::new(),
                 loops: Vec::new(),
                 return_slot: None,
@@ -9272,9 +9270,7 @@ pub fn encode(program: &Program) -> Vec<u8> {
 /// builtin ids >= 67, geometry builtins >= 75). Nothing is
 /// silently dropped.
 pub fn encode_v3_checked(program: &Program) -> Result<Vec<u8>> {
-    if !program.render_targets.is_empty()
-        || program.layers.iter().any(|l| l.target.is_some())
-    {
+    if !program.render_targets.is_empty() || program.layers.iter().any(|l| l.target.is_some()) {
         bail!(
             "error[E0801]: render graph/passes cannot be exported to .pfc v3; \
              use the default v4 format"
@@ -9919,7 +9915,10 @@ pub(crate) fn verify(program: &Program) -> Result<()> {
                 if target == "screen" {
                     has_screen = true;
                 } else if !program.render_targets.iter().any(|t| t == target) {
-                    bail!("pass '{}' writes undeclared render target '{target}'", layer.name);
+                    bail!(
+                        "pass '{}' writes undeclared render target '{target}'",
+                        layer.name
+                    );
                 }
                 for dep in layer.depends.iter().chain(layer.mask.iter()) {
                     if !written.contains(dep.as_str()) {
@@ -10289,9 +10288,7 @@ pub fn program_features(program: &Program) -> u32 {
     if !program.textures.is_empty() {
         features |= FEATURE_TEXTURES;
     }
-    if !program.render_targets.is_empty()
-        || program.layers.iter().any(|l| l.target.is_some())
-    {
+    if !program.render_targets.is_empty() || program.layers.iter().any(|l| l.target.is_some()) {
         features |= FEATURE_RENDER_GRAPH;
     }
     let mut scan = |instrs: &[Instr]| {
@@ -13268,9 +13265,8 @@ fn render_graph_pixels(
         .map(|_| vec![[0.0; 4]; (width * height) as usize])
         .collect();
     for layer in program.layers.iter().filter(|l| l.target.is_some()) {
-        let ctx = ExecContext::with_targets(
-            program, field, field_res, frame, &targets, width, height,
-        );
+        let ctx =
+            ExecContext::with_targets(program, field, field_res, frame, &targets, width, height);
         let mask_index = layer
             .mask
             .as_ref()
@@ -13356,12 +13352,8 @@ fn render_graph_pixels(
                 for plan in &plans {
                     let (layer_color, layer_alpha) =
                         execute_layer(&ctx, &mut scratch, plan.layer, u, v, aspect, None);
-                    color = blend_pixel_op(
-                        color,
-                        layer_color,
-                        plan.blend,
-                        plan.opacity * layer_alpha,
-                    );
+                    color =
+                        blend_pixel_op(color, layer_color, plan.blend, plan.opacity * layer_alpha);
                 }
                 screen[y * width as usize + x] = color;
             }
@@ -13741,9 +13733,7 @@ fn blend_mode_code(blend: &str) -> u32 {
 /// host post-processing (same code as CPU/JIT). 3D scenes and
 /// material textures are explicit errors here (auto falls back).
 pub fn emit_wgsl(program: &Program) -> Result<String> {
-    if !program.render_targets.is_empty()
-        || program.layers.iter().any(|l| l.target.is_some())
-    {
+    if !program.render_targets.is_empty() || program.layers.iter().any(|l| l.target.is_some()) {
         bail!(
             "WGSL backend does not support render graph/passes yet; \
              use cpu or auto (capability matrix: prismforge capabilities)"
@@ -14144,9 +14134,9 @@ fn wgsl_builtin_expr(
         "linear_gradient" => format!(
             "vec4<f32>(clamp(dot({a}.xy - {b}.xy, {c}.xy - {b}.xy) / max(dot({c}.xy - {b}.xy, {c}.xy - {b}.xy), 0.000000001), 0.0, 1.0))"
         ),
-        "radial_gradient" => format!(
-            "vec4<f32>(clamp(length({a}.xy - {b}.xy) / max({c}.x, 0.000000001), 0.0, 1.0))"
-        ),
+        "radial_gradient" => {
+            format!("vec4<f32>(clamp(length({a}.xy - {b}.xy) / max({c}.x, 0.000000001), 0.0, 1.0))")
+        }
         "repeat_uv" => format!(
             "{{ let cells = max({b}.x, 0.000001); let scaled = {a}.xy * cells; vec4<f32>((scaled - floor(scaled) - vec2<f32>(0.5)) / cells, 0.0, 0.0) }}"
         ),
@@ -14167,35 +14157,189 @@ fn wgsl_builtin_expr(
 // ---------------------------------------------------------------------------
 // Formatter: canonical indentation, idempotent for formatted input
 // ---------------------------------------------------------------------------
+/// Token-based formatter (V3 P3 slice 6): re-emits the lexer's
+/// token stream with canonical spacing/indentation instead of
+/// trimming lines. Comments are recovered from the gaps between
+/// tokens and preserved (trailing comments stay trailing, own-
+/// line comments stay own-line); one blank line is preserved;
+/// `{`/`;` force line breaks so one-liners expand. Idempotent:
+/// formatting formatted output is a fixed point (tested), and
+/// the result parses/renders identically.
 pub fn format_source(source: &str) -> Result<String> {
     // Validate first; never format broken code into something
     // else. Module files (no scene) format too.
     if parse(source).is_err() {
         parse_module(source)?;
     }
+    let (tokens, errors) = lex_recovering(source);
+    if !errors.is_empty() {
+        return Err(join_diagnostics(errors));
+    }
+    // Items: tokens plus comments found in inter-token gaps.
+    enum Item {
+        Tok(usize),
+        Comment(String, bool), // text, was trailing on prev line
+    }
+    let mut items: Vec<(Item, usize)> = Vec::new(); // item, blank lines before
+    let mut prev_end = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        if matches!(token.kind, TokenKind::Eof) {
+            // Trailing comments after the last token.
+            let gap = &source[prev_end..];
+            let mut rest = gap;
+            let mut blanks = gap.matches('\n').count().saturating_sub(1);
+            while let Some(at) = rest.find("//").or_else(|| rest.find("/*")) {
+                let (text, used) = if rest[at..].starts_with("//") {
+                    let end = rest[at..].find('\n').unwrap_or(rest.len() - at);
+                    (&rest[at..at + end], at + end)
+                } else {
+                    let end = rest[at..]
+                        .find("*/")
+                        .map(|e| e + 2)
+                        .unwrap_or(rest.len() - at);
+                    (&rest[at..at + end], at + end)
+                };
+                let trailing = !rest[..at].contains('\n') && !items.is_empty();
+                items.push((Item::Comment(text.trim_end().to_string(), trailing), blanks));
+                blanks = 0;
+                rest = &rest[used..];
+            }
+            break;
+        }
+        let gap = &source[prev_end..token.span.start];
+        let mut rest = gap;
+        let mut blanks = gap.matches('\n').count().saturating_sub(1);
+        let mut gap_newlines = gap.matches('\n').count();
+        while let Some(at) = rest.find("//").or_else(|| rest.find("/*")) {
+            let (text, used) = if rest[at..].starts_with("//") {
+                let end = rest[at..].find('\n').unwrap_or(rest.len() - at);
+                (&rest[at..at + end], at + end)
+            } else {
+                let end = rest[at..]
+                    .find("*/")
+                    .map(|e| e + 2)
+                    .unwrap_or(rest.len() - at);
+                (&rest[at..at + end], at + end)
+            };
+            let trailing = !rest[..at].contains('\n') && !items.is_empty();
+            items.push((Item::Comment(text.trim_end().to_string(), trailing), blanks));
+            blanks = 0;
+            gap_newlines = rest[used..].matches('\n').count();
+            rest = &rest[used..];
+        }
+        let _ = gap_newlines;
+        items.push((Item::Tok(index), blanks));
+        prev_end = token.span.end;
+    }
+
+    let text_of = |index: usize| -> &str {
+        let token = &tokens[index];
+        &source[token.span.start..token.span.end]
+    };
     let mut out = String::new();
-    let mut indent = 0usize;
-    for raw_line in source.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            out.push('\n');
-            continue;
-        }
-        if line.starts_with('}') {
-            indent = indent.saturating_sub(1);
-        }
-        out.push_str(&"    ".repeat(indent));
-        out.push_str(line);
-        out.push('\n');
-        let opens = line.matches('{').count();
-        let closes = line.matches('}').count();
-        if opens > closes {
-            indent += opens - closes;
-        } else if closes > opens && !line.starts_with('}') {
-            indent = indent.saturating_sub(closes - opens);
+    let mut depth = 0usize;
+    let mut line_start = true;
+    let mut prev_text = "";
+    let mut prev_kind: Option<&TokenKind> = None;
+    let mut force_break = false;
+    for (item, blanks) in &items {
+        match item {
+            Item::Comment(text, trailing) => {
+                if *trailing && !line_start {
+                    out.push(' ');
+                    out.push_str(text);
+                    if text.starts_with("//") {
+                        out.push('\n');
+                        line_start = true;
+                    }
+                } else {
+                    if !line_start {
+                        out.push('\n');
+                    }
+                    if *blanks > 0 && !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(&"    ".repeat(depth));
+                    out.push_str(text);
+                    out.push('\n');
+                    line_start = true;
+                }
+                force_break = false;
+            }
+            Item::Tok(index) => {
+                let token = &tokens[*index];
+                let text = text_of(*index);
+                let is_close = text == "}";
+                if is_close {
+                    depth = depth.saturating_sub(1);
+                }
+                let break_before = force_break
+                    || (is_close && prev_text != "{" && !line_start && !out.is_empty());
+                if break_before && !line_start {
+                    out.push('\n');
+                    line_start = true;
+                }
+                if line_start {
+                    if *blanks > 0 && !out.is_empty() && prev_text != "{" {
+                        out.push('\n');
+                    }
+                    out.push_str(&"    ".repeat(depth));
+                    line_start = false;
+                } else if needs_space(prev_text, prev_kind, text, &token.kind) {
+                    out.push(' ');
+                }
+                out.push_str(text);
+                if text == "{" {
+                    depth += 1;
+                }
+                force_break = text == "{" || text == ";";
+                prev_text = text;
+                prev_kind = Some(&token.kind);
+            }
         }
     }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
     Ok(out)
+}
+
+/// Canonical inter-token spacing for the formatter.
+fn needs_space(
+    prev: &str,
+    prev_kind: Option<&TokenKind>,
+    text: &str,
+    kind: &TokenKind,
+) -> bool {
+    if prev.is_empty() {
+        return false;
+    }
+    // No space before closers/separators/member access/range.
+    if matches!(text, ";" | "," | ")" | "]" | "." | ".." | ":") {
+        return false;
+    }
+    // No space after openers/member access/range/unary ops.
+    if matches!(prev, "(" | "[" | "." | ".." | "!" | "::") {
+        return false;
+    }
+    // Call/index: `name(`, `name[`, `)(`, `][`.
+    if text == "(" || text == "[" {
+        let prev_is_value = matches!(
+            prev_kind,
+            Some(TokenKind::Ident(_)) | Some(TokenKind::Int(_)) | Some(TokenKind::Float(_))
+        ) || matches!(prev, ")" | "]");
+        // Keywords keep a space: `if (`, `for (`, `match (`.
+        let keyword = matches!(prev, "if" | "for" | "while" | "match" | "return");
+        return !(prev_is_value && !keyword);
+    }
+    // Unary minus/plus after an operator or opener binds tight.
+    if matches!(prev, "=" | "," | "(" | "[" | "{" | ":" | "=>" | "->")
+        && matches!(text, "-" | "+")
+    {
+        return false;
+    }
+    let _ = kind;
+    true
 }
 
 #[cfg(test)]
@@ -14382,6 +14526,35 @@ scene "Layers" {
         let mut bytes = encode(&program);
         bytes[20] ^= 0xFF;
         assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn formatter_token_based_idempotent_comment_preserving() {
+        let messy = "// header comment\nscene   \"Fmt\"{resolution 64x36;seed 7;// trailing\nlayer main{let p=uv*2.0;/* block */color=mix(#000000,#FFFFFF,p.x);alpha=1.0;}\n\n// before export\nexport \"fmt.png\";}";
+        let formatted = format_source(messy).expect("format messy");
+        assert!(formatted.contains("// header comment"), "{formatted}");
+        assert!(formatted.contains("// trailing"), "{formatted}");
+        assert!(formatted.contains("/* block */"), "{formatted}");
+        assert!(formatted.contains("// before export"), "{formatted}");
+        assert!(formatted.contains("    layer main {\n        let p = uv * 2.0;"), "{formatted}");
+        assert_eq!(formatted, format_source(&formatted).unwrap(), "idempotent");
+        // Render-identical to the unformatted source.
+        let a = framebuffer_hash(&render_scaled(&compile(messy).unwrap(), 32, 18));
+        let b = framebuffer_hash(&render_scaled(&compile(&formatted).unwrap(), 32, 18));
+        assert_eq!(a, b);
+        // Every shipped example formats idempotently.
+        for source in [
+            include_str!("../examples/first.pf"),
+            include_str!("../examples/geometry.pf"),
+            include_str!("../examples/render-graph.pf"),
+            include_str!("../examples/textures.pf"),
+            include_str!("../examples/animation.pf"),
+        ] {
+            let once = format_source(source).expect("format example");
+            assert_eq!(once, format_source(&once).unwrap(), "example idempotent");
+        }
+        // Broken code is rejected, not mangled.
+        assert!(format_source("scene \"x\" { layer ").is_err());
     }
 
     #[test]
@@ -16252,7 +16425,13 @@ scene "LoopPalette" {
         let source = include_str!("../examples/geometry.pf");
         let program = compile(source).expect("geometry compiles");
         let hash = framebuffer_hash(&render_scaled(&program, 64, 36));
-        assert_eq!(framebuffer_hash(&render_scalar(&program, 64, 36)), hash);
+        // Scalar reference skips post effects; compare effect-free.
+        let mut no_effects = program.clone();
+        no_effects.effects.clear();
+        assert_eq!(
+            framebuffer_hash(&render_scalar(&no_effects, 64, 36)),
+            framebuffer_hash(&render_scaled(&no_effects, 64, 36))
+        );
         // v4 carries geometry feature; v3 rejects ids >= 75.
         let bytes = encode_checked(&program).expect("v4 encode");
         let decoded = decode(&bytes).expect("v4 decode");

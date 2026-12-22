@@ -366,12 +366,8 @@ fn layer_signature(module: &JITModule) -> cranelift_codegen::ir::Signature {
 /// backend. Trusted local programs only: see the module docs.
 pub fn compile_jit(program: &Program) -> Result<JitProgram> {
     crate::script::verify(program)?;
-    if !program.render_targets.is_empty()
-        || program.layers.iter().any(|l| l.target.is_some())
-    {
-        bail!(
-            "JIT backend does not support render graph/passes yet; use --backend cpu"
-        );
+    if !program.render_targets.is_empty() || program.layers.iter().any(|l| l.target.is_some()) {
+        bail!("JIT backend does not support render graph/passes yet; use --backend cpu");
     }
     if let Some(scene) = &program.scene3d
         && !scene.objects.is_empty()
@@ -2038,6 +2034,40 @@ scene "Control" {
             ("pulse", "rgb(pulse(x), uv.y, 0.25)"),
             ("loop_time", "rgb(loop_time(x + 1.0, 1.3), uv.y, 0.25)"),
             ("pingpong", "rgb(pingpong(x + 1.0, 1.3), uv.y, 0.25)"),
+            (
+                "sd_bezier",
+                "rgb(stroke(sd_bezier(p, vec2(-0.8, 0.4), vec2(0.0, -0.6), vec2(0.8, 0.4)), 0.05), uv.y, 0.25)",
+            ),
+            (
+                "bezier_point",
+                "rgb(length(p - bezier_point(vec2(-0.8, 0.4), vec2(0.0, -0.6), vec2(0.8, 0.4), uv.x)), uv.y, 0.25)",
+            ),
+            ("stroke", "rgb(stroke(sd_circle(p, 0.4), 0.05), uv.y, 0.25)"),
+            ("fill", "rgb(fill(sd_circle(p, 0.4), 0.02), uv.y, 0.25)"),
+            (
+                "linear_gradient",
+                "rgb(linear_gradient(p, vec2(-0.8, -0.4), vec2(0.8, 0.4)), uv.y, 0.25)",
+            ),
+            (
+                "radial_gradient",
+                "rgb(radial_gradient(p, vec2(0.1, -0.1), 0.7), uv.y, 0.25)",
+            ),
+            (
+                "repeat_uv",
+                "rgb(stroke(sd_circle(repeat_uv(p, 3.0), 0.1), 0.02), uv.y, 0.25)",
+            ),
+            (
+                "repeat_id",
+                "rgb(fract(repeat_id(p, 3.0).x * 0.37 + repeat_id(p, 3.0).y * 0.61), uv.y, 0.25)",
+            ),
+            (
+                "sd_triangle",
+                "rgb(fill(sd_triangle(p, vec2(-0.7, -0.4), vec2(0.0, 0.6), vec2(0.7, -0.4)), 0.02), uv.y, 0.25)",
+            ),
+            (
+                "sd_rounded_box",
+                "rgb(fill(sd_rounded_box(p, vec2(0.5, 0.3), 0.12), 0.02), uv.y, 0.25)",
+            ),
         ];
         // The table must cover the whole builtin table except
         // sample_field, which needs a simulation (checked below).
