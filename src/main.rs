@@ -329,7 +329,11 @@ fn main() -> Result<()> {
             seed,
         } => benchmark(&design, &resolution, seed),
         Command::Check { file } => script_check(&file),
-        Command::Compile { file, output, opt_level } => script_compile(&file, output.as_deref(), opt_level),
+        Command::Compile {
+            file,
+            output,
+            opt_level,
+        } => script_compile(&file, output.as_deref(), opt_level),
         Command::Run {
             file,
             output,
@@ -1330,12 +1334,18 @@ fn load_program(file: &std::path::Path) -> Result<prismforge::script::Program> {
 }
 
 fn script_tokens(file: &std::path::Path) -> Result<()> {
-    print!("{}", prismforge::script::token_dump(&load_script_source(file)?)?);
+    print!(
+        "{}",
+        prismforge::script::token_dump(&load_script_source(file)?)?
+    );
     Ok(())
 }
 
 fn script_ast(file: &std::path::Path) -> Result<()> {
-    print!("{}", prismforge::script::ast_dump(&load_script_source(file)?)?);
+    print!(
+        "{}",
+        prismforge::script::ast_dump(&load_script_source(file)?)?
+    );
     Ok(())
 }
 

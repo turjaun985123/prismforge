@@ -1,0 +1,9 @@
+scene "Cellular Crystal" {
+    resolution 1280 x 720;
+    seed 8;
+    layer cells {
+        let w = worley(centered_uv * 5.0);
+        color = mix(#0B1D3A, #9FE8FF, clamp(1.0 - w * 1.6, 0.0, 1.0));
+    }
+    export "cellular.png";
+}

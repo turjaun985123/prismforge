@@ -1,0 +1,9 @@
+scene "Checkerboard" {
+    resolution 1280 x 720;
+    layer board {
+        let cell = floor(uv.x * 12.0) + floor(uv.y * 7.0);
+        let on = cell % 2.0;
+        color = mix(#1A1A2E, #E8E3D8, on);
+    }
+    export "checker.png";
+}

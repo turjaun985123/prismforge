@@ -1,0 +1,13 @@
+scene "Parametric Guilloche" {
+    resolution 1280 x 720;
+    background #0A0F1E;
+    layer pattern {
+        let p = centered_uv;
+        let r = length(p);
+        let angle = atan2(p.y, p.x);
+        let wave = sin(angle * 24.0 + r * 26.0) * 0.5 + 0.5;
+        let line = exp(-abs(fract(r * 9.0 + wave * 0.35) - 0.5) * 14.0);
+        color = mix(#0A0F1E, #D4AF37, line);
+    }
+    export "guilloche.png";
+}

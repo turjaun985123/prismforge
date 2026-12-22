@@ -1,0 +1,10 @@
+scene "Desert Dunes" {
+    resolution 1280 x 720;
+    seed 55;
+    layer sand {
+        let ridge = sin(uv.x * 5.0 + fbm(uv * 3.0, octaves: 4) * 5.0) * 0.14;
+        let t = clamp(uv.y + ridge, 0.0, 1.0);
+        color = mix(#F7D9A8, #B5651D, t);
+    }
+    export "dunes.png";
+}

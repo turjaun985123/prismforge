@@ -1,0 +1,13 @@
+scene "Neon Tunnel" {
+    resolution 1280 x 720;
+    background #030308;
+    layer tunnel {
+        let p = centered_uv;
+        let r = length(p);
+        let angle = atan2(p.y, p.x);
+        let rings = exp(-abs(fract(1.0 / max(r, 0.05) * 0.35) - 0.5) * 6.0);
+        let spokes = exp(-abs(sin(angle * 6.0)) * 3.0);
+        color = mix(#00E5FF, #FF2E88, clamp(r, 0.0, 1.0)) * (rings * 0.8 + spokes * 0.35);
+    }
+    export "tunnel.png";
+}

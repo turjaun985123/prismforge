@@ -1,0 +1,15 @@
+scene "Lissajous Artwork" {
+    resolution 1280 x 720;
+    background #060612;
+    layer curve {
+        blend additive;
+        var glow_total = 0.0;
+        for i in 0..60 {
+            let t = float(i) * 0.105;
+            let point = vec2(sin(t * 3.0) * 1.25, sin(t * 4.0 + 1.57) * 0.72);
+            glow_total += exp(-length(centered_uv - point) * 42.0);
+        }
+        color = mix(#00DDEE, #FF77CC, uv.x) * clamp(glow_total, 0.0, 1.0);
+    }
+    export "lissajous.png";
+}

@@ -1,0 +1,10 @@
+scene "Metallic Chrome" {
+    resolution 1280 x 720;
+    seed 64;
+    layer metal {
+        let q = domain_warp(centered_uv * 2.2, 1.4);
+        let band = sin(q.x * 7.0 + q.y * 3.0) * 0.5 + 0.5;
+        color = mix(#101418, #E8F1F8, pow(band, 2.2));
+    }
+    export "chrome.png";
+}

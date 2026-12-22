@@ -1,0 +1,21 @@
+scene "Layered Paper Cut" {
+    resolution 1280 x 720;
+    background #F3E9D2;
+    circle moon {
+        position vec2(0.75, 0.45);
+        radius 0.3;
+        fill #E9C46A;
+    }
+    layer hills {
+        let ridge = 0.25 + sin(uv.x * 7.0) * 0.08;
+        let mask = step(ridge, uv.y);
+        color = #2A9D8F;
+        alpha = mask;
+    }
+    layer front {
+        let ridge = 0.12 + sin(uv.x * 5.0 + 2.0) * 0.06;
+        color = #264653;
+        alpha = step(ridge, uv.y);
+    }
+    export "paper.png";
+}

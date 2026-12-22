@@ -1,0 +1,8 @@
+scene "Radial Gradient" {
+    resolution 1280 x 720;
+    palette dawn { #2B1055, #7597DE, #FFD9A0 }
+    layer main {
+        color = gradient(dawn, clamp(length(centered_uv) * 0.75, 0.0, 1.0));
+    }
+    export "radial.png";
+}

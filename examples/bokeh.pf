@@ -1,0 +1,16 @@
+scene "Luxury Bokeh" {
+    resolution 1280 x 720;
+    seed 2024;
+    background #12081F;
+    layer orbs {
+        blend additive;
+        var light = 0.0;
+        for i in 0..24 {
+            let center = vec2(random(vec2(float(i), 1.0), seed) * 3.2 - 1.6, random(vec2(float(i), 2.0), seed) * 1.8 - 0.9);
+            let radius = 0.06 + random(vec2(float(i), 3.0), seed) * 0.16;
+            light += exp(-length(centered_uv - center) / radius) * 0.35;
+        }
+        color = mix(#3A1C71, #FFD98A, clamp(light, 0.0, 1.0)) * light;
+    }
+    export "bokeh.png";
+}

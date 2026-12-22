@@ -1,0 +1,15 @@
+scene "Digital Grid" {
+    resolution 1280 x 720;
+    background #04060F;
+    layer grid {
+        let p = centered_uv;
+        let horizon = 0.12;
+        let depth = 1.0 / max(horizon - p.y, 0.02);
+        let gx = abs(fract(p.x * depth * 0.55) - 0.5);
+        let gy = abs(fract(depth * 0.45) - 0.5);
+        let line = exp(-min(gx, gy) * 28.0);
+        let mask = step(p.y, horizon);
+        color = mix(#04060F, #00E5FF, line * mask) + mix(#1A0533, #FF2E88, uv.y) * (1.0 - mask) * 0.7;
+    }
+    export "grid.png";
+}

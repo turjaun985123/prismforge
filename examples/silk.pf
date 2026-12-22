@@ -1,0 +1,11 @@
+scene "Emerald Silk" {
+    resolution 1280 x 720;
+    seed 31;
+    layer silk {
+        let p = centered_uv;
+        let fold = sin(p.x * 6.0 + fbm(p * 2.0, octaves: 5) * 7.0);
+        let sheen = pow(clamp(fold * 0.5 + 0.5, 0.0, 1.0), 3.0);
+        color = mix(#03251C, #2EE6A8, sheen);
+    }
+    export "silk.png";
+}

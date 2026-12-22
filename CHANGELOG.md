@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 — PrismForge V2 Milestone 4 (layers and geometry)
+
+- Multiple layers with 9 blend modes + opacity + per-pixel alpha,
+  background declaration, duplicate-layer validation
+- SDF library (sd_circle/box/ring/segment, union/intersection/
+  difference/smooth-union) and vector shapes (circle, rectangle,
+  ring, line) compiled to antialiased SDF layers
+- 25 working examples, all compiled and rendered in CI
+
 ## 0.11.0 — PrismForge V2 Milestone 3 (professional toolchain)
 
 - Optimizer: constant folding + dead-code elimination, -O0..-O3,

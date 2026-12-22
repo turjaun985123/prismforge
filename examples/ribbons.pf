@@ -1,0 +1,14 @@
+scene "Flowing Ribbons" {
+    resolution 1280 x 720;
+    background #0D0D17;
+    layer ribbons {
+        var total = 0.0;
+        for i in 0..5 {
+            let offset = float(i) * 0.22 - 0.44;
+            let wave = sin(centered_uv.x * 2.4 + float(i) * 1.7) * 0.16;
+            total += exp(-abs(centered_uv.y - offset - wave) * 16.0);
+        }
+        color = mix(#0D0D17, #FFB347, clamp(total, 0.0, 1.0));
+    }
+    export "ribbons.png";
+}

@@ -1,0 +1,8 @@
+scene "Holographic Gradient" {
+    resolution 1280 x 720;
+    layer holo {
+        let hue = fract(uv.x * 0.7 + uv.y * 0.5 + fbm(centered_uv * 3.0, octaves: 4) * 0.35);
+        color = hsv(hue, 0.55, 0.95);
+    }
+    export "holo.png";
+}

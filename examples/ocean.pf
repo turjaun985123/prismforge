@@ -1,0 +1,10 @@
+scene "Ocean Waves" {
+    resolution 1280 x 720;
+    seed 12;
+    layer sea {
+        let p = vec2(uv.x * 6.0, uv.y * 3.0);
+        let n = fbm(p + vec2(fbm(p, octaves: 4)), octaves: 6);
+        color = mix(#04263B, #3EC6E0, clamp(n + uv.y * 0.25, 0.0, 1.0));
+    }
+    export "ocean.png";
+}
