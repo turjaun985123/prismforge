@@ -1932,7 +1932,7 @@ impl<'a> Parser<'a> {
         if decl.path.is_some() == decl.procedural.is_some() {
             return Err(self.error(
                 Span::default(),
-                "texture needs exactly one of `path "...";` or `procedural checker|gradient|noise;`",
+                "texture needs exactly one of path or procedural checker|gradient|noise",
             ));
         }
         Ok(decl)
@@ -9295,82 +9295,6 @@ fn decode_v3(data: &[u8]) -> Result<Program> {
     if r.pos != body.len() {
         bail!("trailing bytes in .pfc file");
     }
-    let textures = {
-        match sections.get(&16) {
-            None => {
-                if declared_textures > 0 {
-                    bail!("error[E0801]: .pfc v4 declares textures but has no texture section");
-                }
-                Vec::new()
-            }
-            Some(bytes) => {
-                let mut r = Reader { data: bytes, pos: 0 };
-                let count = r.count(bl::MAX_TEXTURES, 27, "textures")?;
-                if count != declared_textures {
-                    bail!("error[E0801]: .pfc v4 texture count disagrees with resources");
-                }
-                let mut textures = Vec::with_capacity(count);
-                for _ in 0..count {
-                    let name = text(r.u32()?)?;
-                    let path_text = text(r.u32()?)?;
-                    let procedural_text = text(r.u32()?)?;
-                    let color_space = match r.u8()? {
-                        0 => TextureColorSpace::Srgb,
-                        1 => TextureColorSpace::Linear,
-                        other => bail!("error[E0801]: invalid texture color space {other}"),
-                    };
-                    let filter = match r.u8()? {
-                        0 => TextureFilter::Nearest,
-                        1 => TextureFilter::Linear,
-                        other => bail!("error[E0801]: invalid texture filter {other}"),
-                    };
-                    let wrap = match r.u8()? {
-                        0 => TextureWrap::Clamp,
-                        1 => TextureWrap::Repeat,
-                        2 => TextureWrap::Mirror,
-                        other => bail!("error[E0801]: invalid texture wrap {other}"),
-                    };
-                    let width = r.u32()?;
-                    let height = r.u32()?;
-                    if width > 4096
-                        || height > 4096
-                        || u64::from(width) * u64::from(height) > 16_777_216
-                    {
-                        bail!("error[E0801]: texture dimensions {width}x{height} exceed limits");
-                    }
-                    let pixel_count = r.count(16_777_216, 16, "texture pixels")?;
-                    if pixel_count as u64 != u64::from(width) * u64::from(height) {
-                        bail!("error[E0801]: texture pixel count disagrees with dimensions");
-                    }
-                    let mut pixels = Vec::with_capacity(pixel_count);
-                    for _ in 0..pixel_count {
-                        pixels.push(r.f32s::<4>()?);
-                    }
-                    textures.push(TextureResource {
-                        name,
-                        path: if path_text.is_empty() {
-                            None
-                        } else {
-                            Some(path_text)
-                        },
-                        procedural: if procedural_text.is_empty() {
-                            None
-                        } else {
-                            Some(procedural_text)
-                        },
-                        color_space,
-                        filter,
-                        wrap,
-                        width,
-                        height,
-                        pixels,
-                    });
-                }
-                r.done("textures")?;
-                textures
-            }
-        }
-    };
     let program = Program {
         name,
         width,
@@ -10951,6 +10875,82 @@ fn decode_v4(data: &[u8]) -> Result<Program> {
         }
         r.done("debug")?;
         entries
+    };
+    let textures = {
+        match sections.get(&16) {
+            None => {
+                if declared_textures > 0 {
+                    bail!("error[E0801]: .pfc v4 declares textures but has no texture section");
+                }
+                Vec::new()
+            }
+            Some(bytes) => {
+                let mut r = Reader { data: bytes, pos: 0 };
+                let count = r.count(bl::MAX_TEXTURES, 27, "textures")?;
+                if count != declared_textures {
+                    bail!("error[E0801]: .pfc v4 texture count disagrees with resources");
+                }
+                let mut textures = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let name = text(r.u32()?)?;
+                    let path_text = text(r.u32()?)?;
+                    let procedural_text = text(r.u32()?)?;
+                    let color_space = match r.u8()? {
+                        0 => TextureColorSpace::Srgb,
+                        1 => TextureColorSpace::Linear,
+                        other => bail!("error[E0801]: invalid texture color space {other}"),
+                    };
+                    let filter = match r.u8()? {
+                        0 => TextureFilter::Nearest,
+                        1 => TextureFilter::Linear,
+                        other => bail!("error[E0801]: invalid texture filter {other}"),
+                    };
+                    let wrap = match r.u8()? {
+                        0 => TextureWrap::Clamp,
+                        1 => TextureWrap::Repeat,
+                        2 => TextureWrap::Mirror,
+                        other => bail!("error[E0801]: invalid texture wrap {other}"),
+                    };
+                    let width = r.u32()?;
+                    let height = r.u32()?;
+                    if width > 4096
+                        || height > 4096
+                        || u64::from(width) * u64::from(height) > 16_777_216
+                    {
+                        bail!("error[E0801]: texture dimensions {width}x{height} exceed limits");
+                    }
+                    let pixel_count = r.count(16_777_216, 16, "texture pixels")?;
+                    if pixel_count as u64 != u64::from(width) * u64::from(height) {
+                        bail!("error[E0801]: texture pixel count disagrees with dimensions");
+                    }
+                    let mut pixels = Vec::with_capacity(pixel_count);
+                    for _ in 0..pixel_count {
+                        pixels.push(r.f32s::<4>()?);
+                    }
+                    textures.push(TextureResource {
+                        name,
+                        path: if path_text.is_empty() {
+                            None
+                        } else {
+                            Some(path_text)
+                        },
+                        procedural: if procedural_text.is_empty() {
+                            None
+                        } else {
+                            Some(procedural_text)
+                        },
+                        color_space,
+                        filter,
+                        wrap,
+                        width,
+                        height,
+                        pixels,
+                    });
+                }
+                r.done("textures")?;
+                textures
+            }
+        }
     };
     let program = Program {
         name,
@@ -12933,6 +12933,9 @@ fn emit_wgsl_layer(body: &mut String, program: &Program, layer: &Layer) -> Resul
                 reg(uv_reg),
                 reg(out)
             )),
+            Instr::SampleTexture(..) => {
+                bail!("WGSL backend does not support texture resources yet; use cpu/jit or auto")
+            }
             Instr::Jump(target) => body.push_str(&format!("pc = {target}u;\n")),
             Instr::JumpIfFalse(r, target) => body.push_str(&format!(
                 "pc = select({target}u, {next}u, {}.x != 0.0);\n",
