@@ -16395,7 +16395,6 @@ scene "LoopPalette" {
     }
 
     #[test]
-    #[test]
     fn length_and_distance_use_z_for_vec3() {
         // The length/distance builtins are legacy xy forms; the
         // typed frontend lowers vec3 length/distance via dot so
