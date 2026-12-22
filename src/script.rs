@@ -4001,7 +4001,7 @@ fn call_builtin_id(seed: u64, id: u8, args: &[[f32; 4]; 4], argc: usize) -> Valu
                 v: [a[0] / len, a[1] / len, a[2] / len, 0.0],
             }
         }
-        6 | 20 /* mix */ => | lerp Value {
+        6 | 20 /* mix | lerp */ => Value {
             v: [
                 a[0] + (b[0] - a[0]) * c[0],
                 a[1] + (b[1] - a[1]) * c[0],
