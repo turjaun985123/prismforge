@@ -2205,7 +2205,7 @@ pub fn app_spec() -> AppSpec<IdeState> {
             "PrismForge IDE",
             (1600.0, 1000.0),
             IdeState::new,
-            |state, cx| view::view(state, cx),
+            view::view,
         )
     }
 }
