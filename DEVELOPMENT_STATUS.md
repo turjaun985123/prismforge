@@ -117,6 +117,31 @@ pair exists for the inlining change itself (the PR1 JIT bench ran
 on a Xeon 6975P-C), so no inlining speedup is claimed from
 cross-CPU numbers. 3D entries remain JIT-unavailable.
 
+### PR4 CFG optimizer + distinct O-levels
+CFG/basic-block optimizer with per-pass verifier rollback. O0
+identity/validation; O1 copy-prop + constant folding +
+algebraic simplification (exact identities only) + branch
+simplification; O2 + SCCP (executable edges), unreachable-block
+elimination, CSE, branch-aware CFG-liveness DCE, texture
+programs included; O3 + small constant-loop unrolling (<=8
+trips) and register compaction. `optimize-report` CLI +
+`ir --optimized -O`. O0-O3 bit-identical pixels asserted on
+branch/loop/palette/param/texture/example corpus and in CI
+bench (O0 vs O3 hash equality per entry).
+
+Measured same-runner O0 vs O3 (ci-script run 51027915396,
+256x144, median of 5, threads=4): tiny 13->11 instrs,
+0.780->0.725 ms (1.07x); stress 472->306, 63.482->60.844 ms
+(1.04x, optimize 5.745 ms); first 16->16, 1.182->1.085 ms
+(1.09x); aurora 71->118 (unrolling grows code), 9.346->8.505 ms
+(1.10x); marble 21->19, 2.706->2.696 ms (1.00x). Honest read vs
+the V3 2x goal: the optimizer alone is ~1.0-1.1x on this corpus;
+combined with PR2's 1.22x geomean the VM is still short of 2x —
+the remaining gap is the P2 work (predecoded instructions,
+superinstructions, register liveness allocation, SIMD), not
+more folding. Optimize cost is small except stress (SCCP/CSE
+over 472 instrs).
+
 ## V1 (complete, CI-verified)
 100 procedural generators, 50 palettes, batch/resume/similarity,
 contact sheets, metadata, SDF ray marching, formats

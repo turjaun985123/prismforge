@@ -2889,8 +2889,8 @@ fn build_cfg(instrs: &[Instr]) -> (Vec<CfgBlock>, Vec<usize>) {
     let mut blocks: Vec<CfgBlock> = Vec::new();
     for (index, start) in starts.iter().enumerate() {
         let end = starts.get(index + 1).copied().unwrap_or(instrs.len());
-        for pc in *start..end {
-            block_of_pc[pc] = index;
+        for slot in &mut block_of_pc[*start..end] {
+            *slot = index;
         }
         blocks.push(CfgBlock {
             start: *start,
@@ -2898,8 +2898,8 @@ fn build_cfg(instrs: &[Instr]) -> (Vec<CfgBlock>, Vec<usize>) {
             succs: Vec::new(),
         });
     }
-    for index in 0..blocks.len() {
-        let (start, end) = (blocks[index].start, blocks[index].end);
+    for block in blocks.iter_mut() {
+        let (start, end) = (block.start, block.end);
         let mut succs = Vec::new();
         if end > start {
             match instrs[end - 1] {
@@ -2925,7 +2925,7 @@ fn build_cfg(instrs: &[Instr]) -> (Vec<CfgBlock>, Vec<usize>) {
         }
         succs.sort_unstable();
         succs.dedup();
-        blocks[index].succs = succs;
+        block.succs = succs;
     }
     (blocks, block_of_pc)
 }
@@ -2944,8 +2944,8 @@ fn compact_instrs(instrs: &[Instr], keep: &[bool]) -> Vec<Instr> {
     new_pc[instrs.len()] = next;
     // A jump to a removed instruction lands on the next kept one.
     let mut following = next;
-    for pc in (0..instrs.len()).rev() {
-        if keep[pc] {
+    for (pc, kept) in keep.iter().enumerate().rev() {
+        if *kept {
             following = new_pc[pc];
         } else {
             new_pc[pc] = following;
@@ -3178,11 +3178,11 @@ fn leaders_of(instrs: &[Instr]) -> HashSet<usize> {
 }
 
 /// O1: block-local copy propagation.
-fn pass_copy_prop(instrs: &mut Vec<Instr>) -> usize {
+fn pass_copy_prop(instrs: &mut [Instr]) -> usize {
     let leaders = leaders_of(instrs);
     let mut copies: HashMap<u16, u16> = HashMap::new();
     let mut changed = 0usize;
-    for pc in 0..instrs.len() {
+    for (pc, instr) in instrs.iter_mut().enumerate() {
         if leaders.contains(&pc) {
             copies.clear();
         }
@@ -3196,15 +3196,15 @@ fn pass_copy_prop(instrs: &mut Vec<Instr>) -> usize {
             }
             reg
         };
-        let before = format!("{:?}", instrs[pc]);
+        let before = format!("{:?}", instr);
         let snapshot = copies.clone();
-        rewrite_sources(&mut instrs[pc], &|reg| resolve(&snapshot, reg));
-        if format!("{:?}", instrs[pc]) != before {
+        rewrite_sources(instr, &|reg| resolve(&snapshot, reg));
+        if format!("{:?}", instr) != before {
             changed += 1;
         }
-        if let Some(dest) = instr_dest(instrs[pc]) {
+        if let Some(dest) = instr_dest(*instr) {
             copies.retain(|key, value| *key != dest && *value != dest);
-            if let Instr::Move(out, src) = instrs[pc]
+            if let Instr::Move(out, src) = *instr
                 && out != src
             {
                 copies.insert(out, src);
@@ -3216,16 +3216,17 @@ fn pass_copy_prop(instrs: &mut Vec<Instr>) -> usize {
 
 /// O1: block-local constant folding + typed algebraic
 /// simplification (exact identities only).
-fn pass_const_fold(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
+fn pass_const_fold(instrs: &mut [Instr], registers: u16, seed: u64) -> usize {
     let leaders = leaders_of(instrs);
     let mut state = vec![Lattice::Over; registers.max(1) as usize];
     let mut changed = 0usize;
-    for pc in 0..instrs.len() {
+    for (pc, instr) in instrs.iter_mut().enumerate() {
         if leaders.contains(&pc) {
             state.iter_mut().for_each(|slot| *slot = Lattice::Over);
         }
+        let _ = pc;
         // Algebraic identities with one block-local constant.
-        let algebraic = match instrs[pc] {
+        let algebraic = match *instr {
             Instr::Mul(out, a, b) | Instr::Div(out, a, b) => {
                 // Scalar constants only: a vector constant whose
                 // lane 0 is 1.0 is not a multiplicative identity.
@@ -3235,11 +3236,11 @@ fn pass_const_fold(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize 
                 };
                 if const_of(b) == Some(1.0) {
                     Some(Instr::Move(out, a))
-                } else if matches!(instrs[pc], Instr::Mul(..)) && const_of(a) == Some(1.0) {
+                } else if matches!(*instr, Instr::Mul(..)) && const_of(a) == Some(1.0) {
                     Some(Instr::Move(out, b))
-                } else if matches!(instrs[pc], Instr::Mul(..)) && const_of(b) == Some(-1.0) {
+                } else if matches!(*instr, Instr::Mul(..)) && const_of(b) == Some(-1.0) {
                     Some(Instr::Neg(out, a))
-                } else if matches!(instrs[pc], Instr::Mul(..)) && const_of(a) == Some(-1.0) {
+                } else if matches!(*instr, Instr::Mul(..)) && const_of(a) == Some(-1.0) {
                     Some(Instr::Neg(out, b))
                 } else {
                     None
@@ -3270,16 +3271,16 @@ fn pass_const_fold(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize 
             _ => None,
         };
         if let Some(replacement) = algebraic {
-            instrs[pc] = replacement;
+            *instr = replacement;
             changed += 1;
         }
-        if let Some(result) = eval_const(instrs[pc], &state, seed) {
+        if let Some(result) = eval_const(*instr, &state, seed) {
             if let Lattice::Const(value) = result
-                && fold_to_const(&mut instrs[pc], value)
+                && fold_to_const(instr, value)
             {
                 changed += 1;
             }
-            if let Some(dest) = instr_dest(instrs[pc])
+            if let Some(dest) = instr_dest(*instr)
                 && (dest as usize) < state.len()
             {
                 state[dest as usize] = result;
@@ -3296,33 +3297,33 @@ fn pass_branch_simplify(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> u
     let mut state = vec![Lattice::Over; registers.max(1) as usize];
     let mut keep = vec![true; instrs.len()];
     let mut changed = 0usize;
-    for pc in 0..instrs.len() {
+    for (pc, (instr, keep_slot)) in instrs.iter_mut().zip(keep.iter_mut()).enumerate() {
         if leaders.contains(&pc) {
             state.iter_mut().for_each(|slot| *slot = Lattice::Over);
         }
-        match instrs[pc] {
+        match *instr {
             Instr::Jump(target) if target as usize == pc + 1 => {
-                keep[pc] = false;
+                *keep_slot = false;
                 changed += 1;
             }
             Instr::JumpIfFalse(reg, target) => {
                 if let Some(Lattice::Const(value)) = state.get(reg as usize) {
                     if value.scalar() == 0.0 {
                         if target as usize == pc + 1 {
-                            keep[pc] = false;
+                            *keep_slot = false;
                         } else {
-                            instrs[pc] = Instr::Jump(target);
+                            *instr = Instr::Jump(target);
                         }
                     } else {
-                        keep[pc] = false;
+                        *keep_slot = false;
                     }
                     changed += 1;
                 }
             }
             _ => {}
         }
-        if let Some(result) = eval_const(instrs[pc], &state, seed)
-            && let Some(dest) = instr_dest(instrs[pc])
+        if let Some(result) = eval_const(*instr, &state, seed)
+            && let Some(dest) = instr_dest(*instr)
             && (dest as usize) < state.len()
         {
             state[dest as usize] = result;
@@ -3507,16 +3508,16 @@ fn pass_unreachable(instrs: &mut Vec<Instr>) -> usize {
 /// O2: block-local common subexpression elimination. Pure
 /// instructions only; deterministic builtins (incl. random/noise,
 /// whose result is a pure function of args + seed) may be shared.
-fn pass_cse(instrs: &mut Vec<Instr>) -> usize {
+fn pass_cse(instrs: &mut [Instr]) -> usize {
     let leaders = leaders_of(instrs);
     // key -> (dest register, source registers)
     let mut available: HashMap<String, (u16, Vec<u16>)> = HashMap::new();
     let mut changed = 0usize;
-    for pc in 0..instrs.len() {
+    for (pc, slot) in instrs.iter_mut().enumerate() {
         if leaders.contains(&pc) {
             available.clear();
         }
-        let instr = instrs[pc];
+        let instr = *slot;
         if is_side_effect(instr) {
             continue;
         }
@@ -3532,7 +3533,7 @@ fn pass_cse(instrs: &mut Vec<Instr>) -> usize {
         if let Some(previous) = available.get(&key).map(|(reg, _)| *reg)
             && previous != dest
         {
-            instrs[pc] = Instr::Move(dest, previous);
+            *slot = Instr::Move(dest, previous);
             changed += 1;
             replaced = true;
         }
@@ -3796,10 +3797,10 @@ fn pass_unroll(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
         for instr in &instrs[exit..] {
             let mut instr = *instr;
             match &mut instr {
-                Instr::Jump(target) | Instr::JumpIfFalse(_, target) => {
-                    if (*target as usize) >= exit {
-                        *target = (*target as i64 + delta) as u32;
-                    }
+                Instr::Jump(target) | Instr::JumpIfFalse(_, target)
+                    if (*target as usize) >= exit =>
+                {
+                    *target = (*target as i64 + delta) as u32;
                 }
                 _ => {}
             }
@@ -3809,10 +3810,10 @@ fn pass_unroll(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
         // targeting head stays (fallthrough into unrolled body).
         for instr in &mut next[..head] {
             match instr {
-                Instr::Jump(target) | Instr::JumpIfFalse(_, target) => {
-                    if (*target as usize) >= exit {
-                        *target = (*target as i64 + delta) as u32;
-                    }
+                Instr::Jump(target) | Instr::JumpIfFalse(_, target)
+                    if (*target as usize) >= exit =>
+                {
+                    *target = (*target as i64 + delta) as u32;
                 }
                 _ => {}
             }
@@ -3830,7 +3831,7 @@ fn pass_unroll(instrs: &mut Vec<Instr>, registers: u16, seed: u64) -> usize {
 
 /// O3: dense register renumbering (register reuse/compaction):
 /// only registers that appear in the final program keep slots.
-fn pass_register_compaction(instrs: &mut Vec<Instr>, registers: &mut u16) -> usize {
+fn pass_register_compaction(instrs: &mut [Instr], registers: &mut u16) -> usize {
     let mut used: Vec<u16> = Vec::new();
     for instr in instrs.iter() {
         if let Some(dest) = instr_dest(*instr)
