@@ -64,6 +64,38 @@ Field: sample_field(uv) for simulation declarations
 - 3D: `camera`, `environment`, `plane|sphere|box|cylinder|torus`,
   `area_light|point_light`, `material` assignment; ray-marched SDF
   with soft shadows and specular
+- Materials: `base_color`, `emissive`, `metallic`, `roughness`,
+  `ior` (1..3, glass ~1.5), `transmission` (0..1; refraction
+  through closed objects, Fresnel-blended), and a procedural
+  `texture {}` block evaluated per surface point:
+
+  ```prismscript
+  material marble {
+      base_color #EDEAE2; roughness 0.3;
+      texture {
+          let vein = exp(-abs(sin((surface_uv.x * 5.0
+              + fbm(surface_uv * 4.0, 4) * 4.5) * 3.14159)) * 4.0);
+          albedo = mix(#EDEAE2, #2E3440, vein * 0.85);
+          height = vein;              // bump (normal tilt)
+          roughness = 0.2 + vein * 0.4;
+          // metallic = ...;          // also available
+      }
+  }
+  ```
+
+  Texture inputs: `surface_uv` (plane: world XZ units; sphere:
+  spherical 0..1 with a back seam; box/cylinder/torus:
+  dominant-axis projection of local position), `surface_pos`
+  (vec3 world), `surface_normal` (vec3); `uv` aliases
+  `surface_uv`. Outputs: `albedo = color;`, `height = float;`,
+  `roughness = float;`, `metallic = float;` (at least one
+  required). User functions, consts, params and palettes are in
+  scope, same as layers.
+- Camera depth of field: `camera { aperture 0.22;
+  focus_distance 5.5; }` plus `render { samples 16; }`
+  (aperture is lens radius in world units, 0 = pinhole;
+  focus_distance 0 = distance to target; samples default 16 when
+  aperture > 0, max 64; deterministic per-pixel jitter)
 
 ## Effects
 exposure, contrast, saturation, vignette, bloom, grain — applied in

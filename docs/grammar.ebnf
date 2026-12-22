@@ -5,6 +5,12 @@ param          = ident ":" type ;
 param_decl     = "param" ident ":" type "=" expr [ "range" "(" number "," number ")" ] ";" ;
 const_decl     = "const" ident [ ":" type ] "=" expr ";" ;
 material       = "material" ident "{" { material_prop } "}" ;
+material_prop  = "base_color" color ";" | "emissive" color ";"
+               | "metallic" number ";" | "roughness" number ";"
+               | "ior" number ";" | "transmission" number ";"
+               | "texture" block ;
+texture_output = ("albedo" | "height" | "roughness" | "metallic")
+                 "=" expr ";" ;  (* only inside material texture *)
 scene          = "scene" string "{" { scene_item } "}" ;
 scene_item     = resolution | seed | background | palette | layer | shape
                | effects | export | metadata | particles | simulation
@@ -21,7 +27,7 @@ metadata       = "metadata" "{" { ident ( string | "[" { string } "]" | ident ) 
 particles      = "particles" ident "{" { ident ( number | color ) ";" } "}" ;
 simulation     = "simulation" ident "{" { sim_prop } "}" ;
 statement      = let | var | assignment | color_assign | alpha_assign
-               | if_stmt | for_stmt | return_stmt ;
+               | texture_output | if_stmt | for_stmt | return_stmt ;
 let            = "let" ident [ ":" type ] "=" expr ";" ;
 var            = "var" ident [ ":" type ] "=" expr ";" ;
 assignment     = ident ("="|"+="|"-="|"*="|"/=") expr ";" ;
@@ -41,3 +47,7 @@ primary        = number | color | "true" | "false" | ident
                | ident "(" [ arg { "," arg } ] ")" | "(" expr ")" ;
 arg            = [ ident ":" ] expr ;
 type           = "float" | "int" | "bool" | "vec2" | "vec3" | "color" ;
+camera         = "camera" "{" { "position" vec3 ";" | "target" vec3 ";"
+               | "focal_length" number ";" | "aperture" number ";"
+               | "focus_distance" number ";" } "}" ;
+render_block   = "render" "{" { "samples" number ";" } "}" ;

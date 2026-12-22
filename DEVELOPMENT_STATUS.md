@@ -25,10 +25,20 @@ contact sheets, metadata, SDF ray marching, formats
   in explicit GPU mode; auto mode falls back with a message.
 - Functions are inlined; recursion rejected; return inside nested
   blocks works via return slot.
-- Material texture blocks are parsed but not yet shaded; materials
-  shade via base_color/metallic/roughness/emissive.
-- 3D is ray-marched SDF (no triangle meshes, no refraction/DOF).
-- LSP is minimal (diagnostics + hover), not full-featured.
+- Material textures shade per surface point (albedo/height bump/
+  roughness/metallic outputs, surface_uv/surface_pos/surface_normal
+  inputs); bump is a normal tilt from finite-differenced height,
+  not displacement, and sphere UVs have a seam at the back.
+- Refraction (ior/transmission) bends rays through closed SDF
+  objects with Snell at entry/exit and Fresnel blending; it is a
+  single-bounce approximation: no caustics, no dispersion, no
+  absorption beyond a base-color tint, transmissive objects dim
+  shadows instead of focusing light, and open surfaces (plane)
+  never exit so they stay opaque.
+- Depth of field (camera aperture/focus_distance, render samples)
+  is jittered lens sampling, deterministic per pixel; sample count
+  is the quality knob (default 16 when aperture > 0).
+- 3D is ray-marched SDF (no triangle meshes).
 - Studio is a web page served by `prismforge serve`, not a desktop app.
 - JIT backend not implemented; VM + GPU are the backends.
 - Real-GPU (Vega 7) speed/appearance verdict remains the user's;

@@ -1,0 +1,42 @@
+material marble {
+    base_color #EDEAE2;
+    roughness 0.3;
+    texture {
+        let n = fbm(surface_uv * vec2(7.0, 3.5), 5);
+        let vein = exp(-abs(sin((surface_uv.x * 5.0 + n * 4.5) * 3.14159)) * 4.0);
+        let cloud = fbm(surface_uv * vec2(3.0, 2.0) + vec2(4.7, 1.3), 4);
+        albedo = mix(mix(#EDEAE2, #C9CDD6, cloud * 0.55), #2E3440, vein * 0.85);
+        height = vein * 0.7 + cloud * 0.25;
+        roughness = 0.22 + vein * 0.35;
+    }
+}
+material marble_floor {
+    base_color #DDD8CC;
+    roughness 0.45;
+    texture {
+        let p = surface_uv * 0.32;
+        let n = fbm(p * 2.2, 5);
+        let vein = exp(-abs(sin((p.x * 2.4 + p.y * 0.8 + n * 4.0) * 3.14159)) * 4.5);
+        albedo = mix(#DDD8CC, #4A5058, vein * 0.75);
+        height = vein * 0.5;
+    }
+}
+material brass {
+    base_color #C9973F;
+    metallic 1.0;
+    roughness 0.28;
+}
+scene "Textured Marble" {
+    resolution 800 x 450;
+    seed 90210;
+    camera { position vec3(0.0, 1.6, 5.2); target vec3(0.0, 0.75, 0.0); focal_length 55.0; }
+    environment { color #EFE9DC; intensity 0.6; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material marble_floor; }
+    cylinder pedestal { position vec3(-0.85, 0.4, 0.0); radius 0.62; height 0.8; material marble; }
+    sphere orb { position vec3(-0.85, 1.42, 0.0); radius 0.62; material marble; }
+    box slab { position vec3(0.95, 0.75, -0.25); size vec3(0.55, 0.75, 0.18); material marble; }
+    torus trim { position vec3(-0.85, 0.82, 0.0); major_radius 0.62; minor_radius 0.035; material brass; }
+    area_light key { position vec3(-3.0, 5.0, 3.5); color #FFF2DB; intensity 14.0; }
+    point_light fill { position vec3(3.5, 2.5, 3.0); color #E8F0FF; intensity 5.0; }
+    export "textured-marble.png";
+}

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Material texture shading: `texture {}` blocks compile to a
+  register program evaluated per surface point with `surface_uv`
+  (plane: world XZ; sphere: spherical 0..1; box/cylinder/torus:
+  dominant-axis projection), `surface_pos` and `surface_normal`
+  inputs; `albedo =`, `height =` (bump via finite-difference normal
+  tilt), `roughness =` and `metallic =` outputs
+- Refraction: material `ior`/`transmission`; Snell entry/exit
+  through closed SDF objects, Fresnel blending, total-internal-
+  reflection fallback, transmissive shadow dimming
+- Depth of field: camera `aperture`/`focus_distance` and
+  `render { samples N; }`; deterministic jittered lens sampling
+  (default 16 samples when aperture > 0)
+- `.pfc` format v3 (camera aperture/focus/samples, material
+  ior/transmission + texture programs; older files rejected by
+  version check, verifier checks texture programs too)
+- Examples: glass-sphere, textured-marble, dof-studio (54 total)
+
 - Full PrismScript LSP (`prismforge lsp`, stdio JSON-RPC): document
   tracking with diagnostics, hover with builtin/user signatures,
   completion (keywords, builtins, user symbols), go-to-definition,

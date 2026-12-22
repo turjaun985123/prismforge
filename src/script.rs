@@ -373,6 +373,9 @@ enum Stmt {
     Assign(String, &'static str, Expr, Span),
     AssignColor(Expr),
     AssignAlpha(Expr),
+    /// Material texture output: "albedo" | "height" | "roughness" |
+    /// "metallic". Only valid inside a material `texture {}` block.
+    AssignOutput(&'static str, Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     For(String, Expr, Expr, Vec<Stmt>, Span),
     Return(Expr),
@@ -423,6 +426,17 @@ pub struct SimSpec {
     pub seed: u64,
 }
 
+/// Compiled material texture program: same register IR as a layer,
+/// evaluated per surface point. Outputs via Instr::StoreOutput
+/// (albedo reuses StoreColor).
+#[derive(Clone, Debug, Default)]
+pub struct TextureProgram {
+    instrs: Vec<Instr>,
+    registers: u16,
+    has_height: bool,
+    has_albedo: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MaterialSpec {
     pub name: String,
@@ -430,6 +444,13 @@ pub struct MaterialSpec {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: [f32; 3],
+    /// Index of refraction for transmission (1.0 = vacuum, glass ~1.5).
+    pub ior: f32,
+    /// 0 = opaque, 1 = fully transmissive (refractive).
+    pub transmission: f32,
+    /// Parsed `texture {}` statements, compiled in compile_ast.
+    texture_stmts: Vec<Stmt>,
+    pub texture: Option<TextureProgram>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -454,6 +475,13 @@ pub struct Scene3d {
     pub camera_pos: [f32; 3],
     pub camera_target: [f32; 3],
     pub focal: f32,
+    /// Lens radius in world units; 0 = pinhole (no depth of field).
+    pub aperture: f32,
+    /// Distance to the focal plane; 0 = distance to camera target.
+    pub focus_distance: f32,
+    /// Samples per pixel for depth of field; 0 = default (16 when
+    /// aperture > 0, else 1).
+    pub samples: u32,
     pub env_color: [f32; 3],
     pub env_intensity: f32,
     pub objects: Vec<Object3d>,
@@ -739,6 +767,8 @@ impl<'a> Parser<'a> {
             metallic: 0.0,
             roughness: 0.4,
             emissive: [0.0; 3],
+            ior: 1.5,
+            ..Default::default()
         };
         self.expect_symbol('{')?;
         while !self.accept_symbol('}') {
@@ -748,7 +778,11 @@ impl<'a> Parser<'a> {
                 "emissive" => material.emissive = self.parse_color_value()?,
                 "metallic" => material.metallic = self.parse_number()?,
                 "roughness" => material.roughness = self.parse_number()?,
-                "texture" => self.skip_block()?,
+                "ior" => material.ior = self.parse_number()?.clamp(1.0, 3.0),
+                "transmission" => {
+                    material.transmission = self.parse_number()?.clamp(0.0, 1.0)
+                }
+                "texture" => material.texture_stmts = self.parse_block()?,
                 other => {
                     return Err(self.error(span, &format!("unknown material property '{other}'")));
                 }
@@ -1166,6 +1200,16 @@ impl<'a> Parser<'a> {
                         "position" => scene3d.camera_pos = self.parse_vec3_value()?,
                         "target" => scene3d.camera_target = self.parse_vec3_value()?,
                         "focal_length" => scene3d.focal = self.parse_number()?,
+                        "aperture" => {
+                            scene3d.aperture = self.parse_number()?.clamp(0.0, 2.0)
+                        }
+                        "focus_distance" => {
+                            scene3d.focus_distance = self.parse_number()?.max(0.0)
+                        }
+                        "samples" => {
+                            scene3d.samples =
+                                self.parse_number()?.clamp(0.0, 64.0) as u32
+                        }
                         "color" => scene3d.env_color = self.parse_color_value()?,
                         "intensity" => scene3d.env_intensity = self.parse_number()?,
                         _ => {
@@ -1257,6 +1301,20 @@ impl<'a> Parser<'a> {
                 let expr = self.parse_expr(0)?;
                 self.expect_symbol(';')?;
                 Ok(Stmt::AssignAlpha(expr))
+            }
+            "albedo" | "height" | "roughness" | "metallic"
+                if self.peek().kind == TokenKind::Symbol('=') =>
+            {
+                let output: &'static str = match keyword.as_str() {
+                    "albedo" => "albedo",
+                    "height" => "height",
+                    "roughness" => "roughness",
+                    _ => "metallic",
+                };
+                self.expect_symbol('=')?;
+                let expr = self.parse_expr(0)?;
+                self.expect_symbol(';')?;
+                Ok(Stmt::AssignOutput(output, expr))
             }
             "return" => {
                 let expr = self.parse_expr(0)?;
@@ -1549,6 +1607,11 @@ enum Instr {
     JumpIfFalse(u16, u32),
     StoreColor(u16),
     StoreAlpha(u16),
+    /// Material texture scalar output: kind 0=height, 1=roughness,
+    /// 2=metallic. (Albedo reuses StoreColor.)
+    StoreOutput(u8, u16),
+    LoadSurfacePos(u16),
+    LoadSurfaceNormal(u16),
 }
 
 /// Builtin table: (name, min_args, max_args). Order is part of the
@@ -1667,6 +1730,7 @@ struct Compiler<'a> {
     call_stack: Vec<String>,
     return_slot: Option<(u16, Type)>,
     return_jumps: Vec<usize>,
+    texture_mode: bool,
     used_vars: HashSet<String>,
     declared: Vec<(String, Span)>,
 }
@@ -1765,6 +1829,46 @@ impl<'a> Compiler<'a> {
                     return Err(self.error(expr.span, "E0402", "alpha must be a float"));
                 }
                 self.instrs.push(Instr::StoreAlpha(reg));
+                Ok(None)
+            }
+            Stmt::AssignOutput(output, expr) => {
+                if !self.texture_mode {
+                    return Err(self.error(
+                        expr.span,
+                        "E0901",
+                        &format!(
+                            "'{output} =' is only valid inside a material texture block"
+                        ),
+                    ));
+                }
+                let (reg, ty) = self.compile_expr(expr)?;
+                match *output {
+                    "albedo" => {
+                        if ty != Type::Color {
+                            return Err(self.error(
+                                expr.span,
+                                "E0402",
+                                &format!("albedo must be a color, got {}", ty.name()),
+                            ));
+                        }
+                        self.instrs.push(Instr::StoreColor(reg));
+                    }
+                    _ => {
+                        if ty != Type::Float {
+                            return Err(self.error(
+                                expr.span,
+                                "E0402",
+                                &format!("{output} must be a float"),
+                            ));
+                        }
+                        let kind = match *output {
+                            "height" => 0,
+                            "roughness" => 1,
+                            _ => 2,
+                        };
+                        self.instrs.push(Instr::StoreOutput(kind, reg));
+                    }
+                }
                 Ok(None)
             }
             Stmt::Return(expr) => {
@@ -1867,6 +1971,21 @@ impl<'a> Compiler<'a> {
                     let reg = self.alloc();
                     self.instrs.push(Instr::LoadSeed(reg));
                     Ok((reg, Type::Float))
+                }
+                "surface_uv" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadUv(reg));
+                    Ok((reg, Type::Vec2))
+                }
+                "surface_pos" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadSurfacePos(reg));
+                    Ok((reg, Type::Vec3))
+                }
+                "surface_normal" => {
+                    let reg = self.alloc();
+                    self.instrs.push(Instr::LoadSurfaceNormal(reg));
+                    Ok((reg, Type::Vec3))
                 }
                 "pi" => {
                     let reg = self.alloc();
@@ -2206,6 +2325,7 @@ fn compile_ast(
             call_stack: Vec::new(),
             return_slot: None,
             return_jumps: Vec::new(),
+            texture_mode: false,
             used_vars: HashSet::new(),
             declared: Vec::new(),
         };
@@ -2261,6 +2381,91 @@ fn compile_ast(
             instrs: compiler.instrs,
         });
     }
+    // Compile material texture blocks with the same prelude
+    // (consts/params) and function/palette scope as layers.
+    let mut scene3d = scene.scene3d.clone();
+    if let Some(scene3d) = &mut scene3d {
+        for material in &mut scene3d.materials {
+            if material.texture_stmts.is_empty() {
+                continue;
+            }
+            let mut compiler = Compiler {
+                source,
+                instrs: Vec::new(),
+                vars: HashMap::new(),
+                next_reg: 0,
+                functions: &ast.functions,
+                palettes: &scene.palettes,
+                call_stack: Vec::new(),
+                return_slot: None,
+                return_jumps: Vec::new(),
+                texture_mode: true,
+                used_vars: HashSet::new(),
+                declared: Vec::new(),
+            };
+            for (name, expr) in &ast.consts {
+                let (reg, ty) = compiler.compile_expr(expr)?;
+                compiler.vars.insert(name.clone(), (reg, ty, false));
+            }
+            for (info, default) in &ast.params {
+                let (reg, ty) = if let Some(value) = overrides.get(&info.name) {
+                    if let Some(hex) = value.strip_prefix('#') {
+                        let color = LinearRgb::from_hex(&format!("#{hex}"))?;
+                        let reg = compiler.alloc();
+                        compiler
+                            .instrs
+                            .push(Instr::ConstColor(reg, [color.r, color.g, color.b]));
+                        (reg, Type::Color)
+                    } else {
+                        let parsed: f32 = value.parse().map_err(|_| {
+                            anyhow::anyhow!(
+                                "invalid --param value for {}: {value}",
+                                info.name
+                            )
+                        })?;
+                        let reg = compiler.alloc();
+                        compiler.instrs.push(Instr::ConstFloat(reg, parsed));
+                        (reg, Type::Float)
+                    }
+                } else {
+                    compiler.compile_expr(default)?
+                };
+                compiler.vars.insert(info.name.clone(), (reg, ty, false));
+            }
+            compiler.compile_stmts(&material.texture_stmts)?;
+            let has_output = compiler.instrs.iter().any(|i| {
+                matches!(i, Instr::StoreColor(_) | Instr::StoreOutput(..))
+            });
+            if !has_output {
+                bail!(
+                    "error[E0901]: texture of material '{}' never assigns \
+                     albedo, height, roughness or metallic",
+                    material.name
+                );
+            }
+            if compiler.instrs.len() > 100_000 {
+                bail!(
+                    "error[E0801]: texture of material '{}' exceeds \
+                     instruction limit",
+                    material.name
+                );
+            }
+            let has_height = compiler
+                .instrs
+                .iter()
+                .any(|i| matches!(i, Instr::StoreOutput(0, _)));
+            let has_albedo = compiler
+                .instrs
+                .iter()
+                .any(|i| matches!(i, Instr::StoreColor(_)));
+            material.texture = Some(TextureProgram {
+                registers: compiler.next_reg,
+                instrs: compiler.instrs,
+                has_height,
+                has_albedo,
+            });
+        }
+    }
     Ok(Program {
         name: scene.name.clone(),
         width: scene.width,
@@ -2275,7 +2480,7 @@ fn compile_ast(
         metadata: scene.metadata.clone(),
         particles: scene.particles.clone(),
         simulation: scene.simulation.clone(),
-        scene3d: scene.scene3d.clone(),
+        scene3d,
     })
 }
 
@@ -2288,6 +2493,27 @@ pub fn print_ir(program: &Program) -> String {
         program.seed,
         program.layers.len()
     );
+    if let Some(scene) = &program.scene3d {
+        for material in &scene.materials {
+            out.push_str(&format!(
+                "material {} metallic={} roughness={} ior={} transmission={} texture={}\n",
+                material.name,
+                material.metallic,
+                material.roughness,
+                material.ior,
+                material.transmission,
+                material
+                    .texture
+                    .as_ref()
+                    .map_or("none".to_string(), |t| format!(
+                        "{} instrs, {} registers, height={}",
+                        t.instrs.len(),
+                        t.registers,
+                        t.has_height
+                    ))
+            ));
+        }
+    }
     for layer in &program.layers {
         out.push_str(&format!(
             "layer {} blend={} opacity={} registers={}\n",
@@ -2314,6 +2540,7 @@ pub fn lint(source: &str) -> Result<Vec<String>> {
             call_stack: Vec::new(),
             return_slot: None,
             return_jumps: Vec::new(),
+            texture_mode: false,
             used_vars: HashSet::new(),
             declared: Vec::new(),
         };
@@ -2401,10 +2628,13 @@ pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
                 for (i, instr) in layer.instrs.iter().enumerate().rev() {
                     let (dest, sources): (Option<u16>, Vec<u16>) = match *instr {
                         Instr::StoreColor(r) | Instr::StoreAlpha(r) => (None, vec![r]),
+                        Instr::StoreOutput(_, r) => (None, vec![r]),
                         Instr::ConstFloat(r, _)
                         | Instr::ConstColor(r, _)
                         | Instr::LoadUv(r)
                         | Instr::LoadCenteredUv(r)
+                        | Instr::LoadSurfacePos(r)
+                        | Instr::LoadSurfaceNormal(r)
                         | Instr::LoadSeed(r) => (Some(r), vec![]),
                         Instr::Move(a, b)
                         | Instr::Neg(a, b)
@@ -2448,10 +2678,13 @@ pub fn optimize(program: &mut Program, level: u8) -> (usize, usize) {
 }
 
 // ---------------------------------------------------------------------------
-// Bytecode (.pfc) format v2: versioned, checksummed, verified
+// Bytecode (.pfc) format v3: versioned, checksummed, verified.
+// v3 adds camera aperture/focus/samples, material ior/transmission
+// and compiled material texture programs. Older files are rejected
+// by the version check rather than misread.
 // ---------------------------------------------------------------------------
 const MAGIC: &[u8; 4] = b"PFBC";
-const FORMAT_VERSION: u16 = 2;
+const FORMAT_VERSION: u16 = 3;
 
 fn put_str(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&(text.len() as u16).to_le_bytes());
@@ -2528,14 +2761,43 @@ pub fn encode(program: &Program) -> Vec<u8> {
             out.push(1);
             put_f32s(&mut out, &scene.camera_pos);
             put_f32s(&mut out, &scene.camera_target);
-            put_f32s(&mut out, &[scene.focal, scene.env_intensity]);
+            put_f32s(
+                &mut out,
+                &[
+                    scene.focal,
+                    scene.env_intensity,
+                    scene.aperture,
+                    scene.focus_distance,
+                ],
+            );
+            out.extend_from_slice(&scene.samples.to_le_bytes());
             put_f32s(&mut out, &scene.env_color);
             out.push(scene.materials.len() as u8);
             for material in &scene.materials {
                 put_str(&mut out, &material.name);
                 put_f32s(&mut out, &material.base_color);
                 put_f32s(&mut out, &material.emissive);
-                put_f32s(&mut out, &[material.metallic, material.roughness]);
+                put_f32s(
+                    &mut out,
+                    &[
+                        material.metallic,
+                        material.roughness,
+                        material.ior,
+                        material.transmission,
+                    ],
+                );
+                match &material.texture {
+                    None => out.push(0),
+                    Some(texture) => {
+                        out.push(1);
+                        out.extend_from_slice(&texture.registers.to_le_bytes());
+                        out.push(u8::from(texture.has_height) | (u8::from(texture.has_albedo) << 1));
+                        out.extend_from_slice(&(texture.instrs.len() as u32).to_le_bytes());
+                        for instr in &texture.instrs {
+                            encode_instr(&mut out, instr);
+                        }
+                    }
+                }
             }
             out.push(scene.objects.len() as u8);
             for object in &scene.objects {
@@ -2664,6 +2926,19 @@ fn encode_instr(out: &mut Vec<u8>, instr: &Instr) {
         }
         Instr::StoreAlpha(r) => {
             out.push(25);
+            reg(out, r);
+        }
+        Instr::StoreOutput(kind, r) => {
+            out.push(26);
+            out.push(kind);
+            reg(out, r);
+        }
+        Instr::LoadSurfacePos(r) => {
+            out.push(27);
+            reg(out, r);
+        }
+        Instr::LoadSurfaceNormal(r) => {
+            out.push(28);
             reg(out, r);
         }
     }
@@ -2826,7 +3101,16 @@ pub fn decode(data: &[u8]) -> Result<Program> {
     let scene3d = if r.u8()? == 1 {
         let camera_pos = r.f32s::<3>()?;
         let camera_target = r.f32s::<3>()?;
-        let [focal, env_intensity] = r.f32s::<2>()?;
+        let [focal, env_intensity, aperture, focus_distance] = r.f32s::<4>()?;
+        let samples = r.u32()?;
+        if !aperture.is_finite()
+            || !(0.0..=2.0).contains(&aperture)
+            || !focus_distance.is_finite()
+            || focus_distance < 0.0
+            || samples > 64
+        {
+            bail!("error[E0801]: invalid camera aperture/focus/samples in .pfc");
+        }
         let env_color = r.f32s::<3>()?;
         let material_count = r.u8()?;
         let mut materials = Vec::new();
@@ -2834,13 +3118,62 @@ pub fn decode(data: &[u8]) -> Result<Program> {
             let material_name = r.string()?;
             let base_color = r.f32s::<3>()?;
             let emissive = r.f32s::<3>()?;
-            let [metallic, roughness] = r.f32s::<2>()?;
+            let [metallic, roughness, ior, transmission] = r.f32s::<4>()?;
+            if !ior.is_finite()
+                || !(1.0..=3.0).contains(&ior)
+                || !(0.0..=1.0).contains(&transmission)
+            {
+                bail!("error[E0801]: invalid material ior/transmission in .pfc");
+            }
+            let texture = match r.u8()? {
+                0 => None,
+                1 => {
+                    let registers = r.u16()?;
+                    let flags = r.u8()?;
+                    if flags > 3 {
+                        bail!("invalid texture flags in .pfc: {flags}");
+                    }
+                    let has_height = flags & 1 != 0;
+                    let has_albedo = flags & 2 != 0;
+                    let count = r.u32()? as usize;
+                    if registers == 0 || registers > 8192 || count == 0 || count > 100_000 {
+                        bail!(
+                            "error[E0801]: invalid texture program size in .pfc: \
+                             {registers} registers, {count} instructions"
+                        );
+                    }
+                    let mut instrs = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        instrs.push(decode_instr(&mut r)?);
+                    }
+                    // The flags must agree with the program they describe.
+                    let actual_height = instrs
+                        .iter()
+                        .any(|i| matches!(i, Instr::StoreOutput(0, _)));
+                    let actual_albedo =
+                        instrs.iter().any(|i| matches!(i, Instr::StoreColor(_)));
+                    if actual_height != has_height || actual_albedo != has_albedo {
+                        bail!("texture flags disagree with program in .pfc");
+                    }
+                    Some(TextureProgram {
+                        instrs,
+                        registers,
+                        has_height,
+                        has_albedo,
+                    })
+                }
+                other => bail!("invalid texture flag in .pfc: {other}"),
+            };
             materials.push(MaterialSpec {
                 name: material_name,
                 base_color,
                 metallic,
                 roughness,
                 emissive,
+                ior,
+                transmission,
+                texture_stmts: Vec::new(),
+                texture,
             });
         }
         let object_count = r.u8()?;
@@ -2876,6 +3209,9 @@ pub fn decode(data: &[u8]) -> Result<Program> {
             camera_pos,
             camera_target,
             focal,
+            aperture,
+            focus_distance,
+            samples,
             env_color,
             env_intensity,
             objects,
@@ -2977,82 +3313,133 @@ fn decode_instr(r: &mut Reader) -> Result<Instr> {
         23 => Instr::Jump(r.u32()?),
         24 => Instr::JumpIfFalse(r.u16()?, r.u32()?),
         25 => Instr::StoreAlpha(r.u16()?),
+        26 => {
+            let kind = r.u8()?;
+            if kind > 2 {
+                bail!("invalid surface output kind in .pfc: {kind}");
+            }
+            Instr::StoreOutput(kind, r.u16()?)
+        }
+        27 => Instr::LoadSurfacePos(r.u16()?),
+        28 => Instr::LoadSurfaceNormal(r.u16()?),
         other => bail!("invalid opcode in .pfc: {other}"),
     })
 }
 
 fn verify(program: &Program) -> Result<()> {
     for layer in &program.layers {
-        let check = |reg: u16| -> Result<()> {
-            if reg >= layer.registers {
-                bail!(
-                    "register {reg} out of range ({} registers)",
-                    layer.registers
-                );
-            }
-            Ok(())
-        };
-        let mut stores = 0;
-        for instr in &layer.instrs {
-            match *instr {
-                Instr::ConstFloat(r, _)
-                | Instr::ConstColor(r, _)
-                | Instr::LoadUv(r)
-                | Instr::LoadCenteredUv(r)
-                | Instr::LoadSeed(r) => check(r)?,
-                Instr::Move(a, b)
-                | Instr::Neg(a, b)
-                | Instr::Not(a, b)
-                | Instr::Member(a, b, _)
-                | Instr::SampleField(a, b) => {
-                    check(a)?;
-                    check(b)?;
+        verify_instrs(
+            &layer.instrs,
+            layer.registers,
+            program.palettes.len(),
+            false,
+        )?;
+        if !layer
+            .instrs
+            .iter()
+            .any(|i| matches!(i, Instr::StoreColor(_)))
+        {
+            bail!("layer '{}' never stores a color", layer.name);
+        }
+    }
+    if let Some(scene) = &program.scene3d {
+        for material in &scene.materials {
+            if let Some(texture) = &material.texture {
+                verify_instrs(
+                    &texture.instrs,
+                    texture.registers,
+                    program.palettes.len(),
+                    true,
+                )?;
+                if !texture.instrs.iter().any(|i| {
+                    matches!(i, Instr::StoreColor(_) | Instr::StoreOutput(..))
+                }) {
+                    bail!(
+                        "texture of material '{}' never stores an output",
+                        material.name
+                    );
                 }
-                Instr::PaletteSample(a, palette, b) => {
-                    check(a)?;
-                    check(b)?;
-                    if palette as usize >= program.palettes.len() {
-                        bail!("palette index {palette} out of range");
-                    }
-                }
-                Instr::Add(a, b, c)
-                | Instr::Sub(a, b, c)
-                | Instr::Mul(a, b, c)
-                | Instr::Div(a, b, c)
-                | Instr::Mod(a, b, c)
-                | Instr::And(a, b, c)
-                | Instr::Or(a, b, c)
-                | Instr::Cmp(a, _, b, c) => {
-                    check(a)?;
-                    check(b)?;
-                    check(c)?;
-                }
-                Instr::CallBuiltin(out, _, args, argc) => {
-                    check(out)?;
-                    for arg in &args[..argc.min(4) as usize] {
-                        check(*arg)?;
-                    }
-                }
-                Instr::Jump(target) => {
-                    if target as usize > layer.instrs.len() {
-                        bail!("jump target {target} out of range");
-                    }
-                }
-                Instr::JumpIfFalse(r, target) => {
-                    check(r)?;
-                    if target as usize > layer.instrs.len() {
-                        bail!("jump target {target} out of range");
-                    }
-                }
-                Instr::StoreColor(r) => {
-                    check(r)?;
-                    stores += 1;
-                }
-                Instr::StoreAlpha(r) => check(r)?,
             }
         }
-        if stores == 0 {
-            bail!("layer '{}' never stores a color", layer.name);
+    }
+    Ok(())
+}
+
+fn verify_instrs(
+    instrs: &[Instr],
+    registers: u16,
+    palette_count: usize,
+    allow_surface_output: bool,
+) -> Result<()> {
+    let check = |reg: u16| -> Result<()> {
+        if reg >= registers {
+            bail!("register {reg} out of range ({registers} registers)");
+        }
+        Ok(())
+    };
+    for instr in instrs {
+        match *instr {
+            Instr::ConstFloat(r, _)
+            | Instr::ConstColor(r, _)
+            | Instr::LoadUv(r)
+            | Instr::LoadCenteredUv(r)
+            | Instr::LoadSurfacePos(r)
+            | Instr::LoadSurfaceNormal(r)
+            | Instr::LoadSeed(r) => check(r)?,
+            Instr::Move(a, b)
+            | Instr::Neg(a, b)
+            | Instr::Not(a, b)
+            | Instr::Member(a, b, _)
+            | Instr::SampleField(a, b) => {
+                check(a)?;
+                check(b)?;
+            }
+            Instr::PaletteSample(a, palette, b) => {
+                check(a)?;
+                check(b)?;
+                if palette as usize >= palette_count {
+                    bail!("palette index {palette} out of range");
+                }
+            }
+            Instr::Add(a, b, c)
+            | Instr::Sub(a, b, c)
+            | Instr::Mul(a, b, c)
+            | Instr::Div(a, b, c)
+            | Instr::Mod(a, b, c)
+            | Instr::And(a, b, c)
+            | Instr::Or(a, b, c)
+            | Instr::Cmp(a, _, b, c) => {
+                check(a)?;
+                check(b)?;
+                check(c)?;
+            }
+            Instr::CallBuiltin(out, _, args, argc) => {
+                check(out)?;
+                for arg in &args[..argc.min(4) as usize] {
+                    check(*arg)?;
+                }
+            }
+            Instr::Jump(target) => {
+                if target as usize > instrs.len() {
+                    bail!("jump target {target} out of range");
+                }
+            }
+            Instr::JumpIfFalse(r, target) => {
+                check(r)?;
+                if target as usize > instrs.len() {
+                    bail!("jump target {target} out of range");
+                }
+            }
+            Instr::StoreColor(r) | Instr::StoreAlpha(r) => check(r)?,
+            Instr::StoreOutput(kind, r) => {
+                if !allow_surface_output {
+                    bail!("surface output instruction outside a material texture");
+                }
+                if kind > 2 {
+                    bail!("invalid surface output kind: {kind}");
+                }
+                check(r)?;
+            }
         }
     }
     Ok(())
@@ -3139,6 +3526,26 @@ struct ExecContext<'a> {
     field_res: u32,
 }
 
+/// Outputs of one VM run. Layers use color/alpha; material textures
+/// use color (albedo) plus the optional scalar surface outputs.
+#[derive(Clone, Copy, Default)]
+struct ExecOutputs {
+    color: LinearRgb,
+    alpha: f32,
+    height: Option<f32>,
+    roughness: Option<f32>,
+    metallic: Option<f32>,
+}
+
+/// Surface inputs for material texture evaluation. For layers these
+/// are derived from the pixel uv (surface_pos = (u, v, 0)).
+#[derive(Clone, Copy)]
+struct SurfaceInputs {
+    uv: [f32; 2],
+    pos: [f32; 3],
+    normal: [f32; 3],
+}
+
 fn execute_layer(
     ctx: &ExecContext,
     layer: &Layer,
@@ -3147,17 +3554,45 @@ fn execute_layer(
     aspect: f32,
     trace: Option<&mut Vec<String>>,
 ) -> (LinearRgb, f32) {
-    let mut regs = vec![Value::default(); layer.registers as usize];
+    let surface = SurfaceInputs {
+        uv: [u, v],
+        pos: [u, v, 0.0],
+        normal: [0.0, 0.0, 1.0],
+    };
+    let out = execute_instrs(
+        ctx,
+        &layer.instrs,
+        layer.registers,
+        surface,
+        aspect,
+        trace,
+    );
+    (out.color, out.alpha)
+}
+
+fn execute_instrs(
+    ctx: &ExecContext,
+    instrs: &[Instr],
+    registers: u16,
+    surface: SurfaceInputs,
+    aspect: f32,
+    trace: Option<&mut Vec<String>>,
+) -> ExecOutputs {
+    let (u, v) = (surface.uv[0], surface.uv[1]);
+    let mut regs = vec![Value::default(); registers as usize];
     let mut color = LinearRgb::new(0.0, 0.0, 0.0);
     let mut alpha = 1.0f32;
+    let mut height = None;
+    let mut roughness = None;
+    let mut metallic = None;
     let mut pc = 0usize;
     let mut budget = 1_000_000usize;
-    while pc < layer.instrs.len() {
+    while pc < instrs.len() {
         budget -= 1;
         if budget == 0 {
             break;
         }
-        let instr = layer.instrs[pc];
+        let instr = instrs[pc];
         pc += 1;
         match instr {
             Instr::ConstFloat(r, value) => regs[r as usize] = Value::scalar(value),
@@ -3258,6 +3693,29 @@ fn execute_layer(
                 color = LinearRgb::new(c[0], c[1], c[2]);
             }
             Instr::StoreAlpha(r) => alpha = regs[r as usize].v[0].clamp(0.0, 1.0),
+            Instr::StoreOutput(kind, r) => {
+                let value = regs[r as usize].v[0];
+                match kind {
+                    0 => height = Some(value),
+                    1 => roughness = Some(value.clamp(0.0, 1.0)),
+                    _ => metallic = Some(value.clamp(0.0, 1.0)),
+                }
+            }
+            Instr::LoadSurfacePos(r) => {
+                regs[r as usize] = Value {
+                    v: [surface.pos[0], surface.pos[1], surface.pos[2], 0.0],
+                }
+            }
+            Instr::LoadSurfaceNormal(r) => {
+                regs[r as usize] = Value {
+                    v: [
+                        surface.normal[0],
+                        surface.normal[1],
+                        surface.normal[2],
+                        0.0,
+                    ],
+                }
+            }
         }
     }
     if let Some(trace) = trace {
@@ -3268,7 +3726,13 @@ fn execute_layer(
             ));
         }
     }
-    (color, alpha)
+    ExecOutputs {
+        color,
+        alpha,
+        height,
+        roughness,
+        metallic,
+    }
 }
 
 fn binop(regs: &mut [Value], a: u16, b: u16, c: u16, f: impl Fn(f32, f32) -> f32) {
@@ -3605,7 +4069,320 @@ fn scene_distance(scene: &Scene3d, p: V3) -> (f32, usize) {
     best
 }
 
-fn render_scene3d_pixel(scene: &Scene3d, u: f32, v: f32, aspect: f32) -> LinearRgb {
+fn material_of<'a>(scene: &'a Scene3d, object: &Object3d) -> Option<&'a MaterialSpec> {
+    scene.materials.iter().find(|m| m.name == object.material)
+}
+
+fn object_normal(object: &Object3d, point: V3) -> V3 {
+    let eps = 0.002;
+    vnorm([
+        object_distance(object, vadd(point, [eps, 0.0, 0.0]))
+            - object_distance(object, vadd(point, [-eps, 0.0, 0.0])),
+        object_distance(object, vadd(point, [0.0, eps, 0.0]))
+            - object_distance(object, vadd(point, [0.0, -eps, 0.0])),
+        object_distance(object, vadd(point, [0.0, 0.0, eps]))
+            - object_distance(object, vadd(point, [0.0, 0.0, -eps])),
+    ])
+}
+
+/// Documented surface_uv mapping:
+/// - plane: world XZ in world units (texture scale is authored
+///   against scene units, e.g. `floor(surface_uv.x)` = 1-unit cells)
+/// - sphere: spherical, u = longitude/2pi + 0.5, v = polar angle/pi
+///   (both 0..1; seam at the back, -x side)
+/// - box/cylinder/torus: dominant-axis (triplanar-style) projection
+///   of the object-local position, in world units.
+fn surface_uv(object: &Object3d, point: V3, normal: V3) -> [f32; 2] {
+    let q = vsub(point, object.position);
+    match object.kind.as_str() {
+        "plane" => [point[0], point[2]],
+        "sphere" => {
+            let r = vdot(q, q).sqrt().max(1e-6);
+            let u = q[2].atan2(q[0]) / std::f32::consts::TAU + 0.5;
+            let v = (q[1] / r).clamp(-1.0, 1.0).acos() / std::f32::consts::PI;
+            [u, v]
+        }
+        _ => {
+            let (ax, ay, az) = (normal[0].abs(), normal[1].abs(), normal[2].abs());
+            if ay >= ax && ay >= az {
+                [q[0], q[2]]
+            } else if ax >= az {
+                [q[2], q[1]]
+            } else {
+                [q[0], q[1]]
+            }
+        }
+    }
+}
+
+fn eval_texture(
+    ctx: &ExecContext,
+    texture: &TextureProgram,
+    point: V3,
+    normal: V3,
+    uv: [f32; 2],
+) -> ExecOutputs {
+    execute_instrs(
+        ctx,
+        &texture.instrs,
+        texture.registers,
+        SurfaceInputs {
+            uv,
+            pos: point,
+            normal,
+        },
+        1.0,
+        None,
+    )
+}
+
+fn reflect(dir: V3, normal: V3) -> V3 {
+    vsub(dir, vscale(normal, 2.0 * vdot(dir, normal)))
+}
+
+/// Snell refraction. `normal` must oppose `dir`; `eta` is
+/// n_incident / n_transmitted. None on total internal reflection.
+fn refract(dir: V3, normal: V3, eta: f32) -> Option<V3> {
+    let cos_i = -vdot(dir, normal);
+    let k = 1.0 - eta * eta * (1.0 - cos_i * cos_i);
+    if k < 0.0 {
+        None
+    } else {
+        Some(vnorm(vadd(
+            vscale(dir, eta),
+            vscale(normal, eta * cos_i - k.sqrt()),
+        )))
+    }
+}
+
+fn march_scene(scene: &Scene3d, origin: V3, dir: V3) -> Option<(V3, usize, f32)> {
+    let mut t = 0.0f32;
+    for _ in 0..128 {
+        let p = vadd(origin, vscale(dir, t));
+        let (d, index) = scene_distance(scene, p);
+        if d < 0.001 * t.max(1.0) {
+            return Some((p, index, t));
+        }
+        t += d * 0.9;
+        if t > 60.0 {
+            break;
+        }
+    }
+    None
+}
+
+fn trace_ray(ctx: &ExecContext, scene: &Scene3d, origin: V3, dir: V3, depth: u32) -> LinearRgb {
+    let env = LinearRgb::new(scene.env_color[0], scene.env_color[1], scene.env_color[2]);
+    match march_scene(scene, origin, dir) {
+        Some((point, index, t)) => shade_hit(ctx, scene, point, index, dir, t, depth),
+        None => env,
+    }
+}
+
+fn shade_hit(
+    ctx: &ExecContext,
+    scene: &Scene3d,
+    point: V3,
+    index: usize,
+    dir: V3,
+    t: f32,
+    depth: u32,
+) -> LinearRgb {
+    let env = LinearRgb::new(scene.env_color[0], scene.env_color[1], scene.env_color[2]);
+    let object = &scene.objects[index];
+    let fallback = MaterialSpec {
+        base_color: [0.8, 0.8, 0.8],
+        roughness: 0.4,
+        ior: 1.5,
+        ..Default::default()
+    };
+    let material = material_of(scene, object).unwrap_or(&fallback);
+    let mut normal = object_normal(object, point);
+    let mut base = if material.base_color == [0.0; 3] {
+        [0.8, 0.8, 0.8]
+    } else {
+        material.base_color
+    };
+    let mut roughness = material.roughness;
+    let mut metallic = material.metallic;
+    if let Some(texture) = &material.texture {
+        let uv = surface_uv(object, point, normal);
+        let out = eval_texture(ctx, texture, point, normal, uv);
+        if texture.has_albedo {
+            base = [
+                out.color.r.max(0.0),
+                out.color.g.max(0.0),
+                out.color.b.max(0.0),
+            ];
+        }
+        if let Some(value) = out.roughness {
+            roughness = value;
+        }
+        if let Some(value) = out.metallic {
+            metallic = value;
+        }
+        // Bump mapping: finite-difference the texture height along
+        // surface_uv axes and tilt the normal against the gradient.
+        if texture.has_height {
+            if let Some(height) = out.height {
+                let eps = 0.01;
+                let hx = eval_texture(
+                    ctx,
+                    texture,
+                    point,
+                    normal,
+                    [uv[0] + eps, uv[1]],
+                )
+                .height
+                .unwrap_or(height);
+                let hy = eval_texture(
+                    ctx,
+                    texture,
+                    point,
+                    normal,
+                    [uv[0], uv[1] + eps],
+                )
+                .height
+                .unwrap_or(height);
+                let dh_du = ((hx - height) / eps).clamp(-4.0, 4.0);
+                let dh_dv = ((hy - height) / eps).clamp(-4.0, 4.0);
+                let helper = if normal[1].abs() < 0.9 {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
+                let tangent = vnorm(vcross(helper, normal));
+                let bitangent = vcross(normal, tangent);
+                normal = vnorm(vsub(
+                    vsub(normal, vscale(tangent, dh_du * 0.08)),
+                    vscale(bitangent, dh_dv * 0.08),
+                ));
+            }
+        }
+    }
+    let mut color = [
+        base[0] * scene.env_color[0] * scene.env_intensity * 0.5 + material.emissive[0],
+        base[1] * scene.env_color[1] * scene.env_intensity * 0.5 + material.emissive[1],
+        base[2] * scene.env_color[2] * scene.env_intensity * 0.5 + material.emissive[2],
+    ];
+    let mut specular_total = [0.0f32; 3];
+    let view = vscale(dir, -1.0);
+    for light in &scene.lights {
+        let to_light = vsub(light.position, point);
+        let distance = vdot(to_light, to_light).sqrt().max(0.001);
+        let light_dir = vscale(to_light, 1.0 / distance);
+        // Soft shadow march. Transmissive objects only dim the light
+        // (approximation: no caustics), opaque objects block it.
+        let mut shadow = 1.0f32;
+        let mut st = 0.02f32;
+        for _ in 0..48 {
+            let p = vadd(point, vscale(light_dir, st));
+            let (d, hit_index) = scene_distance(scene, p);
+            if d < 0.001 {
+                let hit_transmission = material_of(scene, &scene.objects[hit_index])
+                    .map_or(0.0, |m| m.transmission);
+                if hit_transmission > 0.5 && hit_index != index {
+                    shadow = shadow.min(0.6);
+                    st += 0.05;
+                    if st > distance {
+                        break;
+                    }
+                    continue;
+                }
+                shadow = 0.15;
+                break;
+            }
+            shadow = shadow.min(8.0 * d / st);
+            st += d.max(0.01);
+            if st > distance {
+                break;
+            }
+        }
+        let diffuse = vdot(normal, light_dir).max(0.0);
+        let half = vnorm(vadd(light_dir, view));
+        let shininess = (1.0 - roughness.clamp(0.02, 1.0)) * 120.0 + 4.0;
+        let specular = vdot(normal, half).max(0.0).powf(shininess) * (0.04 + metallic * 0.9);
+        let attenuation = light.intensity / (1.0 + distance * distance * 0.08);
+        for channel in 0..3 {
+            let spec = specular * light.color[channel] * attenuation * shadow.clamp(0.0, 1.0);
+            specular_total[channel] += spec;
+            color[channel] += base[channel]
+                * diffuse
+                * light.color[channel]
+                * attenuation
+                * shadow.clamp(0.0, 1.0)
+                + spec;
+        }
+    }
+    // Refraction: bend into the object (Snell, eta = 1/ior), march
+    // the negated SDF to the exit surface, bend out (eta = ior) and
+    // shade whatever lies behind. Blend by transmission and Fresnel.
+    // Needs a closed object; an open half-space (plane) never exits
+    // and stays opaque. Total internal reflection at the exit falls
+    // back to a reflected ray. Depth-bounded (no nested glass chains
+    // beyond two transmissive hits).
+    if material.transmission > 0.01 && depth < 2 {
+        let ior = material.ior.clamp(1.0, 3.0);
+        let cos_i = vdot(view, normal).clamp(0.0, 1.0);
+        let f0 = ((ior - 1.0) / (ior + 1.0)).powi(2);
+        let fresnel = f0 + (1.0 - f0) * (1.0 - cos_i).powi(5);
+        if let Some(dir_in) = refract(dir, normal, 1.0 / ior) {
+            let mut it = 0.02f32;
+            let mut exit = None;
+            for _ in 0..96 {
+                let p = vadd(point, vscale(dir_in, it));
+                let d = object_distance(object, p);
+                if d > -0.001 {
+                    exit = Some(p);
+                    break;
+                }
+                it += (-d * 0.9).max(0.005);
+                if it > 30.0 {
+                    break;
+                }
+            }
+            if let Some(exit_point) = exit {
+                let exit_normal = object_normal(object, exit_point);
+                let dir_out = refract(dir_in, vscale(exit_normal, -1.0), ior)
+                    .unwrap_or_else(|| reflect(dir_in, exit_normal));
+                let through = trace_ray(
+                    ctx,
+                    scene,
+                    vadd(exit_point, vscale(dir_out, 0.02)),
+                    dir_out,
+                    depth + 1,
+                );
+                let weight = material.transmission * (1.0 - fresnel);
+                let through = [
+                    through.r * (0.25 + 0.75 * base[0].clamp(0.0, 1.0)),
+                    through.g * (0.25 + 0.75 * base[1].clamp(0.0, 1.0)),
+                    through.b * (0.25 + 0.75 * base[2].clamp(0.0, 1.0)),
+                ];
+                for channel in 0..3 {
+                    color[channel] = color[channel] * (1.0 - weight)
+                        + through[channel] * weight
+                        + specular_total[channel] * fresnel * material.transmission;
+                }
+            }
+        }
+    }
+    let fog = 1.0 - (-t * 0.015).exp();
+    LinearRgb::new(
+        color[0] + (env.r - color[0]) * fog,
+        color[1] + (env.g - color[1]) * fog,
+        color[2] + (env.b - color[2]) * fog,
+    )
+}
+
+fn render_scene3d_pixel(
+    ctx: &ExecContext,
+    scene: &Scene3d,
+    u: f32,
+    v: f32,
+    aspect: f32,
+    px: u32,
+    py: u32,
+) -> LinearRgb {
     let env = LinearRgb::new(scene.env_color[0], scene.env_color[1], scene.env_color[2]);
     if scene.objects.is_empty() {
         return env;
@@ -3622,89 +4399,58 @@ fn render_scene3d_pixel(scene: &Scene3d, u: f32, v: f32, aspect: f32) -> LinearR
         vscale(up, (0.5 - v) * 2.0),
     ));
     let origin = scene.camera_pos;
-    let mut t = 0.0f32;
-    let mut hit: Option<(V3, usize)> = None;
-    for _ in 0..128 {
-        let p = vadd(origin, vscale(dir, t));
-        let (d, index) = scene_distance(scene, p);
-        if d < 0.001 * t.max(1.0) {
-            hit = Some((p, index));
-            break;
+    // Depth of field: jittered samples over a lens disk of radius
+    // `aperture`, each aimed through this pixel's point on the focal
+    // plane. Deterministic per pixel+sample (seeded hash), so renders
+    // are reproducible. aperture = 0 keeps the exact pinhole ray.
+    let samples = if scene.aperture > 0.001 {
+        if scene.samples == 0 {
+            16
+        } else {
+            scene.samples
         }
-        t += d * 0.9;
-        if t > 60.0 {
-            break;
-        }
-    }
-    let Some((point, index)) = hit else {
-        return env;
-    };
-    let object = &scene.objects[index];
-    let material = scene
-        .materials
-        .iter()
-        .find(|m| m.name == object.material)
-        .cloned()
-        .unwrap_or_default();
-    let eps = 0.002;
-    let normal = vnorm([
-        scene_distance(scene, vadd(point, [eps, 0.0, 0.0])).0
-            - scene_distance(scene, vadd(point, [-eps, 0.0, 0.0])).0,
-        scene_distance(scene, vadd(point, [0.0, eps, 0.0])).0
-            - scene_distance(scene, vadd(point, [0.0, -eps, 0.0])).0,
-        scene_distance(scene, vadd(point, [0.0, 0.0, eps])).0
-            - scene_distance(scene, vadd(point, [0.0, 0.0, -eps])).0,
-    ]);
-    let base = if material.base_color == [0.0; 3] {
-        [0.8, 0.8, 0.8]
+        .clamp(1, 64)
     } else {
-        material.base_color
+        1
     };
-    let mut color = [
-        base[0] * scene.env_color[0] * scene.env_intensity * 0.5 + material.emissive[0],
-        base[1] * scene.env_color[1] * scene.env_intensity * 0.5 + material.emissive[1],
-        base[2] * scene.env_color[2] * scene.env_intensity * 0.5 + material.emissive[2],
-    ];
-    let view = vscale(dir, -1.0);
-    for light in &scene.lights {
-        let to_light = vsub(light.position, point);
-        let distance = vdot(to_light, to_light).sqrt().max(0.001);
-        let light_dir = vscale(to_light, 1.0 / distance);
-        // Shadow march.
-        let mut shadow = 1.0f32;
-        let mut st = 0.02f32;
-        for _ in 0..48 {
-            let p = vadd(point, vscale(light_dir, st));
-            let (d, _) = scene_distance(scene, p);
-            if d < 0.001 {
-                shadow = 0.15;
-                break;
-            }
-            shadow = shadow.min(8.0 * d / st);
-            st += d.max(0.01);
-            if st > distance {
-                break;
-            }
-        }
-        let diffuse = vdot(normal, light_dir).max(0.0);
-        let half = vnorm(vadd(light_dir, view));
-        let shininess = (1.0 - material.roughness.clamp(0.02, 1.0)) * 120.0 + 4.0;
-        let specular =
-            vdot(normal, half).max(0.0).powf(shininess) * (0.04 + material.metallic * 0.9);
-        let attenuation = light.intensity / (1.0 + distance * distance * 0.08);
-        for channel in 0..3 {
-            color[channel] += (base[channel] * diffuse + specular)
-                * light.color[channel]
-                * attenuation
-                * shadow.clamp(0.0, 1.0);
-        }
+    if samples <= 1 {
+        return trace_ray(ctx, scene, origin, dir, 0);
     }
-    let fog = 1.0 - (-t * 0.015).exp();
-    LinearRgb::new(
-        color[0] + (env.r - color[0]) * fog,
-        color[1] + (env.g - color[1]) * fog,
-        color[2] + (env.b - color[2]) * fog,
-    )
+    let focus = if scene.focus_distance > 0.0 {
+        scene.focus_distance
+    } else {
+        vdot(vsub(scene.camera_target, origin), vsub(scene.camera_target, origin)).sqrt()
+    };
+    let focal_point = vadd(
+        origin,
+        vscale(dir, focus / vdot(dir, forward).max(0.1)),
+    );
+    let mut sum = [0.0f32; 3];
+    for sample in 0..samples {
+        let h1 = crate::noise::hash01(
+            px as i64 * 131 + sample as i64,
+            py as i64 * 197 + 17,
+            ctx.program.seed ^ 0xD0F5,
+        );
+        let h2 = crate::noise::hash01(
+            px as i64 * 197 + 31,
+            py as i64 * 131 + sample as i64,
+            ctx.program.seed ^ 0xB0CA,
+        );
+        let radius = scene.aperture * h1.sqrt();
+        let (sin, cos) = (h2 * std::f32::consts::TAU).sin_cos();
+        let lens_origin = vadd(
+            origin,
+            vadd(vscale(right, radius * cos), vscale(up, radius * sin)),
+        );
+        let sample_dir = vnorm(vsub(focal_point, lens_origin));
+        let c = trace_ray(ctx, scene, lens_origin, sample_dir, 0);
+        sum[0] += c.r;
+        sum[1] += c.g;
+        sum[2] += c.b;
+    }
+    let n = samples as f32;
+    LinearRgb::new(sum[0] / n, sum[1] / n, sum[2] / n)
 }
 
 // ---------------------------------------------------------------------------
@@ -3774,7 +4520,7 @@ pub fn render_scaled(program: &Program, width: u32, height: u32) -> Framebuffer 
                 let v = (y as f32 + 0.5) / height as f32;
                 let mut color = match &program.scene3d {
                     Some(scene) if !scene.objects.is_empty() => {
-                        render_scene3d_pixel(scene, u, v, aspect)
+                        render_scene3d_pixel(&ctx, scene, u, v, aspect, x as u32, y as u32)
                     }
                     _ => LinearRgb::new(
                         program.background[0],
@@ -4128,6 +4874,12 @@ pub fn emit_wgsl(program: &Program) -> Result<String> {
             }
             Instr::StoreColor(r) => body.push_str(&format!("out_color = {};\n", reg(r))),
             Instr::StoreAlpha(r) => body.push_str(&format!("out_color.a = {}.x;\n", reg(r))),
+            Instr::StoreOutput(..) => {
+                bail!("WGSL backend does not support material textures yet")
+            }
+            Instr::LoadSurfacePos(_) | Instr::LoadSurfaceNormal(_) => {
+                bail!("WGSL backend does not support surface inputs yet")
+            }
         }
     }
     body.push_str("output[gid.y * uniforms.width + gid.x] = out_color;\n}\n");
@@ -4354,4 +5106,155 @@ scene "Studio" {
         let fb = render(&program);
         assert_eq!(fb.pixels.len(), 64 * 36);
     }
+    const TEXTURED: &str = r#"
+material marble {
+    base_color #EDEAE2;
+    roughness 0.3;
+    texture {
+        let n = fbm(surface_uv * vec2(7.0, 3.5), 4);
+        let vein = exp(-abs(sin((surface_uv.x * 5.0 + n * 4.5) * 3.14159)) * 4.0);
+        albedo = mix(#EDEAE2, #2E3440, vein * 0.85);
+        height = vein;
+        roughness = 0.2 + vein * 0.4;
+    }
+}
+scene "Textured" {
+    resolution 64 x 36;
+    camera { position vec3(0.0, 1.4, 5.0); target vec3(0.0, 0.6, 0.0); focal_length 50.0; }
+    environment { color #EFE9DC; intensity 0.6; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material marble; }
+    sphere orb { position vec3(0.0, 0.65, 0.0); radius 0.65; material marble; }
+    point_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 12.0; }
+}
+"#;
+
+    fn pixels_differ(a: &Framebuffer, b: &Framebuffer) -> usize {
+        a.pixels
+            .iter()
+            .zip(b.pixels.iter())
+            .filter(|(x, y)| {
+                (x.r - y.r).abs() > 0.01 || (x.g - y.g).abs() > 0.01 || (x.b - y.b).abs() > 0.01
+            })
+            .count()
+    }
+
+    #[test]
+    fn material_texture_compiles_and_roundtrips() {
+        let program = compile(TEXTURED).expect("compile textured");
+        let scene = program.scene3d.as_ref().expect("scene3d");
+        let texture = scene.materials[0]
+            .texture
+            .as_ref()
+            .expect("texture program");
+        assert!(texture.has_albedo && texture.has_height);
+        assert!(!texture.instrs.is_empty() && texture.registers > 0);
+        // Bytecode roundtrip preserves the texture program exactly and
+        // renders identically.
+        let decoded = decode(&encode(&program)).expect("decode textured");
+        let decoded_texture = decoded.scene3d.as_ref().unwrap().materials[0]
+            .texture
+            .as_ref()
+            .expect("decoded texture");
+        assert_eq!(decoded_texture.instrs.len(), texture.instrs.len());
+        assert_eq!(decoded_texture.registers, texture.registers);
+        assert!(decoded_texture.has_albedo && decoded_texture.has_height);
+        let a = render(&program);
+        let b = render(&decoded);
+        assert_eq!(pixels_differ(&a, &b), 0);
+        // Textured shading visibly differs from the flat base color.
+        let start = TEXTURED.find("    texture {").unwrap();
+        let end = TEXTURED[start..].find("\n    }\n").unwrap() + start + 7;
+        let flat_source = format!("{}{}", &TEXTURED[..start], &TEXTURED[end..]);
+        let flat_fb = render(&compile(&flat_source).expect("compile flat"));
+        assert!(
+            pixels_differ(&a, &flat_fb) > 100,
+            "texture should change many pixels"
+        );
+        // Surface outputs outside a texture block are rejected.
+        let bad = "scene \"s\" { resolution 16 x 16; layer m { albedo = #FF0000; color = #00FF00; } }";
+        assert!(compile(bad).is_err());
+    }
+
+    #[test]
+    fn refraction_and_dof_parse_and_change_pixels() {
+        let glass = r#"
+material checker {
+    base_color #F2E8D5;
+    roughness 0.6;
+    texture {
+        let cell = floor(surface_uv.x * 1.5) + floor(surface_uv.y * 1.5);
+        let m = cell - floor(cell * 0.5) * 2.0;
+        albedo = mix(#1B2A4A, #F2E8D5, m);
+    }
+}
+material glass { base_color #DFF2FF; roughness 0.05; ior 1.5; transmission 0.95; }
+scene "Glass" {
+    resolution 64 x 36;
+    camera { position vec3(0.0, 1.5, 5.0); target vec3(0.0, 0.7, 0.0); focal_length 50.0; }
+    environment { color #DCE9F2; intensity 0.55; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material checker; }
+    sphere orb { position vec3(0.0, 0.85, 0.0); radius 0.85; material glass; }
+    point_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 12.0; }
+}
+"#;
+        let program = compile(glass).expect("compile glass");
+        let scene = program.scene3d.as_ref().unwrap();
+        let glass_mat = scene
+            .materials
+            .iter()
+            .find(|m| m.name == "glass")
+            .unwrap();
+        assert!((glass_mat.ior - 1.5).abs() < 1e-6);
+        assert!((glass_mat.transmission - 0.95).abs() < 1e-6);
+        let glass_fb = render(&program);
+        let opaque = glass.replace("transmission 0.95", "transmission 0.0");
+        let opaque_fb = render(&compile(&opaque).expect("compile opaque"));
+        assert!(
+            pixels_differ(&glass_fb, &opaque_fb) > 50,
+            "refraction should change the sphere interior"
+        );
+        // Roundtrip keeps ior/transmission and pixels.
+        let decoded = decode(&encode(&program)).expect("decode glass");
+        assert_eq!(pixels_differ(&glass_fb, &render(&decoded)), 0);
+
+        let dof = r#"
+material ivory { base_color #EEE5D6; roughness 0.35; }
+material gold { base_color #D9A84A; metallic 1.0; roughness 0.2; }
+material teal { base_color #176B73; roughness 0.3; }
+scene "DOF" {
+    resolution 64 x 36;
+    camera {
+        position vec3(0.0, 1.4, 5.5);
+        target vec3(0.0, 0.7, 0.0);
+        focal_length 55.0;
+        aperture 0.3;
+        focus_distance 5.5;
+    }
+    render { samples 8; }
+    environment { color #F3EBE0; intensity 0.6; }
+    plane floor { position vec3(0.0, 0.0, 0.0); material ivory; }
+    sphere hero { position vec3(0.0, 0.85, 0.0); radius 0.55; material gold; }
+    sphere front { position vec3(-1.3, 0.55, 2.2); radius 0.55; material teal; }
+    sphere back { position vec3(1.6, 0.6, -2.2); radius 0.6; material teal; }
+    point_light key { position vec3(-3.0, 5.0, 3.0); color #FFF2DB; intensity 12.0; }
+}
+"#;
+        let program = compile(dof).expect("compile dof");
+        let scene = program.scene3d.as_ref().unwrap();
+        assert!((scene.aperture - 0.3).abs() < 1e-6);
+        assert!((scene.focus_distance - 5.5).abs() < 1e-6);
+        assert_eq!(scene.samples, 8);
+        let dof_fb = render(&program);
+        let pinhole = dof.replace("aperture 0.3", "aperture 0.0");
+        let pinhole_fb = render(&compile(&pinhole).expect("compile pinhole"));
+        assert!(
+            pixels_differ(&dof_fb, &pinhole_fb) > 50,
+            "depth of field should blur out-of-focus objects"
+        );
+        // Deterministic: same render twice, and through bytecode.
+        assert_eq!(pixels_differ(&dof_fb, &render(&program)), 0);
+        let decoded = decode(&encode(&program)).expect("decode dof");
+        assert_eq!(pixels_differ(&dof_fb, &render(&decoded)), 0);
+    }
+
 }
