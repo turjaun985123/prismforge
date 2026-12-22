@@ -837,16 +837,19 @@ mod tests {
     #[test]
     fn debug_perfume() {
         let design = find_design("perfume-podium").unwrap();
-        let settings = RenderSettings {
-            width: 320,
-            height: 180,
-            samples: 4,
-            quiet: true,
-            ..RenderSettings::default()
-        };
-        let (fb, _) = render_design_example(&design, settings).unwrap();
-        let mean = fb.pixels.iter().map(|p| p.luminance()).sum::<f32>() / fb.pixels.len() as f32;
-        eprintln!("perfume mean {mean} center {:?}", fb.pixels[90 * 320 + 160]);
+        for level in [0u8, 2, 3] {
+            let (mut program, _) = script::compile_timed(&design.source_text, level).unwrap();
+            program.seed = 82_931;
+            let fb = script::render_scaled(&program, 320, 180);
+            let mean =
+                fb.pixels.iter().map(|p| p.luminance()).sum::<f32>() / fb.pixels.len() as f32;
+            eprintln!(
+                "opt {level} mean {mean} center {:?} layers {} instrs {}",
+                fb.pixels[90 * 320 + 160],
+                program.layers.len(),
+                script::instruction_count(&program)
+            );
+        }
         panic!("debug");
     }
 
