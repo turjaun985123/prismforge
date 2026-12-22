@@ -174,7 +174,7 @@ fn map_scene(p: vec3) -> Hit {
     return union_hit(
         floor_hit,
         union_hit(tier, union_hit(bottle, union_hit(neck, union_hit(cap, orb))))
-    return );
+    );
 }
 
 fn camera_eye() -> vec3 { return vec3(0.0, 1.9, 5.8); }
