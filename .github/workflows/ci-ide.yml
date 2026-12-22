@@ -45,8 +45,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 \
             mesa-vulkan-drivers libx11-6 libxcursor1 libxrandr2 libxi6
-      - name: Format check (IDE sources)
-        run: cargo fmt --check
       - name: Build Rune IDE (feature ide-rune, off by default)
         run: cargo build --release --features ide-rune --bin prismforge-ide
       - name: Clippy (IDE code must be warning-free)
@@ -80,13 +78,20 @@ jobs:
           ls -lh headless/script-strip.png
       - name: Binary size
         run: ls -lh target/release/prismforge-ide
-      - name: Upload headless PNGs, tree, lockfile
+      - name: Format sources (diff is checked below; formatted files ride the artifact)
+        run: cargo fmt
+      - name: Upload headless PNGs, tree, lockfile, formatted sources
         uses: actions/upload-artifact@v4
         with:
           name: prismforge-ide-headless
           path: |
             headless/
             Cargo.lock
+            src/ide_rune/
+            src/bin/prismforge-ide.rs
+            src/lib.rs
           if-no-files-found: error
+      - name: Format check (committed sources must already be formatted)
+        run: git diff --exit-code
       - name: egui Studio still builds
         run: cargo build --release --features studio-desktop --bin prismforge-studio

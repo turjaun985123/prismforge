@@ -1508,23 +1508,23 @@ fn generator_card(state: &IdeState, info: &crate::engine::GeneratorInfo) -> El {
 fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     let accent = state.accent;
     let kit = theme::kit(accent);
-    let gen = &state.generators;
+    let gens = &state.generators;
     // Category column
     let mut categories = col().gap(3.0).padding(10.0);
     categories = categories.child(caption("Categories"));
-    let all_active = gen.category == "All";
+    let all_active = gens.category == "All";
     categories = categories.child(
         sidebar_row(
             &theme::GRID,
             "All designs".to_string(),
-            gen.infos.len().to_string(),
+            gens.infos.len().to_string(),
             all_active,
             accent,
         )
         .on_press(|state: &mut IdeState, _tx: &mut Tx| state.set_generator_category("All")),
     );
-    for (category, count) in gen.categories() {
-        let active = gen.category == category;
+    for (category, count) in gens.categories() {
+        let active = gens.category == category;
         let category_clone = category.clone();
         categories = categories.child(
             sidebar_row(
@@ -1540,7 +1540,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         );
     }
     // Grid
-    let visible = gen.visible();
+    let visible = gens.visible();
     let mut grid = col().gap(12.0).padding(14.0);
     grid = grid.child(
         row()
@@ -1554,7 +1554,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
             .child(txt(
                 format!(
                     "{} thumbnails cached · rendered by the engine",
-                    gen.thumbs.len()
+                    gens.thumbs.len()
                 ),
                 theme::small(),
                 theme::faint(),
@@ -1567,7 +1567,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                     .w(260.0)
                     .child(icon(&theme::SEARCH, 14.0).color(theme::faint()))
                     .child(field(
-                        &gen.search,
+                        &gens.search,
                         "generator-search",
                         "Search generators",
                         "Search name or keyword",
@@ -1582,7 +1582,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     grid = grid.child(current_row);
     // Detail inspector
     let mut detail_sections: Vec<El> = Vec::new();
-    if let Some(info) = gen.selected_info() {
+    if let Some(info) = gens.selected_info() {
         detail_sections.push(section(
             "Design",
             vec![
@@ -1596,7 +1596,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     }
     let mut palette_grid = row().gap(5.0).flex_wrap();
     for palette in PALETTES {
-        let active = gen.palette == palette.id;
+        let active = gens.palette == palette.id;
         let stops: Vec<(f32, Color)> = palette
             .hex
             .iter()
@@ -1631,7 +1631,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         );
     }
     detail_sections.push(section(
-        &format!("Palette · {}", gen.palette),
+        &format!("Palette · {}", gens.palette),
         vec![palette_grid],
     ));
     let profiles = [
@@ -1642,7 +1642,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     ];
     let mut profile_chips = row().gap(5.0).flex_wrap();
     profile_chips = profile_chips.child(
-        chip("none".to_string(), gen.profile.is_none(), accent).on_press(
+        chip("none".to_string(), gens.profile.is_none(), accent).on_press(
             |state: &mut IdeState, _tx: &mut Tx| {
                 state.generators.profile = None;
                 state.render_generator_now();
@@ -1650,7 +1650,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         ),
     );
     for profile in profiles {
-        let active = gen.profile.as_deref() == Some(profile);
+        let active = gens.profile.as_deref() == Some(profile);
         profile_chips = profile_chips.child(
             chip(profile.to_string(), active, accent).on_press(
                 move |state: &mut IdeState, _tx: &mut Tx| {
@@ -1662,11 +1662,11 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     }
     detail_sections.push(section("Profile", vec![profile_chips]));
     let sliders: Vec<El> = [
-        ("exposure", gen.exposure, -2.0, 2.0),
-        ("contrast", gen.contrast, 0.4, 1.8),
-        ("saturation", gen.saturation, 0.0, 2.0),
-        ("vignette", gen.vignette, 0.0, 0.8),
-        ("bloom", gen.bloom, 0.0, 0.8),
+        ("exposure", gens.exposure, -2.0, 2.0),
+        ("contrast", gens.contrast, 0.4, 1.8),
+        ("saturation", gens.saturation, 0.0, 2.0),
+        ("vignette", gens.vignette, 0.0, 0.8),
+        ("bloom", gens.bloom, 0.0, 0.8),
     ]
     .into_iter()
     .map(|(name, value, min, max)| {
@@ -1711,7 +1711,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         Quality::High,
         Quality::Ultra,
     ] {
-        let active = gen.quality == quality;
+        let active = gens.quality == quality;
         quality_chips = quality_chips.child(
             chip(format!("{quality:?}"), active, accent).on_press(
                 move |state: &mut IdeState, _tx: &mut Tx| {
@@ -1775,14 +1775,14 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                                         }),
                                 )
                                 .child(chip(
-                                    format!("seed {}", gen.seed),
+                                    format!("seed {}", gens.seed),
                                     false,
                                     accent,
                                 )),
                         )
                         .child(preview_canvas(
-                            &gen.preview,
-                            gen.preview_size,
+                            &gens.preview,
+                            gens.preview_size,
                             state.zoom,
                             state.pan,
                             "Generator preview. Drag to pan, scroll to zoom.",
@@ -1792,7 +1792,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                                 .items_center()
                                 .gap(8.0)
                                 .child(txt(
-                                    gen.status.clone(),
+                                    gens.status.clone(),
                                     theme::small(),
                                     theme::faint(),
                                 ).grow(1.0).truncate())
