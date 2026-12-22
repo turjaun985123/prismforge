@@ -102,7 +102,9 @@ fn ident_at(tokens: &[Token], index: usize) -> Option<&Token> {
 }
 
 fn sym_at(tokens: &[Token], index: usize, symbol: char) -> bool {
-    tokens.get(index).is_some_and(|token| is_symbol(token, symbol))
+    tokens
+        .get(index)
+        .is_some_and(|token| is_symbol(token, symbol))
 }
 
 /// Build symbols + resolved occurrences. `ast` (when the document
@@ -207,17 +209,15 @@ pub fn build(
                         j += 1;
                     }
                     // Return type after `->`.
-                    let return_type = if matches!(
-                        tokens.get(j).map(|t| &t.kind),
-                        Some(TokenKind::Arrow)
-                    ) {
-                        ident_at(tokens, j + 1)
-                            .and_then(ident_name)
-                            .unwrap_or("float")
-                            .to_string()
-                    } else {
-                        "float".to_string()
-                    };
+                    let return_type =
+                        if matches!(tokens.get(j).map(|t| &t.kind), Some(TokenKind::Arrow)) {
+                            ident_at(tokens, j + 1)
+                                .and_then(ident_name)
+                                .unwrap_or("float")
+                                .to_string()
+                        } else {
+                            "float".to_string()
+                        };
                     // Body block span scopes the parameters.
                     let body_scope = (j..tokens.len())
                         .find(|index| sym_at(tokens, *index, '{'))
@@ -265,7 +265,9 @@ pub fn build(
                     };
                     let detail = if sym_at(tokens, kw_index + 2, ':') {
                         match ident_at(tokens, kw_index + 3).and_then(ident_name) {
-                            Some(ty) => format!("{keyword} {}: {ty}", ident_name(name).unwrap_or("")),
+                            Some(ty) => {
+                                format!("{keyword} {}: {ty}", ident_name(name).unwrap_or(""))
+                            }
                             None => format!("{keyword} {}", ident_name(name).unwrap_or("")),
                         }
                     } else {
@@ -458,8 +460,7 @@ scene \"Demo\" {
         assert!(errors.is_empty());
         let ast = crate::script::parse(SAMPLE).ok();
         let (symbols, occurrences) = build(SAMPLE.len(), &tokens, ast.as_ref());
-        let scale_symbols: Vec<&Symbol> =
-            symbols.iter().filter(|s| s.name == "scale").collect();
+        let scale_symbols: Vec<&Symbol> = symbols.iter().filter(|s| s.name == "scale").collect();
         assert_eq!(scale_symbols.len(), 2, "param + shadowing local");
         let uses: Vec<&Occurrence> = occurrences
             .iter()

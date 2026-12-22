@@ -47,11 +47,7 @@ impl Analysis {
                     self.symbols.iter().map(|s| s.name.as_str()).collect();
                 candidates.extend(types::builtin_signatures().into_iter().map(|(n, _, _)| n));
                 candidates.extend(types::BUILTIN_VARIABLES.iter().map(|(n, _)| *n));
-                diagnostics::from_compiler_message(
-                    &self.source,
-                    &error.to_string(),
-                    &candidates,
-                )
+                diagnostics::from_compiler_message(&self.source, &error.to_string(), &candidates)
             }
         }
     }
@@ -59,9 +55,9 @@ impl Analysis {
     /// Identifier occurrence at a 0-based (line, character), if any.
     pub fn occurrence_at(&self, line: u32, character: u32) -> Option<&Occurrence> {
         let offset = self.source.offset(line, character);
-        self.occurrences.iter().find(|occurrence| {
-            occurrence.span.start <= offset && offset <= occurrence.span.end
-        })
+        self.occurrences
+            .iter()
+            .find(|occurrence| occurrence.span.start <= offset && offset <= occurrence.span.end)
     }
 
     /// Resolved symbol at a position, if the occurrence resolves.
@@ -97,7 +93,8 @@ mod tests {
 
     #[test]
     fn diagnostics_are_multiple_with_quick_fix() {
-        let source = "scene \"S\" {\n    layer main {\n        color = fbmm(uv) + nosuch;\n    }\n}\n";
+        let source =
+            "scene \"S\" {\n    layer main {\n        color = fbmm(uv) + nosuch;\n    }\n}\n";
         let analysis = analyze("demo.pf", source);
         let diags = analysis.diagnostics();
         assert!(!diags.is_empty());

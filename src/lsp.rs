@@ -397,8 +397,7 @@ fn enclosing_call(analysis: &Analysis, line: u32, character: u32) -> Option<(Str
                     match &tokens[index - 1].kind {
                         crate::script::TokenKind::Ident(member) => {
                             if index >= 3
-                                && tokens[index - 2].kind
-                                    == crate::script::TokenKind::Symbol('.')
+                                && tokens[index - 2].kind == crate::script::TokenKind::Symbol('.')
                                 && let crate::script::TokenKind::Ident(qualifier) =
                                     &tokens[index - 3].kind
                             {
@@ -593,12 +592,7 @@ fn semantic_tokens(analysis: &Analysis) -> Value {
     let tokens = &analysis.tokens;
     for (index, token) in tokens.iter().enumerate() {
         let (line, col) = analysis.source.position(token.span.start);
-        let length = analysis
-            .source
-            .span_text(token.span)
-            .chars()
-            .count()
-            .max(1) as u32;
+        let length = analysis.source.span_text(token.span).chars().count().max(1) as u32;
         let type_index = match &token.kind {
             crate::script::TokenKind::Int(_) | crate::script::TokenKind::Float(_) => 5,
             crate::script::TokenKind::Str(_) => 6,
@@ -645,11 +639,7 @@ fn semantic_tokens(analysis: &Analysis) -> Value {
     let (mut prev_line, mut prev_col) = (0u32, 0u32);
     for (line, col, length, type_index) in entries {
         let delta_line = line - prev_line;
-        let delta_col = if delta_line == 0 {
-            col - prev_col
-        } else {
-            col
-        };
+        let delta_col = if delta_line == 0 { col - prev_col } else { col };
         data.extend([delta_line, delta_col, length, type_index, 0]);
         prev_line = line;
         prev_col = col;
@@ -825,9 +815,7 @@ pub fn serve_lsp_io(reader: impl BufRead, mut writer: impl Write) -> Result<()> 
             "textDocument/didChange" => {
                 if let Some(uri) = document_uri(&params) {
                     let mut text = documents.get(&uri).cloned().unwrap_or_default();
-                    if let Some(changes) =
-                        params.get("contentChanges").and_then(Value::as_array)
-                    {
+                    if let Some(changes) = params.get("contentChanges").and_then(Value::as_array) {
                         for change in changes {
                             text = apply_change(&text, change);
                         }
@@ -932,11 +920,7 @@ pub fn serve_lsp_io(reader: impl BufRead, mut writer: impl Write) -> Result<()> 
                     "textDocument/documentLink" => {
                         send_result(&mut writer, id, document_links(&analysis, &uri))?
                     }
-                    _ => send_result(
-                        &mut writer,
-                        id,
-                        signature_help(&analysis, line, character),
-                    )?,
+                    _ => send_result(&mut writer, id, signature_help(&analysis, line, character))?,
                 }
             }
             _ => {
@@ -1063,7 +1047,11 @@ scene \"Demo\" {
     fn import_completion_lists_sibling_modules() {
         let dir = std::env::temp_dir().join(format!("pf-lsp-import-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("lib")).unwrap();
-        std::fs::write(dir.join("lib/helpers.pf"), "fn h() -> float { return 1.0; }\n").unwrap();
+        std::fs::write(
+            dir.join("lib/helpers.pf"),
+            "fn h() -> float { return 1.0; }\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("main.pf"), "import \"\";\n").unwrap();
         let uri = format!("file://{}/main.pf", dir.display());
         let analysis = analyze(&uri, "import \"\";\n");
@@ -1239,17 +1227,13 @@ scene \"Demo\" {
         let actions = actions.as_array().unwrap();
         assert_eq!(actions.len(), 1, "{actions:?}");
         assert_eq!(actions[0]["kind"], "quickfix");
-        assert!(
-            actions[0]["title"]
-                .as_str()
-                .unwrap()
-                .contains("fbm")
-        );
+        assert!(actions[0]["title"].as_str().unwrap().contains("fbm"));
     }
 
     #[test]
     fn semantic_tokens_and_document_links() {
-        let source = "import \"lib/helpers.pf\";\nscene \"S\" { layer main { color = #FF0000; } }\n";
+        let source =
+            "import \"lib/helpers.pf\";\nscene \"S\" { layer main { color = #FF0000; } }\n";
         let analysis = analyze("file:///proj/main.pf", source);
         let tokens = semantic_tokens(&analysis);
         let data = tokens["data"].as_array().unwrap();

@@ -136,11 +136,11 @@ fn full_lsp_session() {
     messages.push(notification(
         "textDocument/didChange",
         json!({"textDocument": {"uri": uri, "version": 2},
-               "contentChanges": [{
-                   "range": {"start": {"line": 9, "character": 42},
-                             "end": {"line": 9, "character": 46}},
-                   "text": "fbm",
-               }]}),
+        "contentChanges": [{
+            "range": {"start": {"line": 9, "character": 42},
+                      "end": {"line": 9, "character": 46}},
+            "text": "fbm",
+        }]}),
     ));
     messages.push(request(11, "shutdown", json!({})));
     messages.push(notification("exit", json!({})));
