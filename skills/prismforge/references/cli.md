@@ -47,6 +47,8 @@ Config precedence: defaults < profile < TOML config < CLI.
 | `inspect file.pf\|file.pfc` | scene/parameter reflection |
 | `params file.pf` | parameter JSON (name/type/default/range) |
 | `explain E0402` | diagnostic code explanation |
+| `gpu-bench file.pf` | cold (fresh context) vs warm (cached pipeline) GPU medians + reuse counters JSON (`--features gpu`) |
+| `module-bench file.pf` | cold vs warm module-cache rebuild medians JSON |
 | `fmt file.pf` | canonical formatting (idempotent) |
 | `lint file.pf` | unused vars, expensive ops, warnings |
 | `debug file.pf --pixel 640,360` | per-pixel register/variable dump |

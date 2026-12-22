@@ -138,8 +138,12 @@ JIT compile vs render, GPU first vs repeat call) as JSON with
 
 <article id="limits"><h3>Honest limits</h3>
 <ul>
-<li>GPU backend is a subset (above); the runtime recreates its
-device/pipeline per render today.</li>
+<li>GPU backend is a subset (above); renders reuse a long-lived
+context (instance/adapter/device/queue created once) with a bounded
+pipeline cache keyed by IR hash + adapter capabilities + compiler
+version — <code>prismforge gpu-bench file.pf</code> measures cold
+(fresh context) vs warm (cached pipeline) medians, and a failed
+render never replaces the last-good preview.</li>
 <li>JIT is optional, trusted-local only, and rejects 3D scenes.</li>
 <li>Functions are inlined; recursion is rejected; loops must be bounded
 (<code>for i in a..b</code>) and a 1,000,000-instruction budget caps

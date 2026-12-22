@@ -17,7 +17,13 @@ the full-language reference (incl. 3D); JIT is optional, trusted
 local, rejects 3D; GPU is a single-layer 2D subset with clear
 errors; auto falls back with a message. Honest limits: no meshes
 (SDF ray marching), single-bounce refraction, bump not displacement,
-texture programs unoptimized, GPU context recreated per render.
+texture programs unoptimized. GPU renders reuse a long-lived
+context (instance/adapter/device/queue created once) with a
+bounded pipeline cache keyed by IR hash + adapter capabilities +
+compiler version; `prismforge gpu-bench file.pf` measures cold
+(fresh context per render) vs warm (cached pipeline) medians and
+prints the reuse counters. A failed GPU render never replaces
+the last-good preview.
 
 ## How to code
 

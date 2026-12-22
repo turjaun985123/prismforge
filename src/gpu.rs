@@ -1,13 +1,25 @@
 //! Optional GPU compute backend (feature `gpu`, wgpu).
 //!
 //! Six analytic designs are ported to a WGSL compute shader with the
-//! same palette-gradient contract as the CPU engine. Other designs
-//! report a clear error instead of silently falling back, so a GPU
-//! render is never faked by the CPU path.
+//! same palette-gradient contract as the CPU engine, and compiled
+//! PrismScript programs render through generated WGSL. Other
+//! designs/constructs report a clear error instead of silently
+//! falling back, so a GPU render is never faked by the CPU path.
+//!
+//! V3 P1: rendering goes through a long-lived [`GpuContext`]
+//! (instance/adapter/device/queue created once) with a bounded,
+//! clearable pipeline cache keyed by IR hash + adapter
+//! capabilities + compiler/wgpu version, hit/miss/eviction stats,
+//! an async API (the CLI blocks at its boundary), and a last-good
+//! preview that device-loss/pipeline errors never corrupt. The
+//! process-wide shared context backs the CLI/bench entry points.
 
 use crate::color::{LinearRgb, resolve_palette};
 use crate::engine::{Framebuffer, RenderSettings, find_generator};
 use anyhow::{Result, bail};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub const GPU_DESIGNS: &[&str] = &[
     "obsidian-gold",
@@ -145,150 +157,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
-pub fn render_gpu(id: &str, settings: &RenderSettings) -> Result<Framebuffer> {
-    let design = match design_index(id) {
-        Some(d) => d,
-        None => bail!(
-            "design '{id}' has no GPU port yet (GPU designs: {})",
-            GPU_DESIGNS.join(", ")
-        ),
-    };
-    let info = find_generator(id)?.info();
-    let palette_spec = if settings.palette.is_empty() {
-        info.default_palette
-    } else {
-        settings.palette.as_str()
-    };
-    let (_, stops) = resolve_palette(palette_spec)?;
-    let mut uniform_stops = [[0.0f32; 4]; 8];
-    for (i, stop) in stops.iter().take(8).enumerate() {
-        uniform_stops[i] = [stop.r, stop.g, stop.b, 1.0];
-    }
-    let uniforms = Uniforms {
-        width: settings.width,
-        height: settings.height,
-        seed: settings.seed as u32,
-        design,
-        stop_count: stops.len().min(8) as u32,
-        _pad: [0; 3],
-        stops: uniform_stops,
-    };
-    pollster::block_on(render_gpu_async(uniforms))
-}
-
-async fn render_gpu_async(uniforms: Uniforms) -> Result<Framebuffer> {
-    let instance = wgpu::Instance::default();
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("no GPU adapter available on this machine: {e}"))?;
-    let info = adapter.get_info();
-    eprintln!(
-        "GPU adapter: {} ({:?}, {:?})",
-        info.name, info.backend, info.device_type
-    );
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("prismforge"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::default(),
-            ..Default::default()
-        })
-        .await?;
-
-    let pixel_count = (uniforms.width * uniforms.height) as usize;
-    let buffer_size = (pixel_count * 16) as u64;
-    let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("uniforms"),
-        size: std::mem::size_of::<Uniforms>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-    let output_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("pixels"),
-        size: buffer_size,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("staging"),
-        size: buffer_size,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("prismforge compute"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("prismforge"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("prismforge"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: output_buffer.as_entire_binding(),
-            },
-        ],
-    });
-    let mut encoder =
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: None,
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(uniforms.width.div_ceil(16), uniforms.height.div_ceil(16), 1);
-    }
-    encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
-    queue.submit(Some(encoder.finish()));
-
-    let slice = staging_buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        let _ = sender.send(result);
-    });
-    let _ = device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: None,
-    });
-    receiver
-        .recv()
-        .map_err(|_| anyhow::anyhow!("GPU readback channel closed"))??;
-    let data = slice.get_mapped_range()?;
-    let floats: &[f32] = bytemuck::cast_slice(&data);
-    let pixels: Vec<LinearRgb> = floats
-        .chunks_exact(4)
-        .map(|c| LinearRgb::new(c[0], c[1], c[2]))
-        .collect();
-    drop(data);
-    staging_buffer.unmap();
-    Ok(Framebuffer {
-        width: uniforms.width,
-        height: uniforms.height,
-        pixels,
-    })
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -299,128 +167,691 @@ struct ScriptUniforms {
     _pad: u32,
 }
 
-/// Render a compiled PrismScript program on the GPU by generating
-/// WGSL from its IR. Unsupported constructs error clearly; there is
-/// no silent CPU fallback in explicit GPU mode.
-pub fn render_script_gpu(program: &crate::script::Program) -> Result<Framebuffer> {
-    let wgsl = crate::script::emit_wgsl(program)?;
-    let uniforms = ScriptUniforms {
-        width: program.width,
-        height: program.height,
-        seed: program.seed as u32,
-        _pad: 0,
-    };
-    pollster::block_on(render_script_gpu_async(wgsl, uniforms))
+/// wgpu version the pipeline-cache key is bound to; bump with
+/// Cargo.toml.
+const WGPU_VERSION: &str = "31.0.1";
+/// Default pipeline-cache capacity (compiled pipelines).
+pub const GPU_PIPELINE_CACHE_CAPACITY: usize = 8;
+
+static CONTEXTS_CREATED: AtomicU64 = AtomicU64::new(0);
+static ADAPTER_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static DEVICE_REQUESTS: AtomicU64 = AtomicU64::new(0);
+
+/// GPU counters: process-wide context creation plus the shared
+/// context's pipeline-cache / render counters. Warm renders must
+/// not increase `adapter_requests`/`device_requests` and must hit
+/// the pipeline cache — CI asserts exactly that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuStats {
+    pub contexts_created: u64,
+    pub adapter_requests: u64,
+    pub device_requests: u64,
+    pub pipeline_hits: u64,
+    pub pipeline_misses: u64,
+    pub pipeline_evictions: u64,
+    pub cache_entries: usize,
+    pub cache_capacity: usize,
+    pub renders: u64,
+    pub errors: u64,
 }
 
-async fn render_script_gpu_async(wgsl: String, uniforms: ScriptUniforms) -> Result<Framebuffer> {
-    let instance = wgpu::Instance::default();
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("no GPU adapter available on this machine: {e}"))?;
-    let info = adapter.get_info();
-    eprintln!(
-        "GPU adapter: {} ({:?}, {:?})",
-        info.name, info.backend, info.device_type
-    );
-    let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("prismforge-script"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::default(),
-            ..Default::default()
-        })
-        .await?;
-    let pixel_count = (uniforms.width * uniforms.height) as usize;
-    let buffer_size = (pixel_count * 16) as u64;
-    let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("script uniforms"),
-        size: std::mem::size_of::<ScriptUniforms>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-    let output_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("script pixels"),
-        size: buffer_size,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("script staging"),
-        size: buffer_size,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("prismscript compute"),
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("prismscript"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("prismscript"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: output_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: uniform_buffer.as_entire_binding(),
-            },
-        ],
-    });
-    let mut encoder =
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: None,
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(uniforms.width.div_ceil(16), uniforms.height.div_ceil(16), 1);
+/// Pipeline-cache key: IR hash (script program hash, or the design
+/// shader hash) + adapter capabilities + compiler/wgpu version, so
+/// a pipeline is never reused across devices or codegen versions.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GpuCacheKey {
+    ir_hash: String,
+    caps: String,
+    version: String,
+}
+
+/// Bounded LRU cache (generic so the eviction logic is unit-tested
+/// without a GPU; production values are compute pipelines).
+struct PipelineCache<V> {
+    capacity: usize,
+    entries: HashMap<GpuCacheKey, Arc<V>>,
+    order: VecDeque<GpuCacheKey>,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+impl<V> PipelineCache<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        }
     }
-    encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
-    queue.submit(Some(encoder.finish()));
-    let slice = staging_buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        let _ = sender.send(result);
-    });
-    let _ = device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: None,
-    });
-    receiver
-        .recv()
-        .map_err(|_| anyhow::anyhow!("GPU readback channel closed"))??;
-    let data = slice.get_mapped_range()?;
-    let floats: &[f32] = bytemuck::cast_slice(&data);
-    let pixels: Vec<LinearRgb> = floats
-        .chunks_exact(4)
-        .map(|c| LinearRgb::new(c[0], c[1], c[2]))
-        .collect();
-    drop(data);
-    staging_buffer.unmap();
-    Ok(Framebuffer {
-        width: uniforms.width,
-        height: uniforms.height,
-        pixels,
-    })
+
+    fn get(&mut self, key: &GpuCacheKey) -> Option<Arc<V>> {
+        match self.entries.get(key) {
+            Some(value) => {
+                self.hits += 1;
+                let value = Arc::clone(value);
+                self.order.retain(|existing| existing != key);
+                self.order.push_back(key.clone());
+                Some(value)
+            }
+            None => {
+                self.misses += 1;
+                None
+            }
+        }
+    }
+
+    fn insert(&mut self, key: GpuCacheKey, value: Arc<V>) {
+        self.order.retain(|existing| existing != &key);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+        while self.entries.len() > self.capacity {
+            match self.order.pop_front() {
+                Some(oldest) => {
+                    self.entries.remove(&oldest);
+                    self.evictions += 1;
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+/// Long-lived GPU context: instance/adapter/device/queue are
+/// created once and reused across renders (the pre-V3 runtime
+/// recreated all of them per call). Holds the bounded pipeline
+/// cache and the last successfully rendered framebuffer, so a
+/// device-loss or pipeline error never corrupts the last-good
+/// preview a caller is showing.
+pub struct GpuContext {
+    // Kept alive for the adapter/device lifetime.
+    _instance: wgpu::Instance,
+    _adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    adapter_label: String,
+    caps: String,
+    cache: Mutex<PipelineCache<wgpu::ComputePipeline>>,
+    renders: AtomicU64,
+    errors: AtomicU64,
+    last_good: Mutex<Option<Framebuffer>>,
+    lost: Mutex<Option<String>>,
+}
+
+impl GpuContext {
+    /// Create a context (adapter + device request). Async; the CLI
+    /// blocks at its boundary via [`GpuContext::new_blocking`] or
+    /// the shared-context wrappers below.
+    pub async fn new() -> Result<Self> {
+        let instance = wgpu::Instance::default();
+        ADAPTER_REQUESTS.fetch_add(1, Ordering::Relaxed);
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("no GPU adapter available on this machine: {e}"))?;
+        let info = adapter.get_info();
+        let adapter_label = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let limits = adapter.limits();
+        let caps = format!(
+            "{}|{:?}|{:?}|max_storage={}|max_workgroup_x={}",
+            info.name,
+            info.backend,
+            info.device_type,
+            limits.max_storage_buffer_binding_size,
+            limits.max_compute_workgroup_size_x
+        );
+        DEVICE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("prismforge"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                memory_hints: wgpu::MemoryHints::default(),
+                ..Default::default()
+            })
+            .await?;
+        CONTEXTS_CREATED.fetch_add(1, Ordering::Relaxed);
+        eprintln!("GPU adapter: {adapter_label}");
+        Ok(Self {
+            _instance: instance,
+            _adapter: adapter,
+            device,
+            queue,
+            adapter_label,
+            caps,
+            cache: Mutex::new(PipelineCache::new(GPU_PIPELINE_CACHE_CAPACITY)),
+            renders: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            last_good: Mutex::new(None),
+            lost: Mutex::new(None),
+        })
+    }
+
+    pub fn new_blocking() -> Result<Self> {
+        pollster::block_on(Self::new())
+    }
+
+    pub fn adapter_label(&self) -> &str {
+        &self.adapter_label
+    }
+
+    /// True after a render failed with a device-loss error; the
+    /// shared context is dropped then so the next render recreates
+    /// instance/adapter/device instead of reusing a dead device.
+    pub fn is_lost(&self) -> bool {
+        self.lost.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Last successfully rendered framebuffer, if any. Failed
+    /// renders never replace it.
+    pub fn last_good_preview(&self) -> Option<Framebuffer> {
+        self.last_good
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn clear_pipeline_cache(&self) {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    pub fn stats(&self) -> GpuStats {
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        GpuStats {
+            contexts_created: CONTEXTS_CREATED.load(Ordering::Relaxed),
+            adapter_requests: ADAPTER_REQUESTS.load(Ordering::Relaxed),
+            device_requests: DEVICE_REQUESTS.load(Ordering::Relaxed),
+            pipeline_hits: cache.hits,
+            pipeline_misses: cache.misses,
+            pipeline_evictions: cache.evictions,
+            cache_entries: cache.entries.len(),
+            cache_capacity: cache.capacity,
+            renders: self.renders.load(Ordering::Relaxed),
+            errors: self.errors.load(Ordering::Relaxed),
+        }
+    }
+
+    fn cache_key(&self, ir_hash: String) -> GpuCacheKey {
+        GpuCacheKey {
+            ir_hash,
+            caps: self.caps.clone(),
+            version: format!(
+                "prismforge-{}+wgpu-{WGPU_VERSION}",
+                env!("CARGO_PKG_VERSION")
+            ),
+        }
+    }
+
+    /// Render one of the six ported designs on this context.
+    pub async fn render_design_async(
+        &self,
+        id: &str,
+        settings: &RenderSettings,
+    ) -> Result<Framebuffer> {
+        let design = match design_index(id) {
+            Some(d) => d,
+            None => {
+                self.errors.fetch_add(1, Ordering::Relaxed);
+                bail!(
+                    "design '{id}' has no GPU port yet (GPU designs: {})",
+                    GPU_DESIGNS.join(", ")
+                );
+            }
+        };
+        let info = find_generator(id)?.info();
+        let palette_spec = if settings.palette.is_empty() {
+            info.default_palette
+        } else {
+            settings.palette.as_str()
+        };
+        let (_, stops) = resolve_palette(palette_spec)?;
+        let mut uniform_stops = [[0.0f32; 4]; 8];
+        for (i, stop) in stops.iter().take(8).enumerate() {
+            uniform_stops[i] = [stop.r, stop.g, stop.b, 1.0];
+        }
+        let uniforms = Uniforms {
+            width: settings.width,
+            height: settings.height,
+            seed: settings.seed as u32,
+            design,
+            stop_count: stops.len().min(8) as u32,
+            _pad: [0; 3],
+            stops: uniform_stops,
+        };
+        // One shader for all six designs (design is a uniform), so
+        // one cached pipeline serves every design render.
+        let ir_hash = format!("design-shader:{}", blake3::hash(SHADER.as_bytes()).to_hex());
+        self.dispatch(
+            SHADER,
+            ir_hash,
+            bytemuck::bytes_of(&uniforms),
+            settings.width,
+            settings.height,
+            true,
+        )
+        .await
+    }
+
+    /// Render a compiled PrismScript program (generated WGSL) on
+    /// this context. Unsupported constructs error clearly; there
+    /// is no silent CPU fallback in explicit GPU mode.
+    pub async fn render_script_async(
+        &self,
+        program: &crate::script::Program,
+    ) -> Result<Framebuffer> {
+        let wgsl = match crate::script::emit_wgsl(program) {
+            Ok(wgsl) => wgsl,
+            Err(error) => {
+                self.errors.fetch_add(1, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        let uniforms = ScriptUniforms {
+            width: program.width,
+            height: program.height,
+            seed: program.seed as u32,
+            _pad: 0,
+        };
+        let ir_hash = crate::script::program_ir_hash(program);
+        self.dispatch(
+            &wgsl,
+            ir_hash,
+            bytemuck::bytes_of(&uniforms),
+            program.width,
+            program.height,
+            false,
+        )
+        .await
+    }
+
+    pub fn render_design_blocking(
+        &self,
+        id: &str,
+        settings: &RenderSettings,
+    ) -> Result<Framebuffer> {
+        pollster::block_on(self.render_design_async(id, settings))
+    }
+
+    pub fn render_script_blocking(
+        &self,
+        program: &crate::script::Program,
+    ) -> Result<Framebuffer> {
+        pollster::block_on(self.render_script_async(program))
+    }
+
+    /// Shared dispatch: cached pipeline + per-render buffers.
+    /// `uniform_first` selects the bind-group layout (design
+    /// shader: uniform=0/storage=1; script WGSL: storage=0/
+    /// uniform=1). On success the framebuffer becomes the
+    /// last-good preview; on any error it is left untouched.
+    async fn dispatch(
+        &self,
+        wgsl: &str,
+        ir_hash: String,
+        uniforms: &[u8],
+        width: u32,
+        height: u32,
+        uniform_first: bool,
+    ) -> Result<Framebuffer> {
+        match self
+            .dispatch_inner(wgsl, ir_hash, uniforms, width, height, uniform_first)
+            .await
+        {
+            Ok(framebuffer) => {
+                self.renders.fetch_add(1, Ordering::Relaxed);
+                *self.last_good.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(framebuffer.clone());
+                Ok(framebuffer)
+            }
+            Err(error) => {
+                self.errors.fetch_add(1, Ordering::Relaxed);
+                let message = format!("{error:#}");
+                if message.to_lowercase().contains("device") && message.contains("lost") {
+                    *self.lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn dispatch_inner(
+        &self,
+        wgsl: &str,
+        ir_hash: String,
+        uniforms: &[u8],
+        width: u32,
+        height: u32,
+        uniform_first: bool,
+    ) -> Result<Framebuffer> {
+        let device = &self.device;
+        let queue = &self.queue;
+        // Validation error scope: shader/pipeline creation errors
+        // surface here instead of silently producing a bad
+        // pipeline that would be cached.
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let key = self.cache_key(ir_hash);
+        let cached = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key);
+        let pipeline = match cached {
+            Some(pipeline) => pipeline,
+            None => {
+                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("prismforge compute"),
+                    source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+                });
+                let pipeline = Arc::new(device.create_compute_pipeline(
+                    &wgpu::ComputePipelineDescriptor {
+                        label: Some("prismforge"),
+                        layout: None,
+                        module: &shader,
+                        entry_point: Some("main"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    },
+                ));
+                if let Some(error) = device.pop_error_scope().await {
+                    return Err(anyhow::anyhow!("GPU pipeline creation failed: {error}"));
+                }
+                device.push_error_scope(wgpu::ErrorFilter::Validation);
+                self.cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key, Arc::clone(&pipeline));
+                pipeline
+            }
+        };
+        let pixel_count = (width * height) as usize;
+        let buffer_size = (pixel_count * 16) as u64;
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("uniforms"),
+            size: uniforms.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&uniform_buffer, 0, uniforms);
+        let output_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pixels"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = pipeline.get_bind_group_layout(0);
+        let (uniform_binding, storage_binding) = if uniform_first { (0, 1) } else { (1, 0) };
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("prismforge"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: uniform_binding,
+                    resource: uniform_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: storage_binding,
+                    resource: output_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: None,
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+        }
+        encoder.copy_buffer_to_buffer(&output_buffer, 0, &staging_buffer, 0, buffer_size);
+        queue.submit(Some(encoder.finish()));
+        if let Some(error) = device.pop_error_scope().await {
+            return Err(anyhow::anyhow!("GPU dispatch failed: {error}"));
+        }
+        let slice = staging_buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        receiver
+            .recv()
+            .map_err(|_| anyhow::anyhow!("GPU readback channel closed (device lost?)"))??;
+        let data = slice.get_mapped_range()?;
+        let floats: &[f32] = bytemuck::cast_slice(&data);
+        let pixels: Vec<LinearRgb> = floats
+            .chunks_exact(4)
+            .map(|c| LinearRgb::new(c[0], c[1], c[2]))
+            .collect();
+        drop(data);
+        staging_buffer.unmap();
+        Ok(Framebuffer {
+            width,
+            height,
+            pixels,
+        })
+    }
+}
+
+static SHARED_CONTEXT: Mutex<Option<Arc<GpuContext>>> = Mutex::new(None);
+
+/// Process-wide shared context, created on first use and reused
+/// for every render after that (CLI, bench, Studio-style
+/// re-renders). A context that reported device loss is replaced.
+pub async fn shared_context() -> Result<Arc<GpuContext>> {
+    {
+        let guard = SHARED_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(context) = guard.as_ref()
+            && !context.is_lost()
+        {
+            return Ok(Arc::clone(context));
+        }
+    }
+    let context = Arc::new(GpuContext::new().await?);
+    let mut guard = SHARED_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.as_ref()
+        && !existing.is_lost()
+    {
+        return Ok(Arc::clone(existing));
+    }
+    *guard = Some(Arc::clone(&context));
+    Ok(context)
+}
+
+pub fn shared_context_blocking() -> Result<Arc<GpuContext>> {
+    pollster::block_on(shared_context())
+}
+
+/// Drop the shared context (next render recreates it). Used after
+/// device loss and by cold/warm measurement.
+pub fn reset_shared_context() {
+    *SHARED_CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Clear the shared context's pipeline cache (context/device stay).
+pub fn clear_gpu_pipeline_cache() {
+    if let Some(context) = SHARED_CONTEXT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        context.clear_pipeline_cache();
+    }
+}
+
+/// Process-wide counters plus the shared context's cache/render
+/// counters (zero cache counters before the first render).
+pub fn gpu_stats() -> GpuStats {
+    let guard = SHARED_CONTEXT.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref() {
+        Some(context) => context.stats(),
+        None => GpuStats {
+            contexts_created: CONTEXTS_CREATED.load(Ordering::Relaxed),
+            adapter_requests: ADAPTER_REQUESTS.load(Ordering::Relaxed),
+            device_requests: DEVICE_REQUESTS.load(Ordering::Relaxed),
+            cache_capacity: GPU_PIPELINE_CACHE_CAPACITY,
+            ..GpuStats::default()
+        },
+    }
+}
+
+/// Last-good preview of the shared context, if it has rendered.
+pub fn last_good_preview() -> Option<Framebuffer> {
+    SHARED_CONTEXT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|context| context.last_good_preview())
+}
+
+/// Async design render on the shared context.
+pub async fn render_gpu_async(id: &str, settings: &RenderSettings) -> Result<Framebuffer> {
+    let context = shared_context().await?;
+    let result = context.render_design_async(id, settings).await;
+    if context.is_lost() {
+        reset_shared_context();
+    }
+    result
+}
+
+/// Async PrismScript render on the shared context.
+pub async fn render_script_gpu_async(
+    program: &crate::script::Program,
+) -> Result<Framebuffer> {
+    let context = shared_context().await?;
+    let result = context.render_script_async(program).await;
+    if context.is_lost() {
+        reset_shared_context();
+    }
+    result
+}
+
+/// Blocking design render (CLI boundary) on the shared context.
+pub fn render_gpu(id: &str, settings: &RenderSettings) -> Result<Framebuffer> {
+    pollster::block_on(render_gpu_async(id, settings))
+}
+
+/// Blocking PrismScript render (CLI boundary) on the shared
+/// context. Unsupported constructs error clearly; no silent CPU
+/// fallback in explicit GPU mode.
+pub fn render_script_gpu(program: &crate::script::Program) -> Result<Framebuffer> {
+    pollster::block_on(render_script_gpu_async(program))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(ir: &str) -> GpuCacheKey {
+        GpuCacheKey {
+            ir_hash: ir.to_string(),
+            caps: "llvmpipe|Vulkan".to_string(),
+            version: "prismforge-test+wgpu-31.0.1".to_string(),
+        }
+    }
+
+    #[test]
+    fn pipeline_cache_lru_hits_misses_eviction_clear() {
+        let mut cache: PipelineCache<u32> = PipelineCache::new(2);
+        assert!(cache.get(&key("a")).is_none());
+        cache.insert(key("a"), Arc::new(1));
+        cache.insert(key("b"), Arc::new(2));
+        assert_eq!(*cache.get(&key("a")).unwrap(), 1);
+        // Inserting c evicts b (least recently used after a hit).
+        cache.insert(key("c"), Arc::new(3));
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.evictions, 1);
+        assert!(cache.get(&key("b")).is_none());
+        assert_eq!(cache.hits, 1);
+        assert_eq!(cache.misses, 2);
+        cache.clear();
+        assert!(cache.entries.is_empty());
+        // Same IR hash under different caps/version is a miss:
+        // pipelines are never reused across devices/codegen.
+        cache.insert(key("a"), Arc::new(1));
+        let mut other_caps = key("a");
+        other_caps.caps = "other-gpu|Metal".to_string();
+        assert!(cache.get(&other_caps).is_none());
+        let mut other_version = key("a");
+        other_version.version = "prismforge-next+wgpu-31.0.1".to_string();
+        assert!(cache.get(&other_version).is_none());
+    }
+
+    /// Real-device (llvmpipe in CI) warm-reuse + last-good test.
+    /// Skips only when no adapter exists at all; CI installs
+    /// llvmpipe, so there it must actually run.
+    #[test]
+    fn warm_renders_reuse_context_and_pipeline_last_good_survives_error() {
+        let Ok(context) = GpuContext::new_blocking() else {
+            eprintln!("skipping GPU test: no adapter available");
+            return;
+        };
+        let source = "scene \"T\" { resolution 64 x 36; layer main { \
+                      color = mix(#000000, #FFFFFF, fbm(uv * 3.0)); } \
+                      export \"t.png\"; }";
+        let program = crate::script::compile(source).expect("test program compiles");
+        let before = context.stats();
+        let first = context
+            .render_script_blocking(&program)
+            .expect("first GPU render");
+        let second = context
+            .render_script_blocking(&program)
+            .expect("warm GPU render");
+        assert_eq!(first.pixels.len(), second.pixels.len());
+        for (a, b) in first.pixels.iter().zip(second.pixels.iter()) {
+            assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b), "warm pixels identical");
+        }
+        let after = context.stats();
+        assert_eq!(
+            after.adapter_requests, before.adapter_requests,
+            "warm render must not re-request the adapter"
+        );
+        assert_eq!(
+            after.device_requests, before.device_requests,
+            "warm render must not re-request the device"
+        );
+        assert_eq!(after.pipeline_misses, before.pipeline_misses + 1);
+        assert_eq!(after.pipeline_hits, before.pipeline_hits + 1);
+        // A failed render leaves the last-good preview untouched.
+        let good = context.last_good_preview().expect("last-good set");
+        let settings = RenderSettings {
+            width: 64,
+            height: 36,
+            ..RenderSettings::default()
+        };
+        assert!(context.render_design_blocking("no-such-design", &settings).is_err());
+        let still_good = context.last_good_preview().expect("last-good kept");
+        assert_eq!(good.pixels.len(), still_good.pixels.len());
+        for (a, b) in good.pixels.iter().zip(still_good.pixels.iter()) {
+            assert_eq!((a.r, a.g, a.b), (b.r, b.g, b.b));
+        }
+        assert_eq!(context.stats().errors, after.errors + 1);
+    }
 }

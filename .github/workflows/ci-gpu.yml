@@ -39,6 +39,24 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-tools
       - run: cargo build --release --features gpu
+      - name: GPU context/cache unit tests (llvmpipe)
+        run: cargo test --release --features gpu gpu::tests -- --nocapture
+      - name: Cold vs warm GPU medians + reuse counters (llvmpipe)
+        run: |
+          ./target/release/prismforge gpu-bench examples/first.pf \
+            --iterations 5 --resolution 320x180 | tee /tmp/gpu-bench.json
+          python3 - <<'PYEOF'
+          import json
+          r = json.load(open('/tmp/gpu-bench.json'))
+          print(f"gpu-bench ({r['adapter']}): cold median {r['cold_median_ms']:.3f} ms, "
+                f"warm median {r['warm_median_ms']:.3f} ms, speedup {r['warm_speedup']:.2f}x")
+          assert r['adapter_requests_after'] == r['adapter_requests_before'], r
+          assert r['device_requests_after'] == r['device_requests_before'], r
+          assert r['pipeline_hits'] == r['iterations'], r
+          assert r['pipeline_misses'] == 0, r
+          assert r['errors'] == 0, r
+          print('warm reuse counters OK: adapter/device/pipeline reused')
+          PYEOF
       - name: Render six GPU ports
         run: |
           mkdir -p output/gpu

@@ -136,8 +136,15 @@ fn dest(instr: Instr) -> Option<u16> {
 fn sources(instr: Instr) -> Vec<u16> {
     use Instr::*;
     match instr {
-        Move(_, a) | Neg(_, a) | Not(_, a) | Member(_, a, _) | PaletteSample(_, _, a)
-        | SampleField(_, a) | JumpIfFalse(a, _) | StoreColor(a) | StoreAlpha(a)
+        Move(_, a)
+        | Neg(_, a)
+        | Not(_, a)
+        | Member(_, a, _)
+        | PaletteSample(_, _, a)
+        | SampleField(_, a)
+        | JumpIfFalse(a, _)
+        | StoreColor(a)
+        | StoreAlpha(a)
         | StoreOutput(_, a) => vec![a],
         Add(_, a, b)
         | Sub(_, a, b)
@@ -154,7 +161,12 @@ fn sources(instr: Instr) -> Vec<u16> {
 
 fn infer_type(instr: Instr, types: &[HirType]) -> Option<HirType> {
     use Instr::*;
-    let get = |register: u16| types.get(register as usize).copied().unwrap_or(HirType::Unknown);
+    let get = |register: u16| {
+        types
+            .get(register as usize)
+            .copied()
+            .unwrap_or(HirType::Unknown)
+    };
     Some(match instr {
         ConstFloat(..) | LoadSeed(_) | Member(..) | SampleField(..) => HirType::Float,
         ConstColor(..) | PaletteSample(..) => HirType::Color,
@@ -339,9 +351,7 @@ fn verify_stream(
         }
     }
     if require_color_store && !has_store {
-        report
-            .errors
-            .push(format!("{name}: no color/output store"));
+        report.errors.push(format!("{name}: no color/output store"));
     }
     // Definite assignment over the CFG (must-analysis).
     if !cfg.blocks.is_empty() {

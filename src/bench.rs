@@ -357,8 +357,10 @@ fn bench_gpu(
     config: &BenchConfig,
     reference: &crate::engine::Framebuffer,
 ) -> BackendStage {
-    // The GPU runtime renders at the program's own resolution and
-    // recreates instance/adapter/device/pipeline per call.
+    // The GPU runtime renders at the program's own resolution on
+    // the shared long-lived context (V3 P1): the first call pays
+    // context + pipeline creation, repeats reuse both (pipeline
+    // cache keyed by IR hash + caps + version).
     let mut gpu_program = program.clone();
     gpu_program.width = config.width;
     gpu_program.height = config.height;

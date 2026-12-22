@@ -175,6 +175,16 @@ enum Command {
         #[arg(long, default_value_t = 7)]
         iterations: usize,
     },
+    /// Measure cold (fresh GPU context+pipeline per render) vs
+    /// warm (shared context, cached pipeline) GPU medians
+    /// (requires build with --features gpu)
+    GpuBench {
+        file: PathBuf,
+        #[arg(long, default_value_t = 5)]
+        iterations: usize,
+        #[arg(long, default_value = "320x180")]
+        resolution: String,
+    },
     /// Run the PrismScript language server over stdio
     Lsp,
     /// List implemented generators
@@ -486,6 +496,11 @@ fn main() -> Result<()> {
         } => script_sweep(&file, &params, dry_run),
         Command::CompileDir { dir, output } => script_compile_dir(&dir, &output),
         Command::ModuleBench { file, iterations } => script_module_bench(&file, iterations),
+        Command::GpuBench {
+            file,
+            iterations,
+            resolution,
+        } => script_gpu_bench(&file, iterations, &resolution),
         Command::Lsp => prismforge::lsp::serve_lsp(),
         Command::Serve { port } => prismforge::serve::serve(port),
         Command::Batch(args) => batch_command(*args),
@@ -1445,6 +1460,74 @@ fn script_module_bench(file: &std::path::Path, iterations: usize) -> Result<()> 
         stats.cache_misses.len()
     );
     Ok(())
+}
+
+/// Cold vs warm GPU render medians (V3 P1): cold creates a fresh
+/// GpuContext (instance/adapter/device/pipeline) per iteration;
+/// warm reuses one context and its pipeline cache. Prints JSON
+/// with the counters CI asserts on (warm adapter/device requests
+/// unchanged, pipeline hits on every warm render).
+fn script_gpu_bench(file: &Path, iterations: usize, resolution: &str) -> Result<()> {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (file, iterations, resolution);
+        bail!("GPU support not compiled in; rebuild with --features gpu");
+    }
+    #[cfg(feature = "gpu")]
+    {
+        let iterations = iterations.max(1);
+        let (width, height) = parse_resolution(resolution)?;
+        let mut program = compile_script(file, &std::collections::HashMap::new())?;
+        program.width = width;
+        program.height = height;
+        let median = |mut samples: Vec<f64>| -> f64 {
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            samples[samples.len() / 2]
+        };
+        let mut cold = Vec::new();
+        for _ in 0..iterations {
+            let started = Instant::now();
+            let context = prismforge::gpu::GpuContext::new_blocking()?;
+            let framebuffer = context.render_script_blocking(&program)?;
+            std::hint::black_box(framebuffer.pixels.len());
+            cold.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let context = prismforge::gpu::GpuContext::new_blocking()?;
+        // Prime context + pipeline cache (not timed).
+        context.render_script_blocking(&program)?;
+        let before = context.stats();
+        let mut warm = Vec::new();
+        for _ in 0..iterations {
+            let started = Instant::now();
+            let framebuffer = context.render_script_blocking(&program)?;
+            std::hint::black_box(framebuffer.pixels.len());
+            warm.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let after = context.stats();
+        let (cold_ms, warm_ms) = (median(cold), median(warm));
+        println!(
+            "{{\"file\": {:?}, \"adapter\": {:?}, \"resolution\": \"{width}x{height}\", \
+             \"iterations\": {iterations}, \"cold_median_ms\": {cold_ms:.3}, \
+             \"warm_median_ms\": {warm_ms:.3}, \"warm_speedup\": {:.2}, \
+             \"adapter_requests_before\": {}, \"adapter_requests_after\": {}, \
+             \"device_requests_before\": {}, \"device_requests_after\": {}, \
+             \"pipeline_hits\": {}, \"pipeline_misses\": {}, \
+             \"cache_entries\": {}, \"renders\": {}, \"errors\": {}}}",
+            file.display().to_string(),
+            context.adapter_label(),
+            cold_ms / warm_ms.max(1e-9),
+            before.adapter_requests,
+            after.adapter_requests,
+            before.device_requests,
+            after.device_requests,
+            after.pipeline_hits - before.pipeline_hits,
+            after.pipeline_misses - before.pipeline_misses,
+            after.cache_entries,
+            after.renders,
+            after.errors
+        );
+        Ok(())
+    }
 }
 
 fn parse_param_overrides(params: &[String]) -> Result<std::collections::HashMap<String, String>> {

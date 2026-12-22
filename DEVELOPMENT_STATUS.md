@@ -9,6 +9,15 @@ Offline mirror: `docs/guide.md`.
 
 ## V3 compiler upgrade sprint (in progress)
 
+### V3 P1 slice 4: GPU context/pipeline cache (landed)
+Long-lived `GpuContext` (instance/adapter/device/queue once) +
+bounded clearable pipeline cache keyed by IR hash + adapter caps
++ compiler/wgpu version, stats counters, async API with CLI
+blocking at the boundary, last-good preview preserved across
+device-loss/pipeline errors, `gpu-bench` cold/warm medians with
+CI counter assertions (llvmpipe). Measured numbers recorded
+below once CI reports them.
+
 ### V3 P1 slice 3: typed HIR/CFG (landed)
 Shared CFG (blocks/edges/dominators) + typed HIR (inferred
 register types, layer + texture streams) + verifier (structural

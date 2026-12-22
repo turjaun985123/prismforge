@@ -204,6 +204,10 @@ programs; they cover every feature and all render in CI.
   golden-guilloche liquid-chrome`) via `render --design X --gpu`.
   PrismScript: WGSL generated from IR (`emit-wgsl`, `--backend gpu|auto`);
   unsupported features error explicitly in gpu mode, fall back in auto.
+  Long-lived shared `GpuContext` + bounded pipeline cache (IR hash +
+  caps + version key, clearable, stats); async API, CLI blocks at the
+  boundary; failed renders keep the last-good preview.
+  `gpu-bench file.pf` = cold vs warm medians + reuse counters.
   CI proof is llvmpipe (software Vulkan) — real-GPU speed/appearance
   needs the user's machine verdict; never claim it from CI.
 

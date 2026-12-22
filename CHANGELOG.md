@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased — V3 P1 slice 4: GPU context + pipeline cache
+
+- `src/gpu.rs` rewritten around a long-lived `GpuContext`:
+  instance/adapter/device/queue are created once and reused
+  (previously recreated per render). Bounded LRU pipeline cache
+  (capacity 8, clearable) keyed by IR hash (script program hash /
+  design-shader hash) + adapter capabilities + compiler/wgpu
+  version, with hit/miss/eviction stats and process-wide
+  context/adapter/device request counters (`gpu_stats()`).
+- Async API (`GpuContext::render_*_async`, `render_gpu_async`,
+  `render_script_gpu_async`, `shared_context()`); the CLI blocks
+  at its boundary. Validation error scopes surface shader/
+  pipeline errors instead of caching bad pipelines; device-loss
+  drops the shared context so the next render recreates it, and
+  failed renders never replace the last-good preview
+  (`last_good_preview()`).
+- New `prismforge gpu-bench <file.pf>`: cold (fresh context +
+  pipeline per render) vs warm (shared context, cached pipeline)
+  medians as JSON with reuse counters; CI (llvmpipe) asserts warm
+  renders re-request neither adapter nor device and hit the
+  pipeline cache every time. Bench GPU stage now measures the
+  shared-context path. `.pfc` v3 unchanged.
+
 ## Unreleased — V3 P1 slice 3: typed HIR/CFG + verifier
 
 - `src/compiler/cfg.rs`: shared control-flow graph over register
