@@ -122,7 +122,7 @@ fn shade(u: float, v: float) -> color {
         let base_y = ground + 0.03 * hash2(vec2(float(cell), 5.0), 29167.0);
         let t = (base_y - v) / tree_h;
         let present = hash2(vec2(float(cell), 7.0), 29168.0) > 0.30;
-        if present && (0.0..=1.0).contains(&t) {
+        if present && (t >= 0.0 && t <= 1.0) {
             let half_width = 0.52 * (1.0 - t * 0.82) * (0.75 + 0.25 * abs(sin((t * 22.0))));
             if abs(local) < half_width {
                 let pine = #0A0718;

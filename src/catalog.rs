@@ -201,10 +201,23 @@ pub fn design_from_source(source_text: &str, source: &str, fallback_id: &str) ->
 
 /// All embedded designs, metadata parsed.
 pub fn embedded_designs() -> Result<Vec<CatalogDesign>> {
-    EMBEDDED_GENERATORS
-        .iter()
-        .map(|(id, _category, source)| design_from_source(source, "embedded", id))
-        .collect()
+    let mut designs = Vec::new();
+    let mut errors = Vec::new();
+    for (id, _category, source) in EMBEDDED_GENERATORS {
+        match design_from_source(source, "embedded", id) {
+            Ok(design) => designs.push(design),
+            Err(error) => errors.push(format!("{error:#}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(designs)
+    } else {
+        bail!(
+            "{} embedded design(s) failed to compile:\n{}",
+            errors.len(),
+            errors.join("\n")
+        )
+    }
 }
 
 /// Discover `examples/generators/<category>/*.pf` under `root`
