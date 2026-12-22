@@ -3,7 +3,17 @@
 import { readFileSync } from "node:fs";
 
 const bytes = readFileSync(process.argv[2]);
-const { instance } = await WebAssembly.instantiate(bytes, {});
+const module = new WebAssembly.Module(bytes);
+console.log("wasm imports:", WebAssembly.Module.imports(module).map(i => i.module + "." + i.name).join(", ") || "none");
+const imports = {};
+for (const entry of WebAssembly.Module.imports(module)) {
+  imports[entry.module] = imports[entry.module] || {};
+  if (entry.kind === "function") imports[entry.module][entry.name] = () => 0;
+  else if (entry.kind === "global") imports[entry.module][entry.name] = new WebAssembly.Global({ value: "i32" }, 0);
+  else if (entry.kind === "memory") imports[entry.module][entry.name] = new WebAssembly.Memory({ initial: 1 });
+  else if (entry.kind === "table") imports[entry.module][entry.name] = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
+}
+const { instance } = await WebAssembly.instantiate(bytes, imports);
 const wasm = instance.exports;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

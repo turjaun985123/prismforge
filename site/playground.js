@@ -5,10 +5,27 @@ let memory = null;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+
+// Some transitive deps declare wasm-bindgen imports on wasm32 even
+// though the playground never calls them; stub every declared import.
+function stubImports(bytes) {
+  const module = new WebAssembly.Module(bytes);
+  const imports = {};
+  for (const entry of WebAssembly.Module.imports(module)) {
+    imports[entry.module] = imports[entry.module] || {};
+    if (entry.kind === "function") imports[entry.module][entry.name] = () => 0;
+    else if (entry.kind === "global") imports[entry.module][entry.name] = new WebAssembly.Global({ value: "i32" }, 0);
+    else if (entry.kind === "memory") imports[entry.module][entry.name] = new WebAssembly.Memory({ initial: 1 });
+    else if (entry.kind === "table") imports[entry.module][entry.name] = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
+  }
+  return imports;
+}
+
 async function loadWasm() {
   const response = await fetch("prismforge.wasm");
   if (!response.ok) throw new Error("failed to load prismforge.wasm: " + response.status);
-  const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+  const bytes = await response.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, stubImports(bytes));
   wasm = instance.exports;
   memory = wasm.memory;
 }
