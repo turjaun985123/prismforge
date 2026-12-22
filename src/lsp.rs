@@ -274,17 +274,22 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
         let signature = types::builtin_signature(name);
         push(&mut items, name, 3, &signature);
     }
+    for keyword in types::KEYWORDS {
+        push(&mut items, keyword, 14, "keyword");
+    }
     // Stdlib namespaces, grouped: the namespace itself plus every
     // qualified `namespace.member` form (flat names above keep
     // working; qualified access needs no import).
     for namespace in types::STDLIB_NAMESPACES {
         let members = types::stdlib_namespace_members(namespace).unwrap_or(&[]);
-        push(
-            &mut items,
-            namespace,
-            9,
-            &format!("stdlib namespace: {}", members.join(", ")),
-        );
+        if !seen.iter().any(|existing| existing == namespace) {
+            seen.push(namespace.to_string());
+            items.push(json!({
+                "label": namespace,
+                "kind": 9,
+                "detail": format!("stdlib namespace: {}", members.join(", ")),
+            }));
+        }
         for member in members {
             let qualified = format!("{namespace}.{member}");
             if !seen.iter().any(|existing| existing == &qualified) {
@@ -300,9 +305,6 @@ fn completion_items_at(analysis: &Analysis, uri: &str, line: u32, character: u32
                 }));
             }
         }
-    }
-    for keyword in types::KEYWORDS {
-        push(&mut items, keyword, 14, "keyword");
     }
     Value::Array(items)
 }
@@ -502,10 +504,7 @@ fn signature_help(analysis: &Analysis, line: u32, character: u32) -> Value {
         (label, symbol.params.clone())
     } else if let Some((builtin, _, _)) = types::builtin_lookup(flat) {
         let params = types::builtin_param_labels(builtin);
-        (
-            format!("{name}({})", params.join(", ")),
-            params,
-        )
+        (format!("{name}({})", params.join(", ")), params)
     } else {
         return Value::Null;
     };
@@ -1129,12 +1128,7 @@ scene \"Demo\" {
         // Namespace item (Module kind) + qualified members grouped
         // by namespace, flat names still present.
         assert_eq!(find("noise")["kind"], 9);
-        assert!(
-            find("noise")["detail"]
-                .as_str()
-                .unwrap()
-                .contains("fbm")
-        );
+        assert!(find("noise")["detail"].as_str().unwrap().contains("fbm"));
         assert_eq!(find("noise.fbm")["detail"], "noise.fbm(p, [octaves])");
         assert_eq!(find("noise.fbm")["labelDetails"]["description"], "noise");
         assert_eq!(find("math.sin")["labelDetails"]["description"], "math");

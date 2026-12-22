@@ -1234,10 +1234,7 @@ scene "M" {
             ),
         )]);
         assert!(compile(dir.path(), "main.pf").is_ok());
-        let dir = project(&[(
-            "main.pf",
-            &SCENE.replace("VALUE", "noise.fbmm(uv)"),
-        )]);
+        let dir = project(&[("main.pf", &SCENE.replace("VALUE", "noise.fbmm(uv)"))]);
         let error = compile(dir.path(), "main.pf").unwrap_err().to_string();
         assert!(error.contains("E0302"), "{error}");
         assert!(error.contains("unknown member 'fbmm'"), "{error}");

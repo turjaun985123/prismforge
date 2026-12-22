@@ -8673,7 +8673,10 @@ scene "LoopPalette" {
             ("sd_circle(uv, 0.5)", "sdf.sd_circle(uv, 0.5)"),
             ("glow(0.5, 1.0)", "geometry.glow(0.5, 1.0)"),
             ("random(uv)", "sampling.random(uv)"),
-            ("smoothstep(0.0, 1.0, 0.5)", "animation.smoothstep(0.0, 1.0, 0.5)"),
+            (
+                "smoothstep(0.0, 1.0, 0.5)",
+                "animation.smoothstep(0.0, 1.0, 0.5)",
+            ),
             // Special-cased builtins resolve through namespaces too.
             ("gradient(ramp, 0.5)", "color.gradient(ramp, 0.5)"),
             ("sample_field(uv)", "sampling.sample_field(uv)"),

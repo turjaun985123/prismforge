@@ -213,18 +213,16 @@ pub fn resolve_qualified_builtin(name: &str) -> Option<Result<&'static str, Stri
     }
     let parts: Vec<&str> = name.split('.').collect();
     let (namespace, member) = match parts.as_slice() {
-        [namespace, member] => {
-            match STDLIB_NAMESPACES.iter().copied().find(|ns| ns == namespace) {
-                Some(namespace) => (namespace, *member),
-                None => {
-                    return Some(Err(format!(
-                        "unknown stdlib namespace '{namespace}' in '{name}' \
+        [namespace, member] => match STDLIB_NAMESPACES.iter().copied().find(|ns| ns == namespace) {
+            Some(namespace) => (namespace, *member),
+            None => {
+                return Some(Err(format!(
+                    "unknown stdlib namespace '{namespace}' in '{name}' \
                          (namespaces: {})",
-                        STDLIB_NAMESPACES.join(", ")
-                    )));
-                }
+                    STDLIB_NAMESPACES.join(", ")
+                )));
             }
-        }
+        },
         [first, second, member] => {
             let segments = vec![first.to_string(), second.to_string()];
             match stdlib_module_namespace(&segments) {
@@ -247,14 +245,20 @@ pub fn resolve_qualified_builtin(name: &str) -> Option<Result<&'static str, Stri
         }
     };
     let members = stdlib_namespace_members(namespace).unwrap_or(&[]);
-    Some(match members.iter().copied().find(|candidate| *candidate == member) {
-        Some(flat) => Ok(flat),
-        None => Err(format!(
-            "unknown member '{member}' in stdlib namespace '{namespace}' \
+    Some(
+        match members
+            .iter()
+            .copied()
+            .find(|candidate| *candidate == member)
+        {
+            Some(flat) => Ok(flat),
+            None => Err(format!(
+                "unknown member '{member}' in stdlib namespace '{namespace}' \
              (members: {})",
-            members.join(", ")
-        )),
-    })
+                members.join(", ")
+            )),
+        },
+    )
 }
 
 #[cfg(test)]
@@ -307,10 +311,7 @@ mod tests {
             resolve_qualified_builtin("sdf.sd_circle"),
             Some(Ok("sd_circle"))
         );
-        assert_eq!(
-            resolve_qualified_builtin("math.noise.fbm"),
-            Some(Ok("fbm"))
-        );
+        assert_eq!(resolve_qualified_builtin("math.noise.fbm"), Some(Ok("fbm")));
         // Every builtin resolves through its primary namespace.
         for (name, _, _) in builtin_signatures() {
             let namespace = builtin_namespace(name).unwrap();
@@ -322,7 +323,10 @@ mod tests {
             );
         }
         let unknown_ns = resolve_qualified_builtin("noize.fbm").unwrap().unwrap_err();
-        assert!(unknown_ns.contains("unknown stdlib namespace 'noize'"), "{unknown_ns}");
+        assert!(
+            unknown_ns.contains("unknown stdlib namespace 'noize'"),
+            "{unknown_ns}"
+        );
         assert!(unknown_ns.contains("noise"), "{unknown_ns}");
         let unknown_member = resolve_qualified_builtin("noise.fbmm")
             .unwrap()
