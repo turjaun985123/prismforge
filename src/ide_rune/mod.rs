@@ -268,7 +268,6 @@ struct RenderOutcome {
     error: bool,
 }
 
-
 /// Where a design-catalog entry comes from. The browser UI only
 /// knows `CatalogEntry`; switching the catalog source (built-in
 /// registry today, `examples/*.pf` discovery after the generator
@@ -1391,7 +1390,6 @@ impl IdeState {
 
     // -- generators ------------------------------------------------------
 
-
     /// Switch the browser catalog source (built-in registry vs
     /// `examples/*.pf` discovery). The UI reads only `CatalogEntry`,
     /// so this is the whole switch.
@@ -1421,10 +1419,23 @@ impl IdeState {
         entry: &CatalogEntry,
         width: u32,
         height: u32,
+        graded: bool,
     ) -> Result<Framebuffer> {
         match &entry.source {
             EntrySource::BuiltIn => {
-                let settings = self.generators.settings(width, height);
+                let settings = if graded {
+                    self.generators.settings(width, height)
+                } else {
+                    RenderSettings {
+                        width,
+                        height,
+                        seed: 82_931,
+                        quality: Quality::Preview,
+                        samples: 1,
+                        quiet: true,
+                        ..RenderSettings::default()
+                    }
+                };
                 let (fb, _) = render_design(&entry.id, settings)?;
                 Ok(fb)
             }
@@ -1483,7 +1494,7 @@ impl IdeState {
             else {
                 continue;
             };
-            if let Ok(fb) = self.render_entry(&entry, 192, 108) {
+            if let Ok(fb) = self.render_entry(&entry, 192, 108, false) {
                 let pixels = Pixels::new();
                 pixels.set(fb.width, fb.height, fb_to_rgba(&fb));
                 self.generators.thumbs.insert(id, pixels);
@@ -1508,7 +1519,7 @@ impl IdeState {
             return;
         };
         let started = Instant::now();
-        match self.render_entry(&entry, 640, 360) {
+        match self.render_entry(&entry, 640, 360, true) {
             Ok(fb) => {
                 self.generators
                     .preview
@@ -1955,8 +1966,7 @@ pub fn highlight_spans(source: &str) -> Vec<Span> {
                 .ok()
                 .filter(|value| {
                     hex.len() == 6
-                        && (((value >> 16) & 0xff) + ((value >> 8) & 0xff) + (value & 0xff))
-                            > 140
+                        && (((value >> 16) & 0xff) + ((value >> 8) & 0xff) + (value & 0xff)) > 140
                 })
                 .map(rune::Color::srgb)
                 .unwrap_or_else(theme::amber);
@@ -2275,6 +2285,7 @@ pub fn smoke() -> Result<String> {
         state.generators.preview_size == (640, 360),
         "generator preview"
     );
+    let thumbs_rendered = state.generators.thumbs.len();
     // Catalog source switch: examples .pf discovery, same browser.
     state.set_catalog_source(CatalogSource::ExampleFiles);
     anyhow::ensure!(
@@ -2299,7 +2310,7 @@ pub fn smoke() -> Result<String> {
         state.active_tab().map(|t| t.params.len()).unwrap_or(0),
         state.generators.catalog.entries.len(),
         PALETTES.len(),
-        state.generators.thumbs.len(),
+        thumbs_rendered,
         &info.frame_hash[..info.frame_hash.len().min(12)]
     ))
 }
