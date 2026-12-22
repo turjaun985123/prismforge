@@ -375,11 +375,8 @@ impl eframe::App for StudioApp {
                 left.label("Parameters");
                 for param in &mut self.state.params {
                     if param.is_float() {
-                        let slider = egui::Slider::new(
-                            &mut param.value,
-                            param.min..=param.max,
-                        )
-                        .text(&param.name);
+                        let slider = egui::Slider::new(&mut param.value, param.min..=param.max)
+                            .text(&param.name);
                         if left.add(slider).changed() {
                             param_changed = true;
                         }
@@ -398,10 +395,7 @@ impl eframe::App for StudioApp {
             }
 
             let right = &mut columns[1];
-            right.label(format!(
-                "Preview {}x{}",
-                PREVIEW_WIDTH, PREVIEW_HEIGHT
-            ));
+            right.label(format!("Preview {}x{}", PREVIEW_WIDTH, PREVIEW_HEIGHT));
             if let Some(id) = texture_id {
                 let width = right.available_width();
                 let height = width * PREVIEW_HEIGHT as f32 / PREVIEW_WIDTH as f32;
@@ -451,7 +445,7 @@ mod tests {
         let mut state = StudioState::default();
         assert!(state.load_example("first"));
         assert!(state.diagnostics.is_none(), "{:?}", state.diagnostics);
-        let preview = state.preview.expect("preview rendered");
+        let preview = state.preview.as_ref().expect("preview rendered");
         assert_eq!((preview.width, preview.height), (640, 360));
         assert_eq!(preview.rgba.len(), 640 * 360 * 4);
         assert!(!state.load_example("no-such-example"));
@@ -466,7 +460,7 @@ mod tests {
         assert!(state.params[0].is_float());
         let before = state.preview.clone().expect("preview").rgba;
         assert!(state.set_param("strength", 3.5));
-        let after = state.preview.expect("preview").rgba;
+        let after = state.preview.clone().expect("preview").rgba;
         assert_ne!(before, after, "param override must change pixels");
         assert!(!state.set_param("missing", 1.0));
     }

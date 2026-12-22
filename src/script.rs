@@ -3909,6 +3909,7 @@ fn call_builtin(seed: u64, name: &str, args: &[[f32; 4]]) -> Value {
 /// Shared builtin evaluation for the JIT host callback: identical
 /// semantics to the VM because it is the same code path, addressed
 /// by bytecode builtin id.
+#[cfg(feature = "jit")]
 pub(crate) fn builtin_value(id: usize, seed: u64, args: &[[f32; 4]]) -> [f32; 4] {
     match BUILTINS.get(id) {
         Some((name, _, _)) => call_builtin(seed, name, args).v,
