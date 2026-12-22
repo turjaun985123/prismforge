@@ -1,0 +1,9 @@
+scene "Topographic Lines" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #10231C;
+    layer main {
+        let h = fbm(centered_uv * 2.6, octaves: 6); let line = exp(-abs(fract(h * 14.0) - 0.5) * 16.0); color = mix(#10231C, #8FE3B0, line);
+    }
+    export "topo.png";
+}

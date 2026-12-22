@@ -1,0 +1,14 @@
+scene "Golden Dust" {
+    resolution 1280 x 720;
+    background #0D0903;
+    particles dust {
+        count 20000;
+        seed 48291;
+        size 2.0;
+        opacity 0.45;
+        steps 120;
+        flow 0.008;
+        color #FFD77D;
+    }
+    export "gold-dust.png";
+}

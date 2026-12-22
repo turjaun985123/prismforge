@@ -1,0 +1,9 @@
+scene "Hex Glow Field" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #070B16;
+    layer main {
+        let w = worley(centered_uv * 6.0); let edge = exp(-abs(w - 0.32) * 22.0); color = mix(#070B16, #22D3EE, edge);
+    }
+    export "hexglow.png";
+}

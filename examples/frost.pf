@@ -1,0 +1,9 @@
+scene "Procedural Frost" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #0A1A2E;
+    layer main {
+        let w = worley(centered_uv * 7.0); color = mix(#0A1A2E, #DFF4FF, clamp(1.0 - w * 2.2, 0.0, 1.0));
+    }
+    export "frost.png";
+}

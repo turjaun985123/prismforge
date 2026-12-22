@@ -1,0 +1,9 @@
+scene "Circuit Traces" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #04150C;
+    layer main {
+        let p = vec2(floor(uv.x * 28.0), floor(uv.y * 16.0)); let cell = random(p, seed); let trace = step(0.82, cell); color = mix(#04150C, #2EE66B, trace * (0.4 + cell * 0.6));
+    }
+    export "circuit.png";
+}

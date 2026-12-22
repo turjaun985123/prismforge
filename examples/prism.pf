@@ -1,0 +1,9 @@
+scene "Prism Refraction" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #0A0A14;
+    layer main {
+        let band = fract(centered_uv.x * 0.45 + centered_uv.y * 0.3 + fbm(centered_uv * 2.0, octaves: 4) * 0.4); color = hsv(band, 0.65, 0.9) * exp(-abs(centered_uv.y) * 1.6);
+    }
+    export "prism.png";
+}

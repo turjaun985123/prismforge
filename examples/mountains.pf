@@ -1,0 +1,9 @@
+scene "Mountain Silhouette" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #F2C894;
+    layer main {
+        let ridge = 0.45 + fbm(vec2(uv.x * 4.0, 0.0), octaves: 5) * 0.3; let mask = step(ridge, uv.y); color = mix(mix(#F7D9A8, #E8836B, uv.y), #2E4057, mask);
+    }
+    export "mountains.png";
+}

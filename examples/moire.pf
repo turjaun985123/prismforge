@@ -1,0 +1,9 @@
+scene "Moire Pattern" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #0B0B12;
+    layer main {
+        let p = centered_uv; let a = sin(length(p - vec2(0.35, 0.0)) * 90.0); let b = sin(length(p + vec2(0.35, 0.0)) * 90.0); color = mix(#0B0B12, #F2F2F2, clamp(a * b * 0.5 + 0.5, 0.0, 1.0));
+    }
+    export "moire.png";
+}

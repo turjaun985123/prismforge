@@ -1,0 +1,9 @@
+scene "Velvet Drape" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #1E0512;
+    layer main {
+        let fold = sin(centered_uv.x * 7.0 + fbm(centered_uv * 1.8, octaves: 4) * 6.0); color = mix(#2B0718, #A4133C, pow(clamp(fold * 0.5 + 0.5, 0.0, 1.0), 2.0));
+    }
+    export "velvet.png";
+}

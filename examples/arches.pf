@@ -1,0 +1,13 @@
+material plaster { base_color #E8DCC8; roughness 0.8; }
+material bronze { base_color #8C5A2B; metallic 0.9; roughness 0.35; }
+scene "Architectural Arches" {
+    resolution 1280 x 720;
+    camera { position vec3(0.0, 1.2, 6.0); target vec3(0.0, 1.0, 0.0); focal_length 45.0; }
+    environment { color #DCE8F2; intensity 0.7; }
+    plane ground { position vec3(0.0, 0.0, 0.0); material plaster; }
+    box left { position vec3(-1.6, 1.0, 0.0); size vec3(0.35, 1.0, 0.35); material plaster; }
+    box right { position vec3(1.6, 1.0, 0.0); size vec3(0.35, 1.0, 0.35); material plaster; }
+    torus arch { position vec3(0.0, 2.0, 0.0); major_radius 1.6; minor_radius 0.22; material bronze; }
+    point_light sun { position vec3(4.0, 6.0, 4.0); color #FFF2DB; intensity 16.0; }
+    export "arches.png";
+}

@@ -1,0 +1,9 @@
+scene "Frozen Lake" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #DCEEF7;
+    layer main {
+        let w = worley(centered_uv * 4.0); let crack = exp(-abs(w - 0.4) * 26.0); color = mix(mix(#BFE3F2, #FFFFFF, fbm(centered_uv * 3.0, octaves: 5)), #4A7FA5, crack);
+    }
+    export "ice.png";
+}

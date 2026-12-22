@@ -1,0 +1,9 @@
+scene "Volcanic Lava" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #120402;
+    layer main {
+        let q = domain_warp(centered_uv * 2.8, 2.0); let crack = exp(-abs(sin(q.x * 5.0 + q.y * 4.0)) * 7.0); color = mix(#1A0B06, #FF6B1A, crack);
+    }
+    export "lava.png";
+}

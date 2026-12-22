@@ -1,0 +1,9 @@
+scene "Rose Gold Satin" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #2A1216;
+    layer main {
+        let fold = sin(centered_uv.x * 5.0 + centered_uv.y * 2.0 + fbm(centered_uv * 2.0, octaves: 5) * 5.0); color = mix(#3D1A20, #F4B8A0, pow(clamp(fold * 0.5 + 0.5, 0.0, 1.0), 2.6));
+    }
+    export "rose-gold.png";
+}

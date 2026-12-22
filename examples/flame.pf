@@ -1,0 +1,9 @@
+scene "Fractal Flame" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #0D0208;
+    layer main {
+        let q = domain_warp(centered_uv * 2.4, 2.6); let n = ridged(q * 2.0, octaves: 6); color = mix(#0D0208, mix(#FF5A1F, #FFD23F, n), clamp(n * 1.5, 0.0, 1.0));
+    }
+    export "flame.png";
+}

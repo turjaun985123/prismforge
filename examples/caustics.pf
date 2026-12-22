@@ -1,0 +1,9 @@
+scene "Underwater Caustics" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #03263B;
+    layer main {
+        let p = centered_uv * 4.0; let n = fbm(p + vec2(sin(p.y * 3.0), cos(p.x * 3.0)), octaves: 5); color = mix(#03263B, #7FE7FF, pow(clamp(n, 0.0, 1.0), 3.0));
+    }
+    export "caustics.png";
+}

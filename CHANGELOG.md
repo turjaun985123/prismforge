@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.0 — PrismForge V2 Milestones 5+6 (simulations, materials, 3D)
+
+- Particle systems: deterministic spawn, curl-noise advection,
+  additive splat draw, bounded counts
+- Gray-Scott reaction-diffusion simulation declaration sampled
+  in layers via sample_field(uv)
+- Material declarations (base_color/metallic/roughness/emissive)
+- 3D scene compiler: camera, environment, plane/sphere/box/
+  cylinder/torus, area/point lights, ray-marched SDF rendering
+  with soft shadows, specular, fog
+- 50 working examples total
+
 ## 0.12.0 — PrismForge V2 Milestone 4 (layers and geometry)
 
 - Multiple layers with 9 blend modes + opacity + per-pixel alpha,

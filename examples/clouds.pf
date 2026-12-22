@@ -1,0 +1,9 @@
+scene "Volumetric Clouds" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #87B5D9;
+    layer main {
+        let n = fbm(vec2(uv.x * 5.0, uv.y * 2.5), octaves: 7); color = mix(#5E93C4, #FFFFFF, clamp(n * 1.3 - uv.y * 0.25, 0.0, 1.0));
+    }
+    export "clouds.png";
+}

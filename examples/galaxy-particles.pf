@@ -1,0 +1,19 @@
+scene "Particle Galaxy" {
+    resolution 1280 x 720;
+    seed 777;
+    background #02020A;
+    layer core {
+        blend additive;
+        color = #FFE9B8 * exp(-length(centered_uv) * 3.5);
+    }
+    particles stars {
+        count 30000;
+        seed 777;
+        size 1.6;
+        opacity 0.5;
+        steps 80;
+        flow 0.012;
+        color #CFE8FF;
+    }
+    export "galaxy-particles.png";
+}

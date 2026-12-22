@@ -7,13 +7,13 @@ scene "Layered Paper Cut" {
         fill #E9C46A;
     }
     layer hills {
-        let ridge = 0.25 + sin(uv.x * 7.0) * 0.08;
+        let ridge = 0.68 + sin(uv.x * 7.0) * 0.08;
         let mask = step(ridge, uv.y);
         color = #2A9D8F;
         alpha = mask;
     }
     layer front {
-        let ridge = 0.12 + sin(uv.x * 5.0 + 2.0) * 0.06;
+        let ridge = 0.84 + sin(uv.x * 5.0 + 2.0) * 0.06;
         color = #264653;
         alpha = step(ridge, uv.y);
     }

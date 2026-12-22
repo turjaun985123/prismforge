@@ -1,0 +1,9 @@
+scene "Pearl Iridescence" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #EDEAE6;
+    layer main {
+        let n = fbm(centered_uv * 3.2, octaves: 6); color = hsv(fract(n * 0.9 + 0.55), 0.28, 0.96);
+    }
+    export "pearl.png";
+}

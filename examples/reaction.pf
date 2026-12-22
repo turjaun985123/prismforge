@@ -1,0 +1,15 @@
+scene "Reaction Diffusion" {
+    resolution 1280 x 720;
+    seed 82931;
+    simulation organic {
+        type reaction_diffusion;
+        resolution 320;
+        iterations 1200;
+        parameters { feed 0.037; kill 0.060; }
+    }
+    layer crystal {
+        let field = sample_field(uv);
+        color = mix(#041723, #36F4D1, clamp(field * 2.4, 0.0, 1.0));
+    }
+    export "reaction.png";
+}

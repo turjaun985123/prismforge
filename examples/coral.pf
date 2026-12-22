@@ -1,0 +1,15 @@
+scene "Coral Growth" {
+    resolution 1280 x 720;
+    seed 1234;
+    simulation coral {
+        resolution 320;
+        iterations 1500;
+        feed 0.0545;
+        kill 0.062;
+    }
+    layer reef {
+        let field = sample_field(uv);
+        color = mix(#0B2A4A, #FF7A59, clamp(field * 2.2, 0.0, 1.0));
+    }
+    export "coral.png";
+}

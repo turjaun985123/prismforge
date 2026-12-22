@@ -1,0 +1,9 @@
+scene "Magnetic Field" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #050510;
+    layer main {
+        let p = centered_uv; let d1 = length(p - vec2(0.6, 0.0)); let d2 = length(p + vec2(0.6, 0.0)); let field = sin(28.0 * (d1 - d2)); color = mix(#050510, #4DC9FF, exp(-abs(field) * 3.0));
+    }
+    export "magnetic.png";
+}

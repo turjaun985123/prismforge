@@ -1,0 +1,9 @@
+scene "Art Deco Sunburst" {
+    resolution 1280 x 720;
+    seed 31415;
+    background #14100A;
+    layer main {
+        let angle = atan2(centered_uv.y, centered_uv.x); let rays = step(0.5, fract(angle * 4.77)); let fade = clamp(1.1 - length(centered_uv), 0.0, 1.0); color = mix(#14100A, #D4AF37, rays * fade);
+    }
+    export "sunburst.png";
+}
