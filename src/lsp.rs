@@ -72,9 +72,7 @@ fn extract_string(json: &str, key: &str) -> Option<String> {
 fn extract_id(json: &str) -> Option<String> {
     let start = json.find("\"id\"")? + 4;
     let rest = json[start..].trim_start().strip_prefix(':')?.trim_start();
-    let end = rest
-        .find([',', '}'])
-        .unwrap_or(rest.len());
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
     Some(rest[..end].trim().to_string())
 }
 
