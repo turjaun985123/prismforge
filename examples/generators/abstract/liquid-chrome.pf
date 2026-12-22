@@ -54,7 +54,7 @@ fn shade(u: float, v: float) -> color {
     // Metaball field from seeded blob centers.
 
     // Dark studio backdrop with a soft horizon glow.
-    var color = #mix(0A0E14, #1C2A38, smoothstep(0.15, 0.85, v));
+    var color = mix(#0A0E14, #1C2A38, smoothstep(0.15, 0.85, v));
     let f = field(px, py);
     let mask = smoothstep(0.92, 1.02, f);
     if mask > 0.0 {

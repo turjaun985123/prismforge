@@ -164,8 +164,9 @@ fn metadata_value<'a>(metadata: &'a [(String, String)], key: &str) -> Option<&'a
 /// (metadata is part of the program). Falls back to the file
 /// stem for id/name when metadata is absent.
 pub fn design_from_source(source_text: &str, source: &str, fallback_id: &str) -> Result<CatalogDesign> {
-    let program = script::compile(source_text)
-        .with_context(|| format!("compiling design example from {source}"))?;
+    let program = script::compile(source_text).with_context(|| {
+        format!("compiling design example '{fallback_id}' from {source}")
+    })?;
     let get = |key: &str| metadata_value(&program.metadata, key).unwrap_or("").to_string();
     let id = {
         let id = get("id");

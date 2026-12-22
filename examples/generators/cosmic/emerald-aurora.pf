@@ -99,7 +99,7 @@ fn shade(u: float, v: float) -> color {
         + (fbm(vec2(u * 11.0, 8.1), 4.0, 16855.0) - 0.5) * 0.045;
     let mountain = smoothstep(ridge - 0.004, ridge + 0.004, v);
     let snow = smoothstep(0.035, 0.0, v - ridge) * smoothstep(0.62, 0.80, ridge);
-    let rock = #mix(0B1D26, #33566B, snow * 0.8);
+    let rock = mix(#0B1D26, #33566B, snow * 0.8);
     color = mix(color, rock, mountain);
 
     // Lake reflection below the shore line.
