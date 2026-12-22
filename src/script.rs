@@ -11128,6 +11128,19 @@ scene "LoopPalette" {
         (fb.pixels[0].r, fb.pixels[0].g, fb.pixels[0].b)
     }
 
+    fn assert_pixel_source(source: &str, expected: (f32, f32, f32)) {
+        let program = compile(source)
+            .unwrap_or_else(|error| panic!("source {source} rejected: {error}"));
+        let fb = render_scaled(&program, 1, 1);
+        let pixel = (fb.pixels[0].r, fb.pixels[0].g, fb.pixels[0].b);
+        assert!(
+            (pixel.0 - expected.0).abs() < 1e-5
+                && (pixel.1 - expected.1).abs() < 1e-5
+                && (pixel.2 - expected.2).abs() < 1e-5,
+            "source {source}: got {pixel:?}, expected {expected:?}"
+        );
+    }
+
     fn assert_pixel(body: &str, expected: (f32, f32, f32)) {
         let pixel = pixel_of(body);
         assert!(
@@ -11310,7 +11323,7 @@ scene "LoopPalette" {
     #[test]
     fn structs_and_fixed_arrays() {
         // Field access, path assignment, dynamic clamped index.
-        assert_pixel(
+        assert_pixel_source(
             "struct T { pos: vec2, rot: float } \
              scene \"t\" { resolution 1 x 1; layer m { \
              var t = T { pos: vec2(0.25, 0.5), rot: 0.75 }; \
@@ -11322,7 +11335,7 @@ scene "LoopPalette" {
         );
         // Array of structs, struct with array field, .len, fn
         // param/return of struct type, nested path assignment.
-        assert_pixel(
+        assert_pixel_source(
             "struct Rig { points: [vec2; 2], gain: float } \
              fn make(g: float) -> Rig { \
                return Rig { points: [vec2(0.25, 0.5), vec2(0.75, 1.0)], gain: g }; } \
@@ -11335,15 +11348,14 @@ scene "LoopPalette" {
         );
         // Dynamic index assignment + lane assignment.
         assert_pixel(
-            "scene \"t\" { resolution 1 x 1; layer m { \
-             var values = [0.1, 0.2, 0.3]; \
+            "var values = [0.1, 0.2, 0.3]; \
              let i = 1; values[i] = 0.6; values[0] += 0.4; \
              var v = vec3(0.0, 0.5, 0.25); v.x = values[1]; v.zy = vec2(0.75, 0.5); \
-             color = rgb(v.x, v.y, v.z); } }",
+             color = rgb(v.x, v.y, v.z);",
             (0.6, 0.5, 0.75),
         );
         // Value semantics: copying a struct does not alias.
-        assert_pixel(
+        assert_pixel_source(
             "struct T { x: float } \
              scene \"t\" { resolution 1 x 1; layer m { \
              var a = T { x: 0.25 }; let b = a; a.x = 1.0; \

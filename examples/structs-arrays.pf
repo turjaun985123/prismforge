@@ -51,5 +51,5 @@ scene "structs-arrays" {
         color = mix(base * (0.35 + checker), rgb(1.0, 0.95, 0.85), clamp(glow_sum, 0.0, 1.0));
         alpha = 1.0;
     }
-    effect vignette 0.3;
+    effects { vignette(0.3); }
 }
