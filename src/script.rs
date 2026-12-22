@@ -3915,7 +3915,7 @@ impl<'a> Compiler<'a> {
             };
         }
         // Color rebuilds all four lanes (alpha lives in w).
-        let rebuilt = self.make_vec(&lane_regs[..ty.lanes() as usize]);
+        let rebuilt = self.make_vec(&lane_regs[..ty.lanes()]);
         self.instrs.push(Instr::Move(reg, rebuilt));
         Ok(())
     }
