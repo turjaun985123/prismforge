@@ -33,7 +33,7 @@ gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 version = "23"
 optional = true
 default-features = false
-features = ["wgsl", "vulkan", "metal", "dx12"]
+features = ["wgsl", "metal", "dx12"]
 
 [dependencies.pollster]
 version = "0.4"
