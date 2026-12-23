@@ -3664,7 +3664,13 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool, script_ev
     if move taken_dialog is .Some(job) {
         ide_blood.dialog.DialogJob.abort(move job)
     }
-    let Engine { main: main_slot, catalog: catalog_slot, .. } = move eng
+    let Engine { main: main_slot, catalog: catalog_slot, dialog: dialog_left, http: http_left, .. } = move eng
+    if move dialog_left is .Some(job) {
+        ide_blood.dialog.DialogJob.abort(move job)
+    }
+    if move http_left is .Some(server) {
+        ide_blood.http_mcp.HttpMcpServer.stop(move server)
+    }
     shutdown_slot_owned(move main_slot)
     shutdown_slot_owned(move catalog_slot)
     runner.close()

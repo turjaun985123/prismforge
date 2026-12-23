@@ -624,7 +624,7 @@ priv fn custom_move_vertical(move s: CustomEditorState, delta_lines: u64, down: 
     move s
 }
 
-priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool, word: bool) -> (CustomEditorState, bool) {
+priv fn custom_apply_key(move s: CustomEditorState, key: CustomKey, extend: bool, word: bool) -> (CustomEditorState, bool) {
     let changed = false
     match key {
         .Left => {
@@ -744,7 +744,7 @@ priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool,
             s.has_goal = false
         }
     }
-    (s, changed)
+    (move s, changed)
 }
 
 /// The one pure transition: surface input in, new state out. Typing
@@ -808,7 +808,7 @@ pub fn custom_apply(s_in: CustomEditorState, msg: CustomEditorMsg) -> CustomEdit
             follow_caret = false
         }
         .Key { key, extend, word } => {
-            let (next, changed) = custom_apply_key(mut s, key, extend, word)
+            let (next, changed) = custom_apply_key(move s, key, extend, word)
             s = next
             text_changed = changed
         }
