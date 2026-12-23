@@ -2344,7 +2344,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     return
                 }
                 let info = parse_info(meta)
-                if info is .Some(merged) {
+                if move info is .Some(merged) {
                     // IR/HIR/optimize/bytecode from inspect_ir +
                     // bytecode_info (optional actions: empty when
                     // the program does not compile).
@@ -2364,7 +2364,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     if merged.bytecode_bytes == 0 {
                         merged.bytecode_bytes = json_u64(bytecode, "bytes")
                     }
-                    info = .Some(merged)
+                    info = .Some(move merged)
                 }
                 send_event(mut runner, mut s, .RenderDone(ide_blood.state.RenderDone {
                     tab: r.tab
@@ -3279,8 +3279,9 @@ priv fn pump_dialog(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner
     if s.picker.open && s.picker.needs_refresh {
         s.picker.refresh()
     }
-    if s.picker_action is .Some(action) {
-        s.picker_action = .None
+    let taken_action = std.mem.replace<Option<ide_blood.dialog.PickerAction>>(
+        mut s.picker_action, .None)
+    if move taken_action is .Some(action) {
         match move action {
             .Picked(path) => {
                 if s.picker.mode is .SaveAs {
