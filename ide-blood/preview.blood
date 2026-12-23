@@ -1,49 +1,49 @@
-/// PrismForge IDE in Blood — live preview + inspector (seat W2-04).
-///
-/// Pure view, per 14-blood-ide-architecture.md §2: reads `PreviewState`,
-/// emits nodes and `PreviewMsg`s, never mutates, never does I/O. The
-/// integrator owns state/update and lifts messages into the app `Msg`:
-///
-/// ```blood
-/// ide_blood.preview.draw(s.preview.clone(), inspector_w, mut v, |move m| .Preview(move m))
-/// ```
-///
-/// `lift` is a move-taking closure (`|move PreviewMsg| -> Msg`, audit
-/// P0-5): `PreviewMsg.SeedEdited(str)` carries a heap payload, so a
-/// borrow mapper (`fn(PreviewMsg) -> Msg`) cannot store it. Call sites
-/// spell `lift(move .Variant(...))`. Preview pixels are NOT here:
-/// state holds only the `ui.ImageId` + size; upload/replace happens in the
-/// main loop between turns (arch §4/§8.1 — still the open spike).
-///
-/// Design tokens: prismforge-blood-work/07-design-tokens.md (shipped v2
-/// indigo field, prism gradient on primary actions only, hairlines, no
-/// shadows, 10-11pt uppercase section labels, mono numerals).
-/// API surface: 02-blood-ui-api.md (`v.image`, `v.field`, `ui.kit.slider`,
-/// `ui.kit.segments`, `ui.kit.switch`, gradient `ui.Style`).
-///
-/// Known gaps (also in the seat report):
-/// - `ui.kit.slider`/`switch` paint with the kit theme accent, not the
-///   prism gradient / violet token; a gradient slider is custom
-///   canvas+`on_drag` work (arch §3), not done here.
-/// - `v.image` stretches to its box (no fit mode); this panel assumes a
-///   16:9 preview frame, matching the 480x270/640x360/960x540 chips.
-/// - Zoom/pan input (`v.on_input`) is not wired; only the Fit reset and a
-///   zoom badge are shown. Right/middle mouse never arrives on desktop.
-/// - Float formatting is the caller's job: `Param.display`,
-///   `timing_label` and `compile_label` arrive preformatted from update,
-///   so badges/value chips read exactly like the Rune inspector.
-/// - Nothing here is compiled or run yet (no builds in this seat).
-/// - Parallel-seat reconciliation: `state.blood` (W2-10) already defines
-///   `ide_blood.state.Preview`/`PreviewMsg`; this view's local
-///   `PreviewState`/`PreviewMsg` is the inspector-shaped superset (it adds
-///   seed/palette/profile/export, which state.blood routes via
-///   `GalleryMsg.SetSeed/SetPalette/SetProfile/ExportSelected`). Mapping:
-///   ParamChanged -> `Preview.SetParam{name, value}` (index -> name +
-///   f32->f64 in update), ResPicked -> `Preview.SetResolution`,
-///   BackendPicked -> `Preview.SetBackend`, FitPreview ->
-///   `Preview.ResetView`. The integrator should fold one into the other
-///   rather than keep both; `theme.blood` (W2-02) likewise owns the
-///   canonical tokens duplicated privately below.
+// PrismForge IDE in Blood — live preview + inspector (seat W2-04).
+//
+// Pure view, per 14-blood-ide-architecture.md §2: reads `PreviewState`,
+// emits nodes and `PreviewMsg`s, never mutates, never does I/O. The
+// integrator owns state/update and lifts messages into the app `Msg`:
+//
+// ```blood
+// ide_blood.preview.draw(s.preview.clone(), inspector_w, mut v, |move m| .Preview(move m))
+// ```
+//
+// `lift` is a move-taking closure (`|move PreviewMsg| -> Msg`, audit
+// P0-5): `PreviewMsg.SeedEdited(str)` carries a heap payload, so a
+// borrow mapper (`fn(PreviewMsg) -> Msg`) cannot store it. Call sites
+// spell `lift(move .Variant(...))`. Preview pixels are NOT here:
+// state holds only the `ui.ImageId` + size; upload/replace happens in the
+// main loop between turns (arch §4/§8.1 — still the open spike).
+//
+// Design tokens: prismforge-blood-work/07-design-tokens.md (shipped v2
+// indigo field, prism gradient on primary actions only, hairlines, no
+// shadows, 10-11pt uppercase section labels, mono numerals).
+// API surface: 02-blood-ui-api.md (`v.image`, `v.field`, `ui.kit.slider`,
+// `ui.kit.segments`, `ui.kit.switch`, gradient `ui.Style`).
+//
+// Known gaps (also in the seat report):
+// - `ui.kit.slider`/`switch` paint with the kit theme accent, not the
+//   prism gradient / violet token; a gradient slider is custom
+//   canvas+`on_drag` work (arch §3), not done here.
+// - `v.image` stretches to its box (no fit mode); this panel assumes a
+//   16:9 preview frame, matching the 480x270/640x360/960x540 chips.
+// - Zoom/pan input (`v.on_input`) is not wired; only the Fit reset and a
+//   zoom badge are shown. Right/middle mouse never arrives on desktop.
+// - Float formatting is the caller's job: `Param.display`,
+//   `timing_label` and `compile_label` arrive preformatted from update,
+//   so badges/value chips read exactly like the Rune inspector.
+// - Nothing here is compiled or run yet (no builds in this seat).
+// - Parallel-seat reconciliation: `state.blood` (W2-10) already defines
+//   `ide_blood.state.Preview`/`PreviewMsg`; this view's local
+//   `PreviewState`/`PreviewMsg` is the inspector-shaped superset (it adds
+//   seed/palette/profile/export, which state.blood routes via
+//   `GalleryMsg.SetSeed/SetPalette/SetProfile/ExportSelected`). Mapping:
+//   ParamChanged -> `Preview.SetParam{name, value}` (index -> name +
+//   f32->f64 in update), ResPicked -> `Preview.SetResolution`,
+//   BackendPicked -> `Preview.SetBackend`, FitPreview ->
+//   `Preview.ResetView`. The integrator should fold one into the other
+//   rather than keep both; `theme.blood` (W2-02) likewise owns the
+//   canonical tokens duplicated privately below.
 namespace ide_blood.preview
 
 // ---- design tokens (07-design-tokens.md §1-§4) ---------------------------

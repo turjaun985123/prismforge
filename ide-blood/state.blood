@@ -1,38 +1,38 @@
-/// PrismForge IDE (Blood) — state, messages, and the update skeleton.
-///
-/// Seat W2-10. Design source: prismforge-blood-work/14-blood-ide-architecture.md
-/// (§2 module rules, §4 state, §5 main loop, §6 pipe protocol, §7 MCP) and
-/// 04-rune-ide-inventory.md (§5 features, §6 state model/defaults/invariants).
-/// The architecture sketch splits this into state/msg/update files; this seat
-/// delivers them as one file under `ide_blood.state` (sibling seats own
-/// `ide_blood` / `ide_blood.gallery` / `ide_blood.theme`; a bare `Msg` or
-/// `PaletteMsg` in `ide_blood` would collide with theirs).
-///
-/// Invariants held here:
-/// - `update` is the only state mutator. It never blocks, never does I/O.
-///   Side effects leave as `ui.Cmds` (quit/focus/timers) or as
-///   `EngineRequest`s queued in `state.engine.outbox`, which the main loop
-///   (main.blood) flushes to the Rust `engine-serve` sidecar over the pipe.
-/// - Preview pixels are not in state: only the `ui.ImageId` + size + the seq
-///   that produced it. Last-good retention = not replacing the image on error.
-/// - Latest-wins is explicit seq bookkeeping (no `Latest`/waker): at most one
-///   preview render in flight; edits during a render set `pending_render`
-///   instead of queueing. Stale results (seq/rev/generation mismatch) drop.
-/// - Text lives in `ui.SharedDocument` (per tab), not copied into state.
-///
-/// Known gaps this skeleton works around, honestly:
-/// - `ui.SharedDocument` exposes no public rev/text accessor (checked
-///   pkg/ui/editor.blood), so `Tab.rev` is a mirror fed by
-///   `EditorMsg.Edited(tab, rev)` from the doc/main-loop layer, and engine
-///   requests carry tab/seq/rev only — the client fills in source text at
-///   flush time. Dirty = `rev != saved_rev`.
-/// - Document edits update cannot perform itself (completion accept,
-///   go-to-offset, MCP source apply, find jump) are parked in
-///   `pending_edit` / `pending_goto` / `pending_mcp_source` for the doc
-///   layer to apply, then clear via `EditorMsg.PendingApplied`.
-/// - Syntax highlighting, caret-anchored popups, Linux file dialogs and
-///   dynamic image upload under `Runner` are architecture §8 spikes; no
-///   state here pretends they exist.
+// PrismForge IDE (Blood) — state, messages, and the update skeleton.
+//
+// Seat W2-10. Design source: prismforge-blood-work/14-blood-ide-architecture.md
+// (§2 module rules, §4 state, §5 main loop, §6 pipe protocol, §7 MCP) and
+// 04-rune-ide-inventory.md (§5 features, §6 state model/defaults/invariants).
+// The architecture sketch splits this into state/msg/update files; this seat
+// delivers them as one file under `ide_blood.state` (sibling seats own
+// `ide_blood` / `ide_blood.gallery` / `ide_blood.theme`; a bare `Msg` or
+// `PaletteMsg` in `ide_blood` would collide with theirs).
+//
+// Invariants held here:
+// - `update` is the only state mutator. It never blocks, never does I/O.
+//   Side effects leave as `ui.Cmds` (quit/focus/timers) or as
+//   `EngineRequest`s queued in `state.engine.outbox`, which the main loop
+//   (main.blood) flushes to the Rust `engine-serve` sidecar over the pipe.
+// - Preview pixels are not in state: only the `ui.ImageId` + size + the seq
+//   that produced it. Last-good retention = not replacing the image on error.
+// - Latest-wins is explicit seq bookkeeping (no `Latest`/waker): at most one
+//   preview render in flight; edits during a render set `pending_render`
+//   instead of queueing. Stale results (seq/rev/generation mismatch) drop.
+// - Text lives in `ui.SharedDocument` (per tab), not copied into state.
+//
+// Known gaps this skeleton works around, honestly:
+// - `ui.SharedDocument` exposes no public rev/text accessor (checked
+//   pkg/ui/editor.blood), so `Tab.rev` is a mirror fed by
+//   `EditorMsg.Edited(tab, rev)` from the doc/main-loop layer, and engine
+//   requests carry tab/seq/rev only — the client fills in source text at
+//   flush time. Dirty = `rev != saved_rev`.
+// - Document edits update cannot perform itself (completion accept,
+//   go-to-offset, MCP source apply, find jump) are parked in
+//   `pending_edit` / `pending_goto` / `pending_mcp_source` for the doc
+//   layer to apply, then clear via `EditorMsg.PendingApplied`.
+// - Syntax highlighting, caret-anchored popups, Linux file dialogs and
+//   dynamic image upload under `Runner` are architecture §8 spikes; no
+//   state here pretends they exist.
 namespace ide_blood.state
 
 /// Edit/slider debounce before a render request, as in the Rune IDE (180 ms).

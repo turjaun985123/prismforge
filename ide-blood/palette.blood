@@ -1,31 +1,31 @@
-/// PrismForge IDE (Blood) — command palette overlay (seat W2-08).
-///
-/// Scrim + centred card (top ~12%, `theme.PALETTE_W`, radius 16,
-/// prism-gradient frame), search field, filtered command list with
-/// shortcut chips, footer hints. Design: `prismforge-blood-work/
-/// 07-design-tokens.md` §6.4 via `ide_blood.theme` (no local hex);
-/// `pkg/ui` surface per `02-blood-ui-api.md` (overlay `Style`, `v.field`,
-/// `v.key`, `v.scroll`, `v.on_click`).
-///
-/// State/messages are the shared ones from `state.blood` (seat W2-10):
-/// `Palette { open, query, selected }` and `PaletteMsg`
-/// (`Open | Close | SetQuery(str) | Move(i64) | Run(str)`), already wired
-/// into `Msg.Palette` / `update`. Command titles/hints mirror the Rune IDE
-/// (`src/ide_rune/mod.rs` COMMANDS); ids match `state.blood`'s
-/// `run_command` (`go-generators`, `go-script`, `export-image`,
-/// `play-pause`, plus its `quit`), so every row runs a handled id —
-/// file/example/new/open/save ids still land on its status seam until
-/// doc/commands.blood exists.
-///
-/// Integration: draw last in the root container so the overlay sits above
-/// the chrome —
-///   `v.scope("palette", |move m: PaletteMsg| -> Msg { .Palette(move m) },
-///       |mut v| palette_view(s.palette, mut v))`
-/// Ctrl+P (chrome seat) sends `PaletteMsg.Open`; autofocus of the search
-/// field still needs `cmds.focus(<scoped ui.Id>)` once a live frame
-/// confirms the id path. `Move` has no wrap in `update` (selected clamps
-/// at 0 below, unbounded above), so this view clamps the highlighted row
-/// and the Enter target to the last filtered match.
+// PrismForge IDE (Blood) — command palette overlay (seat W2-08).
+//
+// Scrim + centred card (top ~12%, `theme.PALETTE_W`, radius 16,
+// prism-gradient frame), search field, filtered command list with
+// shortcut chips, footer hints. Design: `prismforge-blood-work/
+// 07-design-tokens.md` §6.4 via `ide_blood.theme` (no local hex);
+// `pkg/ui` surface per `02-blood-ui-api.md` (overlay `Style`, `v.field`,
+// `v.key`, `v.scroll`, `v.on_click`).
+//
+// State/messages are the shared ones from `state.blood` (seat W2-10):
+// `Palette { open, query, selected }` and `PaletteMsg`
+// (`Open | Close | SetQuery(str) | Move(i64) | Run(str)`), already wired
+// into `Msg.Palette` / `update`. Command titles/hints mirror the Rune IDE
+// (`src/ide_rune/mod.rs` COMMANDS); ids match `state.blood`'s
+// `run_command` (`go-generators`, `go-script`, `export-image`,
+// `play-pause`, plus its `quit`), so every row runs a handled id —
+// file/example/new/open/save ids still land on its status seam until
+// doc/commands.blood exists.
+//
+// Integration: draw last in the root container so the overlay sits above
+// the chrome —
+//   `v.scope("palette", |move m: PaletteMsg| -> Msg { .Palette(move m) },
+//       |mut v| palette_view(s.palette, mut v))`
+// Ctrl+P (chrome seat) sends `PaletteMsg.Open`; autofocus of the search
+// field still needs `cmds.focus(<scoped ui.Id>)` once a live frame
+// confirms the id path. `Move` has no wrap in `update` (selected clamps
+// at 0 below, unbounded above), so this view clamps the highlighted row
+// and the Enter target to the last filtered match.
 namespace ide_blood
 
 /// One palette entry: stable `id` (handled by `state.blood`'s

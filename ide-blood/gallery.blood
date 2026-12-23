@@ -1,26 +1,26 @@
-/// PrismForge IDE in Blood — generator gallery view (seat W2-05).
-///
-/// Category pills + search, card grid, details panel, following
-/// `prismforge-blood-work/02-blood-ui-api.md` (pkg/ui surface),
-/// `07-design-tokens.md` (shipped-v2 indigo field, prism gradient,
-/// radii/spacing/type) and `10-parity-matrix.md` (generator browser row).
-///
-/// This module is view + local state only. The catalog itself, thumbnail
-/// renders and opening a generator in the Script workspace belong to the
-/// engine seat (`prismforge mcp` stdio subprocess): the parent feeds
-/// `Entry` rows in and acts on the `Action` returned from `on`.
-/// Thumbnails are therefore gradient placeholders keyed by category
-/// until the engine seat uploads one `ui.ImageId` per card
-/// (`Window.upload_image`); `v.image` stretches to its box, so the
-/// 16:10 thumb box below is already the aspect the upload must fill.
-///
-/// Layout notes from the parity matrix: Blood has no flex-wrap, so the
-/// grid is chunked rows whose column count is computed from `v.vp()`
-/// (5 at 1920, 3–4 at 1280, per design tokens §6.2) instead of a
-/// fixed-track `v.grid`; the "Selected" badge is a `v.stack` layer
-/// (no absolute-offset API). The selected-card prism border is the
-/// padded gradient-shell trick (Blood gradients are 2-stop, so the
-/// 5-stop prism ramp is approximated violet→cyan).
+// PrismForge IDE in Blood — generator gallery view (seat W2-05).
+//
+// Category pills + search, card grid, details panel, following
+// `prismforge-blood-work/02-blood-ui-api.md` (pkg/ui surface),
+// `07-design-tokens.md` (shipped-v2 indigo field, prism gradient,
+// radii/spacing/type) and `10-parity-matrix.md` (generator browser row).
+//
+// This module is view + local state only. The catalog itself, thumbnail
+// renders and opening a generator in the Script workspace belong to the
+// engine seat (`prismforge mcp` stdio subprocess): the parent feeds
+// `Entry` rows in and acts on the `Action` returned from `on`.
+// Thumbnails are therefore gradient placeholders keyed by category
+// until the engine seat uploads one `ui.ImageId` per card
+// (`Window.upload_image`); `v.image` stretches to its box, so the
+// 16:10 thumb box below is already the aspect the upload must fill.
+//
+// Layout notes from the parity matrix: Blood has no flex-wrap, so the
+// grid is chunked rows whose column count is computed from `v.vp()`
+// (5 at 1920, 3–4 at 1280, per design tokens §6.2) instead of a
+// fixed-track `v.grid`; the "Selected" badge is a `v.stack` layer
+// (no absolute-offset API). The selected-card prism border is the
+// padded gradient-shell trick (Blood gradients are 2-stop, so the
+// 5-stop prism ramp is approximated violet→cyan).
 namespace ide_blood.gallery
 
 // Design tokens (07 §1–§5), sampled shipped-v2 values.

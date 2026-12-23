@@ -1,45 +1,45 @@
-/// PrismForge IDE in Blood — explorer / outline / libraries sidebar
-/// (seat W2-06).
-///
-/// Port of the Rune IDE sidebar (`src/ide_rune/view.rs`: `sidebar`,
-/// `sidebar_row`, `outline_and_libraries`) to `pkg/ui`, following
-/// blood-work 02 (Blood `pkg/ui` API), 04 (Rune IDE inventory) and 14
-/// (Blood IDE architecture: `view/*` is pure — reads state, emits
-/// nodes and messages, never mutates, never does I/O).
-///
-/// Contract with the owner (root view + update):
-/// - The owner flattens the project tree into `SidebarState.files`
-///   (visible rows only, in display order; Rune scans `.pf` files at
-///   depth <= 2, cap 200 — the flattening/expansion bookkeeping stays
-///   in state, this view only renders rows). `recent` and `examples`
-///   are likewise pre-digested; `outline` comes from the engine's
-///   `analyze` result for the active tab (scene/fn/param/layer/
-///   palette declarations with byte offsets, as in Rune's
-///   `outline_symbols`).
-/// - `draw_sidebar` is generic over the root `Msg`: every interaction
-///   leaves as a `SidebarMsg` handed to the owner's `send` mapper, so
-///   the root wraps it (e.g. `|move m| .Sidebar(move m)`) without this
-///   file knowing the root message type.
-/// - Headless keys keep the Rune contract (04 §9.3): example rows are
-///   keyed `example-<name>`; file rows `file-<path>`, outline rows
-///   `outline-<offset>`, library cells `lib-<namespace>`.
-///
-/// Deliberate deviations from Rune, and why:
-/// - No SF-Symbol icons: `ui.icon` symbols are a macOS surface and the
-///   Rune icons are hand-drawn SVG paths with no Blood equivalent yet.
-///   Rows carry a small mono letter chip instead (pf / fn / sc / …),
-///   coloured with the same per-kind palette as Rune. No emoji.
-/// - Display caps are higher than Rune's (11 files / 7 outline rows)
-///   because this sidebar is a real `v.scroll` column: 120 tree rows,
-///   16 outline rows, then a "+ N more" line. Nothing is hidden
-///   silently.
-/// - No `col_rev` memo yet: its `rev` must cover every input including
-///   the messages rows send (02 §10); add it once the owner maintains
-///   a sidebar revision counter. Plain rebuild is correct first.
-/// - No context menus: desktop Blood delivers the left mouse button
-///   only (02 §6), same constraint as the architecture doc records.
-///   Row actions are left-click / keyboard activation via
-///   `button_box`, which is also what makes rows focusable.
+// PrismForge IDE in Blood — explorer / outline / libraries sidebar
+// (seat W2-06).
+//
+// Port of the Rune IDE sidebar (`src/ide_rune/view.rs`: `sidebar`,
+// `sidebar_row`, `outline_and_libraries`) to `pkg/ui`, following
+// blood-work 02 (Blood `pkg/ui` API), 04 (Rune IDE inventory) and 14
+// (Blood IDE architecture: `view/*` is pure — reads state, emits
+// nodes and messages, never mutates, never does I/O).
+//
+// Contract with the owner (root view + update):
+// - The owner flattens the project tree into `SidebarState.files`
+//   (visible rows only, in display order; Rune scans `.pf` files at
+//   depth <= 2, cap 200 — the flattening/expansion bookkeeping stays
+//   in state, this view only renders rows). `recent` and `examples`
+//   are likewise pre-digested; `outline` comes from the engine's
+//   `analyze` result for the active tab (scene/fn/param/layer/
+//   palette declarations with byte offsets, as in Rune's
+//   `outline_symbols`).
+// - `draw_sidebar` is generic over the root `Msg`: every interaction
+//   leaves as a `SidebarMsg` handed to the owner's `send` mapper, so
+//   the root wraps it (e.g. `|move m| .Sidebar(move m)`) without this
+//   file knowing the root message type.
+// - Headless keys keep the Rune contract (04 §9.3): example rows are
+//   keyed `example-<name>`; file rows `file-<path>`, outline rows
+//   `outline-<offset>`, library cells `lib-<namespace>`.
+//
+// Deliberate deviations from Rune, and why:
+// - No SF-Symbol icons: `ui.icon` symbols are a macOS surface and the
+//   Rune icons are hand-drawn SVG paths with no Blood equivalent yet.
+//   Rows carry a small mono letter chip instead (pf / fn / sc / …),
+//   coloured with the same per-kind palette as Rune. No emoji.
+// - Display caps are higher than Rune's (11 files / 7 outline rows)
+//   because this sidebar is a real `v.scroll` column: 120 tree rows,
+//   16 outline rows, then a "+ N more" line. Nothing is hidden
+//   silently.
+// - No `col_rev` memo yet: its `rev` must cover every input including
+//   the messages rows send (02 §10); add it once the owner maintains
+//   a sidebar revision counter. Plain rebuild is correct first.
+// - No context menus: desktop Blood delivers the left mouse button
+//   only (02 §6), same constraint as the architecture doc records.
+//   Row actions are left-click / keyboard activation via
+//   `button_box`, which is also what makes rows focusable.
 namespace ide_blood
 
 /// Mode, outline rows and accent reuse the shared state types

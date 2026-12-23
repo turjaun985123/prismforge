@@ -1,32 +1,32 @@
-/// Seat W2-07 — bottom panels + animation timeline (Blood view).
-///
-/// Port of `bottom_panel` / `problems_body` / `ir_body` / `profile_body` /
-/// `export_body` / `timeline_panel` from `src/ide_rune/view.rs`
-/// (inventory: prismforge-blood-work/04 §4.2, §5; Blood API:
-/// prismforge-blood-work/02 §2–3, §6–7). Pure view: reads a view-model,
-/// emits `PanelsEvent`s through the caller's `emit` map into the root
-/// `Msg`; never mutates state, never does I/O.
-///
-/// Update-side contract (mirrors the Rune handlers):
-/// - `.Tab(t)` where `t` is already active toggles `open`; a different
-///   tab selects it and opens the panel.
-/// - `.Scrub(f)` is a 0..1 fraction; update maps it to a frame
-///   (`scrub_to` in Rune) and requests a render.
-/// - `.PlayPause` toggles playback against the frame clock.
-/// - `.GotoDiag(i)` / `.QuickFix(i)` index `Panels.diagnostics`.
-/// - Export events edit `ExportState`; `.ExportImage` exports the script
-///   at the current frame (or the generator in that workspace, as Rune
-///   does), `.ExportSequence` exports all frames.
-///
-/// Layout numbers are Rune's: bottom panel 176pt open / 38pt collapsed,
-/// timeline 118pt, at most 3 layer tracks. Headless keys preserved:
-/// `timeline-play`, `export-button`, `export-path`, `export-quality`.
-///
-/// Known Blood gaps vs Rune (02 §4, §10): mono blocks are not selectable,
-/// there are no SVG-stroke icons (severity/play are dots and text), and
-/// `ui.kit` widgets carry the kit accent (#dc2626), not PrismForge violet.
-/// `Timeline.width` is the centre-column width in points, supplied by the
-/// root layout so scrub/track fills can be sized; 0 falls back to 760.
+// Seat W2-07 — bottom panels + animation timeline (Blood view).
+//
+// Port of `bottom_panel` / `problems_body` / `ir_body` / `profile_body` /
+// `export_body` / `timeline_panel` from `src/ide_rune/view.rs`
+// (inventory: prismforge-blood-work/04 §4.2, §5; Blood API:
+// prismforge-blood-work/02 §2–3, §6–7). Pure view: reads a view-model,
+// emits `PanelsEvent`s through the caller's `emit` map into the root
+// `Msg`; never mutates state, never does I/O.
+//
+// Update-side contract (mirrors the Rune handlers):
+// - `.Tab(t)` where `t` is already active toggles `open`; a different
+//   tab selects it and opens the panel.
+// - `.Scrub(f)` is a 0..1 fraction; update maps it to a frame
+//   (`scrub_to` in Rune) and requests a render.
+// - `.PlayPause` toggles playback against the frame clock.
+// - `.GotoDiag(i)` / `.QuickFix(i)` index `Panels.diagnostics`.
+// - Export events edit `ExportState`; `.ExportImage` exports the script
+//   at the current frame (or the generator in that workspace, as Rune
+//   does), `.ExportSequence` exports all frames.
+//
+// Layout numbers are Rune's: bottom panel 176pt open / 38pt collapsed,
+// timeline 118pt, at most 3 layer tracks. Headless keys preserved:
+// `timeline-play`, `export-button`, `export-path`, `export-quality`.
+//
+// Known Blood gaps vs Rune (02 §4, §10): mono blocks are not selectable,
+// there are no SVG-stroke icons (severity/play are dots and text), and
+// `ui.kit` widgets carry the kit accent (#dc2626), not PrismForge violet.
+// `Timeline.width` is the centre-column width in points, supplied by the
+// root layout so scrub/track fills can be sized; 0 falls back to 760.
 namespace ide_blood.panels
 
 pub const BOTTOM_H: f32 = 176.0

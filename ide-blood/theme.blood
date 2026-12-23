@@ -1,38 +1,38 @@
-/// PrismForge IDE design tokens for the Blood port (seat W2-02).
-///
-/// Source of truth: `prismforge-blood-work/07-design-tokens.md` — hex values
-/// pixel-sampled from the shipped Rune IDE v2 screenshots, with the approved
-/// concept finish noted where it differs. Identity in one line: near-black
-/// indigo-navy chrome, one violet->blue->cyan prism gradient as the only
-/// saturated UI accent, warm amber reserved for art / palettes / syntax
-/// numbers, hairline borders instead of shadows, small radii, dense
-/// 12-13 pt UI type. Dark only; there is no light theme.
-///
-/// How to use:
-/// - Every colour exists twice: a packed `0xRRGGBB` hex constant (for data,
-///   swatch labels, canvas math) and a `ui.Color` function of the same name
-///   in snake_case (`BG_APP` / `bg_app()`), because `ui.Color.from_rgb` is
-///   not a constant expression. Call the function each frame; never cache a
-///   `ui.StyleId` across frames (frame-scoped), cache these `ui.Style`
-///   values instead and re-register with `v.style(...)` per frame.
-/// - `ui.Gradient` is a two-stop quad only, so the five-stop prism gradient
-///   is exposed as data (`prism_stops()`), a sampler (`prism_at(t)`) for
-///   canvas / per-segment drawing, and a two-stop approximation
-///   (`prism_gradient()`) for `Style.gradient` fills. Where the exact
-///   five-stop ramp matters (primary buttons, selected-card edge), draw
-///   four abutting segments from `prism_stops()` or sample `prism_at`.
-/// - Text styles come in two layers: `font_*()` returns the `ui.Font`,
-///   `text_*()` returns a ready `ui.Style` (font + ink). `ui.Font` has no
-///   letter-spacing field, so `SECTION_TRACKING_EM` is data for a future
-///   canvas/rich-text path; section labels must be uppercased by the caller.
-/// - Font faces are Blood's built-in slots (`ui.FACE_*`): regular / medium /
-///   semibold sans and mono. The token doc asks for Inter + JetBrains Mono;
-///   bundling those as `FACE_USER` slots is a scaffold-time decision, the
-///   sizes/weights below hold either way.
-///
-/// Namespace follows the package layout in
-/// `prismforge-blood-work/14-blood-ide-architecture.md` (package `ide-blood`,
-/// entry `ide_blood.main`), so this module is `ide_blood.theme`.
+// PrismForge IDE design tokens for the Blood port (seat W2-02).
+//
+// Source of truth: `prismforge-blood-work/07-design-tokens.md` — hex values
+// pixel-sampled from the shipped Rune IDE v2 screenshots, with the approved
+// concept finish noted where it differs. Identity in one line: near-black
+// indigo-navy chrome, one violet->blue->cyan prism gradient as the only
+// saturated UI accent, warm amber reserved for art / palettes / syntax
+// numbers, hairline borders instead of shadows, small radii, dense
+// 12-13 pt UI type. Dark only; there is no light theme.
+//
+// How to use:
+// - Every colour exists twice: a packed `0xRRGGBB` hex constant (for data,
+//   swatch labels, canvas math) and a `ui.Color` function of the same name
+//   in snake_case (`BG_APP` / `bg_app()`), because `ui.Color.from_rgb` is
+//   not a constant expression. Call the function each frame; never cache a
+//   `ui.StyleId` across frames (frame-scoped), cache these `ui.Style`
+//   values instead and re-register with `v.style(...)` per frame.
+// - `ui.Gradient` is a two-stop quad only, so the five-stop prism gradient
+//   is exposed as data (`prism_stops()`), a sampler (`prism_at(t)`) for
+//   canvas / per-segment drawing, and a two-stop approximation
+//   (`prism_gradient()`) for `Style.gradient` fills. Where the exact
+//   five-stop ramp matters (primary buttons, selected-card edge), draw
+//   four abutting segments from `prism_stops()` or sample `prism_at`.
+// - Text styles come in two layers: `font_*()` returns the `ui.Font`,
+//   `text_*()` returns a ready `ui.Style` (font + ink). `ui.Font` has no
+//   letter-spacing field, so `SECTION_TRACKING_EM` is data for a future
+//   canvas/rich-text path; section labels must be uppercased by the caller.
+// - Font faces are Blood's built-in slots (`ui.FACE_*`): regular / medium /
+//   semibold sans and mono. The token doc asks for Inter + JetBrains Mono;
+//   bundling those as `FACE_USER` slots is a scaffold-time decision, the
+//   sizes/weights below hold either way.
+//
+// Namespace follows the package layout in
+// `prismforge-blood-work/14-blood-ide-architecture.md` (package `ide-blood`,
+// entry `ide_blood.main`), so this module is `ide_blood.theme`.
 namespace ide_blood.theme
 
 // ---------------------------------------------------------------------------

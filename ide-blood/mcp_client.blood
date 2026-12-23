@@ -1,33 +1,33 @@
-/// MCP client for the PrismForge engine, seat W2-09.
-///
-/// One `prismforge mcp` stdio subprocess per open document/tab
-/// (blood-work 05-mcp-inventory.md §5 Option A): newline-delimited
-/// JSON-RPC 2.0 on the child's stdin/stdout, stderr captured separately
-/// for the log pane. The server is stateful and single-document, holds
-/// broken source, and never pushes notifications — poll `ide_status`
-/// and watch `document.revision` for external changes. Requests on one
-/// pipe are processed sequentially server-side, so a long
-/// `render_preview` blocks later calls on this client; that is why each
-/// tab owns its own child.
-///
-/// UNVERIFIED — READ BEFORE TRUSTING THIS FILE:
-/// No build/check/test was run for this seat (write-only, by order).
-/// Every Blood API below is taken from the Blood skill snapshot
-/// (blood-work 01-blood-skill.md) cross-checked against the snapshot
-/// std sources under ~/workspace/scratch/blood/std/, but none of it
-/// has been compiled. Specific unverified points are marked
-/// `UNVERIFIED:` inline; the big ones:
-///   * `std.sys.spawn_io` / `IoChild` full-duplex shape (01 only names
-///     `spawn_io`; signatures here are from std/sys/process/capture.blood).
-///   * `IoChild.write_all` / `read_stdout_within` carrying no
-///     `needs { std.sys.Process }` in the snapshot — if the pinned
-///     0.0.19 toolchain differs, the `needs` rows below grow.
-///   * `std.json.encode` on a `std.json.Value`, `ObjectBuilder`
-///     push/finish, `decode_value_bytes`, `Bytes.to_str_range/consume`.
-///   * A user struct holding the structurally-linear `IoChild`, and
-///     destructuring it back out in `close`/`abort`.
-///   * `try expr` + `Result.ok()` for optional field lookup.
-/// First CI `blood check` on this package is the judge; expect fixes.
+// MCP client for the PrismForge engine, seat W2-09.
+//
+// One `prismforge mcp` stdio subprocess per open document/tab
+// (blood-work 05-mcp-inventory.md §5 Option A): newline-delimited
+// JSON-RPC 2.0 on the child's stdin/stdout, stderr captured separately
+// for the log pane. The server is stateful and single-document, holds
+// broken source, and never pushes notifications — poll `ide_status`
+// and watch `document.revision` for external changes. Requests on one
+// pipe are processed sequentially server-side, so a long
+// `render_preview` blocks later calls on this client; that is why each
+// tab owns its own child.
+//
+// UNVERIFIED — READ BEFORE TRUSTING THIS FILE:
+// No build/check/test was run for this seat (write-only, by order).
+// Every Blood API below is taken from the Blood skill snapshot
+// (blood-work 01-blood-skill.md) cross-checked against the snapshot
+// std sources under ~/workspace/scratch/blood/std/, but none of it
+// has been compiled. Specific unverified points are marked
+// `UNVERIFIED:` inline; the big ones:
+//   * `std.sys.spawn_io` / `IoChild` full-duplex shape (01 only names
+//     `spawn_io`; signatures here are from std/sys/process/capture.blood).
+//   * `IoChild.write_all` / `read_stdout_within` carrying no
+//     `needs { std.sys.Process }` in the snapshot — if the pinned
+//     0.0.19 toolchain differs, the `needs` rows below grow.
+//   * `std.json.encode` on a `std.json.Value`, `ObjectBuilder`
+//     push/finish, `decode_value_bytes`, `Bytes.to_str_range/consume`.
+//   * A user struct holding the structurally-linear `IoChild`, and
+//     destructuring it back out in `close`/`abort`.
+//   * `try expr` + `Result.ok()` for optional field lookup.
+// First CI `blood check` on this package is the judge; expect fixes.
 namespace ide_blood
 
 /// JSON-RPC protocol-level error (unknown tool/method, parse, batch).

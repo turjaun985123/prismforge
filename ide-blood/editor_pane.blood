@@ -1,20 +1,20 @@
-/// Editor pane (seat W2-03): tab strip, plain editor, diagnostics list.
-///
-/// Pure view: reads `EditorPaneState`, emits nodes and `EditorPaneMsg`s,
-/// never mutates state and never does I/O (arch doc 14 §2). The caller
-/// (root draw) owns the tabs/documents and maps these messages onto the
-/// app `Msg` enum via the `send` mapper (the `ui.kit.tabs` pattern:
-/// generic over the caller's `Msg`); `update` is the only state mutator.
-///
-/// Interim editor: `v.editor_in` over `ui.SharedDocument` is a plain-text
-/// editor. Blood `pkg/ui` has no syntax-highlight spans, no diagnostic
-/// decorations/squiggles, no hover-by-byte-offset and no gutter API
-/// (docs 02 §4/§10, 10 editor rows) — so highlighting, squiggles and
-/// hover info from the Rune IDE do not port here yet. Line numbers are a
-/// hand-built gutter column beside the editor; it cannot scroll-sync
-/// with the editor (no scroll-offset API), so numbers desync once the
-/// editor scrolls. Treat the gutter as a placeholder until upstream
-/// grows a gutter or a scroll readout.
+// Editor pane (seat W2-03): tab strip, plain editor, diagnostics list.
+//
+// Pure view: reads `EditorPaneState`, emits nodes and `EditorPaneMsg`s,
+// never mutates state and never does I/O (arch doc 14 §2). The caller
+// (root draw) owns the tabs/documents and maps these messages onto the
+// app `Msg` enum via the `send` mapper (the `ui.kit.tabs` pattern:
+// generic over the caller's `Msg`); `update` is the only state mutator.
+//
+// Interim editor: `v.editor_in` over `ui.SharedDocument` is a plain-text
+// editor. Blood `pkg/ui` has no syntax-highlight spans, no diagnostic
+// decorations/squiggles, no hover-by-byte-offset and no gutter API
+// (docs 02 §4/§10, 10 editor rows) — so highlighting, squiggles and
+// hover info from the Rune IDE do not port here yet. Line numbers are a
+// hand-built gutter column beside the editor; it cannot scroll-sync
+// with the editor (no scroll-offset API), so numbers desync once the
+// editor scrolls. Treat the gutter as a placeholder until upstream
+// grows a gutter or a scroll readout.
 namespace ide_blood
 
 /// One open tab as the strip needs to see it. `id` is the stable tab id

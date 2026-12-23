@@ -1,46 +1,46 @@
-/// PrismForge IDE in Blood — root integrator (seat W3-01).
-///
-/// This file is the only seat that wires the sibling modules together:
-/// `ide_blood.state` owns `IdeState` + `update` (the only state mutator),
-/// and the view seats (`theme`, `sidebar`, `editor_pane`, `preview`,
-/// `gallery`, `panels`, `palette`) are pure views over view-models built
-/// here each frame. Their messages arrive as `RootMsg` variants and are
-/// translated onto `state.Msg` in `on`, so `state.update` stays the single
-/// transition function; effects it emits are mapped back through
-/// `ui.Cmds.scope`, never dropped.
-///
-/// Engine link (v1 decision): the existing `prismforge mcp` stdio
-/// subprocess (`mcp_client.blood`), no FFI, no sidecar protocol. NOT
-/// spawned yet: `ui.run` owns the event loop, so there is no between-turns
-/// hook here to flush `state.engine.outbox` to the child or drain its
-/// replies. Until the loop moves to a manual `Window` + `Scene` pump (the
-/// `ui.smoke` shape), requests queue in the outbox and the status bar says
-/// the engine is not spawned. Nothing below pretends otherwise.
-///
-/// Headless render: `--headless-render <path> --frames N` is validated
-/// here, then the same `ui.run` call opens the window. The native
-/// `pkg/ui` shell itself reads those two flags from argv (Linux:
-/// `shell_linux.c` `read_cmdline`; the `ui.smoke` example relies on the
-/// same mechanism and parses no args at all): it opens a headless
-/// offscreen surface instead of a display window, replays a fixed input
-/// script for N frames, writes the final frame as PNG to <path>, and
-/// quits. So the PNG is a real GPU frame of this draw tree, not a stub.
-/// If no renderer is linked, window open fails and `ui.run` returns 2 —
-/// CI must stay red in that case, never pass on a placeholder. The path
-/// and frame count are consumed by the shell from argv, not passed
-/// programmatically; if upstream drops that argv contract this flag
-/// breaks loudly (no PNG written), which is the honest failure mode.
+// PrismForge IDE in Blood — root integrator (seat W3-01).
+//
+// This file is the only seat that wires the sibling modules together:
+// `ide_blood.state` owns `IdeState` + `update` (the only state mutator),
+// and the view seats (`theme`, `sidebar`, `editor_pane`, `preview`,
+// `gallery`, `panels`, `palette`) are pure views over view-models built
+// here each frame. Their messages arrive as `RootMsg` variants and are
+// translated onto `state.Msg` in `on`, so `state.update` stays the single
+// transition function; effects it emits are mapped back through
+// `ui.Cmds.scope`, never dropped.
+//
+// Engine link (v1 decision): the existing `prismforge mcp` stdio
+// subprocess (`mcp_client.blood`), no FFI, no sidecar protocol. NOT
+// spawned yet: `ui.run` owns the event loop, so there is no between-turns
+// hook here to flush `state.engine.outbox` to the child or drain its
+// replies. Until the loop moves to a manual `Window` + `Scene` pump (the
+// `ui.smoke` shape), requests queue in the outbox and the status bar says
+// the engine is not spawned. Nothing below pretends otherwise.
+//
+// Headless render: `--headless-render <path> --frames N` is validated
+// here, then the same `ui.run` call opens the window. The native
+// `pkg/ui` shell itself reads those two flags from argv (Linux:
+// `shell_linux.c` `read_cmdline`; the `ui.smoke` example relies on the
+// same mechanism and parses no args at all): it opens a headless
+// offscreen surface instead of a display window, replays a fixed input
+// script for N frames, writes the final frame as PNG to <path>, and
+// quits. So the PNG is a real GPU frame of this draw tree, not a stub.
+// If no renderer is linked, window open fails and `ui.run` returns 2 —
+// CI must stay red in that case, never pass on a placeholder. The path
+// and frame count are consumed by the shell from argv, not passed
+// programmatically; if upstream drops that argv contract this flag
+// breaks loudly (no PNG written), which is the honest failure mode.
 namespace ide_blood
 
 priv const VERSION: str = "0.1.0"
 priv const ENGINE_CMD: str = "prismforge mcp"
 
-/// No cross-seat name bridges: plain `type X = other.ns.Y` aliases are
-/// unverified in Blood (the only documented `type X = Y` form is the
-/// refined type; audit P0.3 in `prismforge-blood-work/16-syntax-audit.md`),
-/// so shared `state.blood` types are qualified `ide_blood.state.*` at
-/// every use site in this file, `sidebar.blood`, `palette.blood` and
-/// `theme.blood` instead of re-exported under bare `ide_blood` names.
+// No cross-seat name bridges: plain `type X = other.ns.Y` aliases are
+// unverified in Blood (the only documented `type X = Y` form is the
+// refined type; audit P0.3 in `prismforge-blood-work/16-syntax-audit.md`),
+// so shared `state.blood` types are qualified `ide_blood.state.*` at
+// every use site in this file, `sidebar.blood`, `palette.blood` and
+// `theme.blood` instead of re-exported under bare `ide_blood` names.
 
 /// Root state: the canonical `IdeState`, plus the two pieces of view
 /// state that have no home in it yet — the gallery seat's local
