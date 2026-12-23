@@ -1043,7 +1043,7 @@ priv fn on_custom_editor(mut s: RootState, move msg: CustomEditorMsg, mut cmds: 
     let rev = if active_ix(s) is .Some(i) { s.ide.tabs[i].rev } else { 0 }
     for i in 0..s.customs.len() {
         if s.customs[i].id != tab_id { continue }
-        let result = custom_apply(s.customs[i].state.clone(), msg)
+        let result = custom_apply(s.customs[i].state.clone(), move msg)
         s.customs[i].state = result.state.clone()
         if result.text_changed {
             dispatch(mut s, .Editor(.Edited(ide_blood.state.EditedMsg {
