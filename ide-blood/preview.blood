@@ -339,14 +339,13 @@ priv fn preview_card<Msg: std.Clone>(
     }
 }
 
-/// One parameter row (slider / toggle / fixed value). Index + param
-/// arrive as parameters (sidebar `recent_row` pattern) so the slider
-/// callback closure borrows parameters, not the loop local `i` — a
-/// borrowed loop local escapes via `v` (view_escapes at the
-/// params_card col). Slider row geometry per 07 §4: label 88, slider
-/// centre, value chip 52.
+/// One parameter row (slider / toggle / fixed value). Index arrives
+/// as a `move` parameter so the slider callback closure owns it — a
+/// borrowed `i` escapes via `v` (view_escapes at the slider call).
+/// Slider row geometry per 07 §4: label 88, slider centre, value
+/// chip 52.
 priv fn param_row<Msg: std.Clone>(
-    i: u64, p: Param, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+    move i: u64, p: Param, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
 ) {
     if p.kind == .Slider {
         v.row("param_${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -386,7 +385,7 @@ priv fn params_card<Msg: std.Clone>(
             v.text("params_empty", "Declare a param with a range to get live sliders here.", st)
         }
         for i in 0..s.params.len() {
-            param_row(i, s.params[i].clone(), inner, mut v, lift)
+            param_row(move i, s.params[i].clone(), inner, mut v, lift)
         }
         // Seed: mono field + reroll. Update parses `SeedEdited` text;
         // invalid text is its call (keep last seed, show status).
