@@ -355,7 +355,7 @@ priv fn param_row<Msg: std.Clone>(
                 min: p.min, max: p.max, step: p.step
                 width: inner - 88.0 - 52.0 - 16.0
             }
-            ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(i, value)))
+            ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(i.clone(), value)))
             let chip_st = v.style(ui.Style {
                 bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 6.0, corners: .Rounded
                 border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))

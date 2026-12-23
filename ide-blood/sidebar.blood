@@ -478,12 +478,12 @@ priv fn sidebar_root<Msg>(
                     style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
                 }) { mut v =>
                     if s.mode == .Explorer {
-                        explorer_body(s, mut v, st, send)
+                        explorer_body(s, mut v, st.clone(), send)
                     } else {
-                        examples_body(s, mut v, st, send)
+                        examples_body(s, mut v, st.clone(), send)
                     }
-                    outline_section(s, mut v, st, send)
-                    libraries_section(s, mut v, st, send)
+                    outline_section(s, mut v, st.clone(), send)
+                    libraries_section(s, mut v, st.clone(), send)
                 }
             }
         }
