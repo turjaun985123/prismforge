@@ -3567,8 +3567,14 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool, script_ev
         let text = try {
             std.sys.Fs.read_text(script_events.clone())?
         } catch {
-            std.sys.IoError { .. } => "",
-            std.Malformed { .. } => "",
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("script events unreadable: ${script_events}")
+                ""
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("script events not valid text: ${script_events}")
+                ""
+            },
         }
         events = parse_script_events(text)
     }
