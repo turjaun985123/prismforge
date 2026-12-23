@@ -490,7 +490,7 @@ priv fn editor_vm(s: RootState) -> EditorPaneState {
             goal_col = c.state.goal_col
             has_goal = c.state.has_goal
             scroll_frac = c.state.scroll_frac
-            hover_offset = c.hover_offset ?? 0
+            hover_offset = c.hover_offset
         }
     }
     EditorPaneState {
@@ -3173,7 +3173,7 @@ priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
 /// overlay refresh/action, and the custom-editor mirror sync.
 /// Text edits themselves never park here — they mutate Tab.source
 /// inside state.update.
-priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Random } {
     sync_customs(mut s)
     sync_gallery_mirror(mut s)
     pump_dialog(mut eng, mut s, mut runner)
@@ -3615,7 +3615,7 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool, script_ev
         pump_engine(mut eng, mut s, mut runner)
         if dump_source != "" && !dump_queued && !events_left
             && eng.main.current is .None && eng.main.queue.len() == 0
-            && !s.ide.engine.debounce_armed && !s.ide.preview.render_in_flight {
+            && !s.ide.engine.debounce_armed && !s.ide.engine.render_in_flight {
             dump_queued = true
             let job = Job {
                 kind: .DumpSource
@@ -4206,6 +4206,7 @@ priv fn run_mcp_port_headless(port: u64) -> u8
             }
         }
     }
+    1
 }
 
 // --- --file-dialog-probe: zenity argv contract, headless ---

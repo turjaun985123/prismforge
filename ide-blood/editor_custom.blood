@@ -531,7 +531,7 @@ priv fn custom_sel_hi(s: CustomEditorState) -> u64 {
 }
 
 /// Replace [lo, hi) with `text`; caret lands after the inserted text.
-priv fn custom_replace(mut s: CustomEditorState, lo: u64, hi: u64, text: str) -> CustomEditorState {
+priv fn custom_replace(move s: CustomEditorState, lo: u64, hi: u64, text: str) -> CustomEditorState {
     let out: str = ""
     out.push(custom_slice(s.source, 0, lo))
     out.push(text)
@@ -546,7 +546,7 @@ priv fn custom_replace(mut s: CustomEditorState, lo: u64, hi: u64, text: str) ->
 /// Scroll so the caret line is inside the viewport (scroll readout
 /// stays truthful after every caret move; wheel/scrollbar moves do
 /// not call this, so the user can scroll away from the caret).
-pub fn custom_ensure_visible(mut s: CustomEditorState) -> CustomEditorState {
+pub fn custom_ensure_visible(move s: CustomEditorState) -> CustomEditorState {
     let view = if s.viewport_lines == 0 { 40 }
         else if s.viewport_lines > CUSTOM_MAX_VIEWPORT { CUSTOM_MAX_VIEWPORT }
         else { s.viewport_lines }
@@ -608,7 +608,7 @@ priv fn custom_word_right(source: str, offset: u64) -> u64 {
     at
 }
 
-priv fn custom_move_vertical(mut s: CustomEditorState, delta_lines: u64, down: bool, extend: bool) -> CustomEditorState {
+priv fn custom_move_vertical(move s: CustomEditorState, delta_lines: u64, down: bool, extend: bool) -> CustomEditorState {
     let starts = custom_line_starts(s.source)
     let (line, _) = custom_offset_to_line_col(s.source, s.caret)
     if !s.has_goal {
@@ -649,15 +649,15 @@ priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool,
             if !extend { s.anchor = s.caret }
             s.has_goal = false
         }
-        .Up => { s = custom_move_vertical(mut s, 1, false, extend) }
-        .Down => { s = custom_move_vertical(mut s, 1, true, extend) }
+        .Up => { s = custom_move_vertical(move s, 1, false, extend) }
+        .Down => { s = custom_move_vertical(move s, 1, true, extend) }
         .PageUp => {
             let step = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
-            s = custom_move_vertical(mut s, step, false, extend)
+            s = custom_move_vertical(move s, step, false, extend)
         }
         .PageDown => {
             let step = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
-            s = custom_move_vertical(mut s, step, true, extend)
+            s = custom_move_vertical(move s, step, true, extend)
         }
         .Home => {
             if word {
@@ -690,21 +690,21 @@ priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool,
         }
         .Backspace => {
             if s.caret != s.anchor {
-                s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), "")
+                s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), "")
                 changed = true
             } else if s.caret > 0 {
                 let lo = custom_prev_char(s.source, s.caret)
-                s = custom_replace(s, lo, s.caret, "")
+                s = custom_replace(move s, lo, s.caret, "")
                 changed = true
             }
         }
         .Delete => {
             if s.caret != s.anchor {
-                s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), "")
+                s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), "")
                 changed = true
             } else if s.caret < s.source.len() {
                 let hi = custom_next_char(s.source, s.caret)
-                s = custom_replace(s, s.caret, hi, "")
+                s = custom_replace(move s, s.caret, hi, "")
                 changed = true
             }
         }
@@ -721,11 +721,11 @@ priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool,
             let indent = custom_slice(s.source, starts[line], first)
             let text: str = "\n"
             text.push(indent)
-            s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), text)
+            s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), text)
             changed = true
         }
         .Tab => {
-            s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), "    ")
+            s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), "    ")
             changed = true
         }
         .SelectAll => {
@@ -804,7 +804,7 @@ pub fn custom_apply(s_in: CustomEditorState, msg: CustomEditorMsg) -> CustomEdit
         }
         .InsertText(text) => {
             if text.len() > 0 {
-                s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), text)
+                s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), text)
                 text_changed = true
             }
         }
@@ -827,7 +827,7 @@ pub fn custom_apply(s_in: CustomEditorState, msg: CustomEditorMsg) -> CustomEdit
             s.has_goal = false
         }
     }
-    if follow_caret { s = custom_ensure_visible(s) }
+    if follow_caret { s = custom_ensure_visible(move s) }
     CustomEditResult {
         state: s
         text_changed: text_changed

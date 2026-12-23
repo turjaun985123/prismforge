@@ -531,14 +531,14 @@ priv fn queue_response(mut s: HttpMcpServer, id: u64, status: u64, body: str)
         // Swap, never assign over a linear slot (main.blood rule);
         // the swapped-out value is .None by construction.
         let old = std.mem.replace<Option<Conn>>(mut s.conn, .Some(move c))
-        if old is .Some(old_c) { close_conn(move old_c) }
+        if move old is .Some(old_c) { close_conn(move old_c) }
     }
 }
 
 /// Stop listening and drop any live connection.
 pub fn HttpMcpServer.stop(move s: HttpMcpServer) needs { std.sys.Net } {
     let HttpMcpServer { listener, conn, port: _, token: _, last_error: _ } = move s
-    if conn is .Some(c) { close_conn(move c) }
+    if move conn is .Some(c) { close_conn(move c) }
     std.sys.Net.close_quiet(move listener)
 }
 
@@ -598,7 +598,7 @@ pub fn HttpMcpServer.poll(mut s: HttpMcpServer) -> Option<HttpEvent>
             event_sent: false
         }
         let old = std.mem.replace<Option<Conn>>(mut s.conn, .Some(move fresh))
-        if old is .Some(old_c) { close_conn(move old_c) }
+        if move old is .Some(old_c) { close_conn(move old_c) }
     }
     let taken = std.mem.replace<Option<Conn>>(mut s.conn, .None)
     let .Some(c) = taken else { return .None }
@@ -698,7 +698,7 @@ pub fn HttpMcpServer.poll(mut s: HttpMcpServer) -> Option<HttpEvent>
         close_conn(move c)
     } else {
         let old = std.mem.replace<Option<Conn>>(mut s.conn, .Some(move c))
-        if old is .Some(old_c) { close_conn(move old_c) }
+        if move old is .Some(old_c) { close_conn(move old_c) }
     }
     move event
 }
