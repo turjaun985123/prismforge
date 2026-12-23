@@ -2720,8 +2720,9 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool) -> u8 nee
     for t in s.ide.gallery.thumbs {
         release_image(mut runner, t.image)
     }
-    shutdown_slot(mut eng.main)
-    shutdown_slot(mut eng.catalog)
+    let Engine { main: main_slot, catalog: catalog_slot, .. } = move eng
+    shutdown_slot_owned(move main_slot)
+    shutdown_slot_owned(move catalog_slot)
     runner.close()
     exit_code
 }
