@@ -751,7 +751,7 @@ priv fn custom_apply_key(move s: CustomEditorState, key: CustomKey, extend: bool
 /// syncs by construction — the edited text is in result.state.source,
 /// no shadow copy to drift.
 pub fn custom_apply(s_in: CustomEditorState, msg: CustomEditorMsg) -> CustomEditResult {
-    let s = s_in
+    let s = s_in.clone()
     s.caret = custom_clamp_offset(s.source, s.caret)
     s.anchor = custom_clamp_offset(s.source, s.anchor)
     let before_caret = s.caret

@@ -431,7 +431,7 @@ priv fn meta_row(label: str, value: str, mut v: ui.View<GalleryMsg>) {
 }
 
 
-priv fn grade_chip(label: str, active: bool, msg: GalleryMsg, mut v: ui.View<GalleryMsg>) {
+priv fn grade_chip(label: str, active: bool, move msg: GalleryMsg, mut v: ui.View<GalleryMsg>) {
     let style = v.style(ui.Style {
         corners: .Capsule, clip_children: true
         bg: .Some(gallery_col(if active { GALLERY_BG_SELECTED } else { GALLERY_BG_RAISED }))
@@ -444,7 +444,7 @@ priv fn grade_chip(label: str, active: bool, msg: GalleryMsg, mut v: ui.View<Gal
     v.row("chip_${label}", ui.Box { w: .Hug, align: .Center, style }) { mut v =>
         v.text("label", label.clone(), ink)
     }
-    v.on_click(msg)
+    v.on_click(move msg)
 }
 
 priv fn grade_slider(
