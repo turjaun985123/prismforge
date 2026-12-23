@@ -490,7 +490,7 @@ priv fn editor_vm(s: RootState) -> EditorPaneState {
             goal_col = c.state.goal_col
             has_goal = c.state.has_goal
             scroll_frac = c.state.scroll_frac
-            hover_offset = c.hover_offset
+            hover_offset = c.hover_offset ?? 0
         }
     }
     EditorPaneState {
@@ -901,9 +901,10 @@ priv fn status_bar(s: RootState, mut v: ui.View<RootMsg>) {
 // Root draw
 // ---------------------------------------------------------------------------
 
-priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
+priv fn root_draw(s_in: RootState, mut v: ui.View<RootMsg>) {
     // Draw from a synced copy: state edits since the last pump
     // (goto, find, format) must show in the custom surface now.
+    let s = s_in.clone()
     sync_customs(mut s)
     sync_gallery_mirror(mut s)
     let root = v.style(ui.Style { bg: .Some(ide_blood.theme.bg_app()) })
@@ -1042,7 +1043,7 @@ priv fn on_custom_editor(mut s: RootState, move msg: CustomEditorMsg, mut cmds: 
     let rev = if active_ix(s) is .Some(i) { s.ide.tabs[i].rev } else { 0 }
     for i in 0..s.customs.len() {
         if s.customs[i].id != tab_id { continue }
-        let result = custom_apply(s.customs[i].state.clone(), move msg)
+        let result = custom_apply(s.customs[i].state.clone(), msg)
         s.customs[i].state = result.state.clone()
         if result.text_changed {
             dispatch(mut s, .Editor(.Edited(ide_blood.state.EditedMsg {
@@ -1265,7 +1266,7 @@ priv fn on_picker(mut s: RootState, move m: ide_blood.dialog.PickerMsg, mut cmds
     let _ = cmds
     // Pure transition here; Fs refresh + the picked-path action are
     // drained by pump_seams (this update has no caps).
-    if s.picker.apply_pure(move m) is .Some(action) {
+    if s.picker.apply_pure(m) is .Some(action) {
         s.picker_action = .Some(move action)
     }
 }
@@ -3172,7 +3173,7 @@ priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
 /// overlay refresh/action, and the custom-editor mirror sync.
 /// Text edits themselves never park here — they mutate Tab.source
 /// inside state.update.
-priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     sync_customs(mut s)
     sync_gallery_mirror(mut s)
     pump_dialog(mut eng, mut s, mut runner)
@@ -3473,7 +3474,7 @@ priv struct ScriptEvent {
 priv fn parse_script_events(text: str) -> Vec<ScriptEvent> {
     let events: Vec<ScriptEvent> = []
     let decoded = try {
-        std.json.decode_value_bytes(text.bytes(), std.json.MAX_DEPTH)?
+        std.json.decode_value_bytes(text, std.json.MAX_DEPTH)?
     } catch {
         _ => return events,
     }
@@ -3599,12 +3600,12 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool, script_ev
         turn += 1
         // Script replay: event times are seconds at 60 turns/s.
         let events_left = false
-        for ev in events {
-            if !ev.done && turn.to_f64() >= ev.t * 60.0 {
-                ev.done = true
-                apply_script_event(mut runner, mut s, ev.clone())
+        for ei in 0..events.len() {
+            if !events[ei].done && turn.to_f64() >= events[ei].t * 60.0 {
+                events[ei].done = true
+                apply_script_event(mut runner, mut s, events[ei].clone())
             }
-            if !ev.done { events_left = true }
+            if !events[ei].done { events_left = true }
         }
         if events.len() > 0 {
             // Fire the debounce deterministically; the shell timer
@@ -4156,7 +4157,8 @@ priv fn run_mcp_port_headless(port: u64) -> u8
         shutdown_client(move client)
         return 1
     }
-    loop {
+    let serving = true
+    while serving {
         match server.poll() {
             .Some(.Forward(id, body)) => {
                 client.send_raw_line(body)
@@ -4330,7 +4332,7 @@ priv fn run_tree(path: str, scene: str, win_w: u64, win_h: u64) -> u8
     let hover_word = ""
     for c in s.customs {
         if c.id == s.ide.active {
-            hover_offset = c.hover_offset
+            hover_offset = c.hover_offset ?? 0
             hover_word = c.hover_word.clone()
         }
     }

@@ -331,14 +331,14 @@ pub fn parse_request(buf: str, token: str) -> Parsed {
         return .NeedMore(head.expect_continue)
     }
     let body = str_range(buf, body_at, body_at + head.content_length)
-    classify_body(body)
+    classify_body(move body)
 }
 
 /// JSON-RPC envelope classification: parse error / batch / invalid
 /// are answered here (Rune shapes); a well-formed request or
 /// notification is forwarded verbatim so ids, params and any future
 /// fields reach the engine untouched.
-priv fn classify_body(body: str) -> Parsed {
+priv fn classify_body(move body: str) -> Parsed {
     let msg = try {
         std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?
     } catch {
@@ -521,7 +521,7 @@ priv fn queue_response(mut s: HttpMcpServer, id: u64, status: u64, body: str)
     needs { std.sys.Net }
 {
     let taken = std.mem.replace<Option<Conn>>(mut s.conn, .None)
-    if taken is .Some(c) {
+    if move taken is .Some(c) {
         if c.id == id && c.phase is .Awaiting {
             c.tx.clear()
             c.tx.push_str(render_response(status, body))
@@ -537,7 +537,7 @@ priv fn queue_response(mut s: HttpMcpServer, id: u64, status: u64, body: str)
 
 /// Stop listening and drop any live connection.
 pub fn HttpMcpServer.stop(move s: HttpMcpServer) needs { std.sys.Net } {
-    let HttpMcpServer { listener, conn, .. } = move s
+    let HttpMcpServer { listener, conn, port: _, token: _, last_error: _ } = move s
     if conn is .Some(c) { close_conn(move c) }
     std.sys.Net.close_quiet(move listener)
 }

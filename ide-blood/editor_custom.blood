@@ -540,7 +540,7 @@ priv fn custom_replace(mut s: CustomEditorState, lo: u64, hi: u64, text: str) ->
     s.caret = lo + text.len()
     s.anchor = s.caret
     s.has_goal = false
-    s
+    move s
 }
 
 /// Scroll so the caret line is inside the viewport (scroll readout
@@ -561,7 +561,7 @@ pub fn custom_ensure_visible(mut s: CustomEditorState) -> CustomEditorState {
         s.scroll_line = max_scroll
     }
     if total <= view { s.scroll_line = 0 }
-    s
+    move s
 }
 
 /// Byte offset at surface point (x, y): y picks the line from
@@ -621,7 +621,7 @@ priv fn custom_move_vertical(mut s: CustomEditorState, delta_lines: u64, down: b
     } else if line >= delta_lines { line - delta_lines } else { 0 }
     s.caret = custom_offset_at_display_col(s.source, target, s.goal_col)
     if !extend { s.anchor = s.caret }
-    s
+    move s
 }
 
 priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool, word: bool) -> (CustomEditorState, bool) {
@@ -649,15 +649,15 @@ priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool,
             if !extend { s.anchor = s.caret }
             s.has_goal = false
         }
-        .Up => { s = custom_move_vertical(s, 1, false, extend) }
-        .Down => { s = custom_move_vertical(s, 1, true, extend) }
+        .Up => { s = custom_move_vertical(mut s, 1, false, extend) }
+        .Down => { s = custom_move_vertical(mut s, 1, true, extend) }
         .PageUp => {
             let step = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
-            s = custom_move_vertical(s, step, false, extend)
+            s = custom_move_vertical(mut s, step, false, extend)
         }
         .PageDown => {
             let step = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
-            s = custom_move_vertical(s, step, true, extend)
+            s = custom_move_vertical(mut s, step, true, extend)
         }
         .Home => {
             if word {
@@ -798,7 +798,7 @@ pub fn custom_apply(s_in: CustomEditorState, msg: CustomEditorMsg) -> CustomEdit
             follow_caret = false
         }
         .Key { key, extend, word } => {
-            let (next, changed) = custom_apply_key(s, key, extend, word)
+            let (next, changed) = custom_apply_key(mut s, key, extend, word)
             s = next
             text_changed = changed
         }
@@ -1135,7 +1135,7 @@ priv fn custom_line_row<Msg>(
 /// text arrives as InputKind.Text (Space included), named keys as
 /// InputKind.Key; IME composition is consumed and dropped.
 priv fn custom_input_reply<Msg>(
-    ev: ui.InputEvent,
+    move ev: ui.InputEvent,
     completion_len: u64,
     completion_selected: u64,
     send: |move EditorPaneMsg| -> Msg,

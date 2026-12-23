@@ -415,7 +415,7 @@ pub fn entry_visible(name: str, is_dir: bool, filter_pf: bool, show_hidden: bool
 /// Directories first, then ASCII case-insensitive name order.
 /// Selection sort by rebuilding: entry structs are not cloned/swapped
 /// in place (no Clone derive assumed in this package).
-pub fn sort_entries(entries: Vec<PickerEntry>) -> Vec<PickerEntry> {
+pub fn sort_entries(move entries: Vec<PickerEntry>) -> Vec<PickerEntry> {
     let used: Vec<bool> = []
     for _e in entries { used.push(false) }
     let out: Vec<PickerEntry> = []
@@ -458,7 +458,7 @@ pub fn PickerState.confirm_path(s: PickerState) -> Option<str> {
     .Some(maybe_add_pf(s.mode, join_path(s.dir, s.filename)))
 }
 
-priv fn maybe_add_pf(mode: DialogMode, path: str) -> str {
+priv fn maybe_add_pf(mode: DialogMode, move path: str) -> str {
     if mode is .Open { return path }
     let leaf = leaf_name(path)
     for i in 0..leaf.len() {

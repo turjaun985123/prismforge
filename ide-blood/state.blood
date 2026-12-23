@@ -1153,7 +1153,7 @@ pub fn offset_at_line(source: str, line: u64, col: u64) -> u64 {
     boundary_floor(source, if want > end { end } else { want })
 }
 
-priv fn outcome(source: str, caret: Caret, step: UndoStep, count: u64) -> EditOutcome {
+priv fn outcome(move source: str, caret: Caret, move step: UndoStep, count: u64) -> EditOutcome {
     EditOutcome { source, caret, step, count }
 }
 
@@ -1316,7 +1316,7 @@ pub fn diff_edit(old: str, new: str) -> Option<EditMsg> {
 
 /// Push a step onto a history stack, dropping the oldest past
 /// `UNDO_CAP`.
-pub fn history_push(stack: Vec<UndoStep>, step: UndoStep) -> Vec<UndoStep> {
+pub fn history_push(move stack: Vec<UndoStep>, move step: UndoStep) -> Vec<UndoStep> {
     let out = stack
     out.push(move step)
     while out.len() > UNDO_CAP { let _ = out.try_remove(0) }
@@ -1426,7 +1426,7 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
                 if stack.len() > 0 && stack.try_remove(stack.len() - 1) is .Some(step) {
                     s.tabs[i].undo = move stack
                     let out = undo_outcome(s.tabs[i].source.clone(), step.clone())
-                    s.tabs[i].redo = history_push(s.tabs[i].redo.clone(), step)
+                    s.tabs[i].redo = history_push(s.tabs[i].redo.clone(), move step)
                     commit_replay(mut s, i, move out)
                 } else {
                     s.status = "nothing to undo"
@@ -1439,7 +1439,7 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
                 if stack.len() > 0 && stack.try_remove(stack.len() - 1) is .Some(step) {
                     s.tabs[i].redo = move stack
                     let out = redo_outcome(s.tabs[i].source.clone(), step.clone())
-                    s.tabs[i].undo = history_push(s.tabs[i].undo.clone(), step)
+                    s.tabs[i].undo = history_push(s.tabs[i].undo.clone(), move step)
                     commit_replay(mut s, i, move out)
                 } else {
                     s.status = "nothing to redo"
@@ -2371,7 +2371,7 @@ test "undo/redo restore source and caret; history caps" {
     assert redone.caret.offset == 7
     let stack: Vec<UndoStep> = []
     for i in 0..205u64 {
-        stack = history_push(stack, UndoStep { caret_before: i })
+        stack = history_push(move stack, UndoStep { caret_before: i })
     }
     assert stack.len() == UNDO_CAP
     assert stack[0].caret_before == 5
