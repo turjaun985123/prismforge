@@ -1,8 +1,10 @@
 name: CI Blood IDE (headless verified)
 
 # Blood counterpart of ci-ide.yml (Rune). ide-blood is a Blood package
-# (ide-blood/package.blood, entry ide_blood.main), not a Cargo feature:
-# no rust-toolchain / rust-cache here. Toolchain and wgpu-native are
+# (ide-blood/package.blood, entry ide_blood.main), not a Cargo feature.
+# The Rust CLI is built too: the IDE's engine is a `prismforge mcp`
+# stdio subprocess, so --smoke/--mcp/headless need the real binary.
+# Blood toolchain and wgpu-native are
 # pinned exactly; Blood is pre-alpha with no back-compat before 1.0,
 # so "latest" is never acceptable. Bump the pins together with
 # `toolchain:` in ide-blood/package.blood.
@@ -13,6 +15,10 @@ on:
     branches: [main, blood-port]
     paths:
       - "ide-blood/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/scripts/mcp-smoke.py"
       - ".github/workflows/ci-blood.yml"
   workflow_dispatch:
 
@@ -179,14 +185,37 @@ jobs:
           grep -q "libwgpu_native.so" headless/ldd.txt
           ! grep -q "not found" headless/ldd.txt
 
-      - name: Smoke (version, help, smoke, bad flag)
+      # Engine for --smoke/--mcp/headless: the IDE spawns
+      # `prismforge mcp` (PRISMFORGE_ENGINE override). Same stable
+      # toolchain convention as ci-core.yml.
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build prismforge CLI (engine subprocess)
+        run: |
+          cargo build --release --bin prismforge
+          ls -lh target/release/prismforge
+          echo "PRISMFORGE_ENGINE=$PWD/target/release/prismforge" >> "$GITHUB_ENV"
+
+      - name: Smoke (version, help, scenes, engine smoke, MCP proxy, bad flag)
         run: |
           ./dist/ide-blood --version | tee smoke.txt
-          grep -q "prismforge ide-blood" smoke.txt
+          grep -qx "prismforge-ide-blood 2.1.0" smoke.txt
           ./dist/ide-blood --help | tee -a smoke.txt
           grep -q -- "--smoke" smoke.txt
+          grep -q -- "--mcp" smoke.txt
+          grep -q -- "--list-scenes" smoke.txt
+          grep -q -- "--snap" smoke.txt
+          ./dist/ide-blood --list-scenes | tee -a smoke.txt
+          for scene in script generators problems animation command ir; do
+            grep -qx "$scene" smoke.txt
+          done
           ./dist/ide-blood --smoke | tee -a smoke.txt
-          grep -q "ide-blood smoke ok" smoke.txt
+          grep -q "smoke ok: preview 640x360" smoke.txt
+          grep -q "100 generator examples" smoke.txt
+          grep -q "50 palettes" smoke.txt
+          # --mcp is a real stdio proxy to the spawned engine:
+          # initialize, 31 tools, open warp, render PNG.
+          python3 .github/scripts/mcp-smoke.py ./dist/ide-blood --mcp | tee -a smoke.txt
           set +e
           ./dist/ide-blood --nope
           test $? -eq 2
@@ -195,14 +224,19 @@ jobs:
       # --headless-render out.png --frames N). Hard gate: if the
       # flag is missing or the PNG is blank, this job is red —
       # a renderer-less build must never pass as verified.
-      - name: Headless render (non-blank PNG assert)
+      - name: Headless render + snap scenes (non-blank PNG assert)
         run: |
           ./dist/ide-blood --headless-render headless/ide-blood.png --frames 20
           ls -lh headless/ide-blood.png
-          python3 - <<'PY'
+          for scene in script generators problems animation command ir; do
+            ./dist/ide-blood --snap "headless/scene-$scene.png" --scene "$scene" --settle
+            ls -lh "headless/scene-$scene.png"
+          done
+          for png in headless/ide-blood.png headless/scene-*.png; do
+          python3 - "$png" <<'PY'
           import struct, sys, zlib
 
-          data = open("headless/ide-blood.png", "rb").read()
+          data = open(sys.argv[1], "rb").read()
           assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
           pos, idat, w, h = 8, b"", 0, 0
           while pos < len(data):
@@ -222,6 +256,7 @@ jobs:
           # a real IDE frame (bars, rail, text) is not.
           assert distinct > 32, "headless PNG looks blank"
           PY
+          done
 
       - name: Upload binary, headless PNG, lockfile, diagnostics
         if: always()

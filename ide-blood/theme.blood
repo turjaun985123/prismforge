@@ -44,13 +44,13 @@ pub const BG_APP: u32 = 0x0C0F1Eu32
 /// Gallery canvas behind cards; recessed wells.
 pub const BG_DEEP: u32 = 0x070912u32
 /// Inspector cards (Parameters, Palette, Scene, Layers), gallery card body.
-pub const BG_PANEL: u32 = 0x101527u32
+pub const BG_PANEL: u32 = 0x0C0F1Eu32
 /// Hover rows, popover inner rows, segmented-control track.
-pub const BG_RAISED: u32 = 0x13182Cu32
+pub const BG_RAISED: u32 = 0x11162Au32
 /// Editor current-line band, selected output tab.
-pub const BG_CURRENT_LINE: u32 = 0x191C2Au32
+pub const BG_CURRENT_LINE: u32 = 0x1A2038u32
 /// Text/number inputs, search, seed field. Darker than panel: inset look.
-pub const BG_INPUT: u32 = 0x0B0E1Cu32
+pub const BG_INPUT: u32 = 0x090C1Au32
 /// Selected file row, active chip/segment. Violet-tinted, never grey.
 pub const BG_SELECTED: u32 = 0x2A2152u32
 /// Active backend / preview-size chip.
@@ -69,6 +69,45 @@ pub fn bg_selected() -> ui.Color { ui.Color.from_rgb(BG_SELECTED, 1.0) }
 pub fn bg_selected_strong() -> ui.Color { ui.Color.from_rgb(BG_SELECTED_STRONG, 1.0) }
 pub fn scrim() -> ui.Color { ui.Color.from_rgb(BG_APP, SCRIM_ALPHA) }
 
+/// Canonical Rune token names/values (`src/ide_rune/theme.rs`), 1:1.
+/// The descriptive tokens above are repointed onto these hexes:
+/// BG_APP/BG_PANEL=PANEL, BG_RAISED=PANEL_2, BG_CURRENT_LINE/
+/// BORDER_HAIRLINE=PANEL_3, BG_INPUT=EDITOR_BG, BORDER_STRONG=LINE,
+/// TEXT_PRIMARY=TEXT, TEXT_SECONDARY=MUTED, TEXT_MUTED/TEXT_FAINT=FAINT.
+pub const RUNE_BG: u32 = 0x070912u32
+pub const RUNE_PANEL: u32 = 0x0C0F1Eu32
+pub const RUNE_PANEL_2: u32 = 0x11162Au32
+pub const RUNE_PANEL_3: u32 = 0x1A2038u32
+pub const RUNE_EDITOR_BG: u32 = 0x090C1Au32
+pub const RUNE_LINE: u32 = 0x232A4Au32
+pub const RUNE_TEXT: u32 = 0xF4F6FFu32
+pub const RUNE_MUTED: u32 = 0xA8B0CCu32
+pub const RUNE_FAINT: u32 = 0x6D7598u32
+pub const RUNE_GOLD: u32 = 0xFFCE62u32
+pub const RUNE_PINK: u32 = 0xFF77CCu32
+pub const RUNE_CYAN: u32 = 0x38E1FFu32
+pub const RUNE_VIOLET: u32 = 0x8B5CF6u32
+pub const RUNE_GREEN: u32 = 0x2EE6A8u32
+pub const RUNE_RED: u32 = 0xFF6B81u32
+pub const RUNE_AMBER: u32 = 0xFFB86Bu32
+
+pub fn rune_bg() -> ui.Color { ui.Color.from_rgb(RUNE_BG, 1.0) }
+pub fn rune_panel() -> ui.Color { ui.Color.from_rgb(RUNE_PANEL, 1.0) }
+pub fn rune_panel_2() -> ui.Color { ui.Color.from_rgb(RUNE_PANEL_2, 1.0) }
+pub fn rune_panel_3() -> ui.Color { ui.Color.from_rgb(RUNE_PANEL_3, 1.0) }
+pub fn rune_editor_bg() -> ui.Color { ui.Color.from_rgb(RUNE_EDITOR_BG, 1.0) }
+pub fn rune_line() -> ui.Color { ui.Color.from_rgb(RUNE_LINE, 1.0) }
+pub fn rune_text() -> ui.Color { ui.Color.from_rgb(RUNE_TEXT, 1.0) }
+pub fn rune_muted() -> ui.Color { ui.Color.from_rgb(RUNE_MUTED, 1.0) }
+pub fn rune_faint() -> ui.Color { ui.Color.from_rgb(RUNE_FAINT, 1.0) }
+pub fn rune_gold() -> ui.Color { ui.Color.from_rgb(RUNE_GOLD, 1.0) }
+pub fn rune_pink() -> ui.Color { ui.Color.from_rgb(RUNE_PINK, 1.0) }
+pub fn rune_cyan() -> ui.Color { ui.Color.from_rgb(RUNE_CYAN, 1.0) }
+pub fn rune_violet() -> ui.Color { ui.Color.from_rgb(RUNE_VIOLET, 1.0) }
+pub fn rune_green() -> ui.Color { ui.Color.from_rgb(RUNE_GREEN, 1.0) }
+pub fn rune_red() -> ui.Color { ui.Color.from_rgb(RUNE_RED, 1.0) }
+pub fn rune_amber() -> ui.Color { ui.Color.from_rgb(RUNE_AMBER, 1.0) }
+
 /// Any token hex at a given alpha (badges over images, minimap streaks,
 /// timeline remainders). Alpha is clamped by the renderer, not here.
 pub fn color_alpha(hex: u32, alpha: f32) -> ui.Color {
@@ -82,11 +121,11 @@ pub fn color_alpha(hex: u32, alpha: f32) -> ui.Color {
 /// Panel/card outlines, tab-strip base, input outlines. Always 1 pt.
 pub const BORDER_HAIRLINE: u32 = 0x1A2038u32
 /// Top-bar search outline, focused-ish controls.
-pub const BORDER_STRONG: u32 = 0x232940u32
+pub const BORDER_STRONG: u32 = 0x232A4Au32
 /// Active tab outline, selected gallery-card edge (pre-gradient).
 pub const BORDER_VIOLET: u32 = 0x312C5Fu32
 /// Scrollbar thumb on transparent track.
-pub const SCROLLBAR_THUMB: u32 = 0x232940u32
+pub const SCROLLBAR_THUMB: u32 = 0x232A4Au32
 
 pub const BORDER_W: f32 = 1.0
 /// Active tab / bottom-panel tab gradient underline.
@@ -105,12 +144,12 @@ pub fn scrollbar_thumb() -> ui.Color { ui.Color.from_rgb(SCROLLBAR_THUMB, 1.0) }
 // 1. Colour — text
 // ---------------------------------------------------------------------------
 
-pub const TEXT_PRIMARY: u32 = 0xE8EAF2u32
-pub const TEXT_SECONDARY: u32 = 0xA7ADC4u32
+pub const TEXT_PRIMARY: u32 = 0xF4F6FFu32
+pub const TEXT_SECONDARY: u32 = 0xA8B0CCu32
 /// Section labels, breadcrumbs, status bar, placeholders.
-pub const TEXT_MUTED: u32 = 0x6E7492u32
+pub const TEXT_MUTED: u32 = 0x6D7598u32
 /// Line numbers, disabled, timestamps.
-pub const TEXT_FAINT: u32 = 0x4A4F6Bu32
+pub const TEXT_FAINT: u32 = 0x6D7598u32
 /// Labels on the prism gradient (Render / Export PNG / New Generation).
 pub const TEXT_ON_GRADIENT: u32 = 0xFFFFFFu32
 pub const TEXT_LINK: u32 = 0x38E1FFu32
@@ -131,7 +170,7 @@ pub fn text_code() -> ui.Color { ui.Color.from_rgb(TEXT_CODE, 1.0) }
 // artwork, palettes, numeric syntax and warmth-family sliders only.
 // ---------------------------------------------------------------------------
 
-pub const ACCENT_VIOLET: u32 = 0x7C5CFFu32
+pub const ACCENT_VIOLET: u32 = 0x8B5CF6u32
 /// Gradient start on filled buttons (sampled Export PNG left edge).
 pub const ACCENT_VIOLET_DEEP: u32 = 0x6D28D9u32
 /// Gradient midpoint (sampled).
@@ -145,16 +184,16 @@ pub const ACCENT_AMBER: u32 = 0xFFB86Bu32
 /// Warmth-slider fill start (fill runs this -> `ACCENT_AMBER`).
 pub const ACCENT_AMBER_DEEP: u32 = 0xB97A2Eu32
 /// Art palettes only, never chrome.
-pub const ACCENT_GOLD: u32 = 0xE8B860u32
+pub const ACCENT_GOLD: u32 = 0xFFCE62u32
 pub const ACCENT_GOLD_BRIGHT: u32 = 0xFFCE62u32
 /// Syntax keywords in the shipped editor; logo-tile magenta family.
-pub const ACCENT_MAGENTA: u32 = 0xE879C6u32
+pub const ACCENT_MAGENTA: u32 = 0xFF77CCu32
 /// Prism logo tile gradient start (sampled in tile).
 pub const LOGO_MAGENTA: u32 = 0xAF26D4u32
 
-pub const STATUS_OK: u32 = 0x2FD67Bu32
+pub const STATUS_OK: u32 = 0x2EE6A8u32
 pub const STATUS_WARN: u32 = 0xFFB86Bu32
-pub const STATUS_ERROR: u32 = 0xFF5C6Cu32
+pub const STATUS_ERROR: u32 = 0xFF6B81u32
 
 pub fn accent_violet() -> ui.Color { ui.Color.from_rgb(ACCENT_VIOLET, 1.0) }
 pub fn accent_violet_deep() -> ui.Color { ui.Color.from_rgb(ACCENT_VIOLET_DEEP, 1.0) }
@@ -226,7 +265,7 @@ pub const SYNTAX_NUMBER: u32 = 0xFFB86Bu32
 /// `"Warped Marble" "warp.png"`
 pub const SYNTAX_STRING: u32 = 0xFFCE8Au32
 /// Muted; italic in the concept (no italic face slot assumed here).
-pub const SYNTAX_COMMENT: u32 = 0x6E7492u32
+pub const SYNTAX_COMMENT: u32 = 0x6D7598u32
 pub const SYNTAX_PUNCT: u32 = 0xC9CDDEu32
 /// Minimap bars reuse the syntax hues at this alpha.
 pub const MINIMAP_ALPHA: f32 = 0.70

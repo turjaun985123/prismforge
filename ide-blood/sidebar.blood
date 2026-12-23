@@ -83,6 +83,33 @@ pub struct SidebarState {
     pub examples: Vec<SidebarExample>
     pub outline: Vec<ide_blood.state.OutlineSymbol>
     pub library: str = ""
+    // In-app file picker (state.file_picker; main fills + wires Fs).
+    pub picker_open: bool = false
+    pub picker_mode: ide_blood.state.FilePickerMode = .Open
+    pub picker_path: str = ""
+}
+
+/// All embedded examples, exact names/order from `src/mcp.rs`
+/// EMBEDDED_EXAMPLES. Main should feed `SidebarState.examples` from
+/// `embedded_examples(active_title)` instead of the engine catalog,
+/// so Examples mode is complete before the engine connects.
+pub const EMBEDDED_EXAMPLE_NAMES: [str; 12] = [
+    "first", "warp", "nebula", "aurora", "liquid", "marble",
+    "prism", "sunset", "galaxy-particles", "animation",
+    "studio-gold", "geometry",
+]
+
+/// Example rows with Rune's active rule: active tab title is
+/// `{name}.pf` (main additionally requires path `.None`).
+pub fn embedded_examples(active_title: str) -> Vec<SidebarExample> {
+    let rows: Vec<SidebarExample> = []
+    for name in EMBEDDED_EXAMPLE_NAMES {
+        rows.push(SidebarExample {
+            name: name.clone()
+            active: active_title == "${name}.pf"
+        })
+    }
+    move rows
 }
 
 /// Every sidebar interaction. The owner applies these in `update`:
@@ -98,6 +125,13 @@ pub enum SidebarMsg {
     OpenExample(str)
     GotoOffset(u64)
     Library(str)
+    // In-app file picker (Linux native dialogs unsupported in pkg/ui).
+    // Main maps these onto state.FileMsg and performs the Fs work
+    // behind `pending_file` on confirm.
+    PickerPath(str)
+    PickerMode(ide_blood.state.FilePickerMode)
+    PickerConfirm
+    PickerClose
 }
 
 /// Real PrismScript stdlib namespaces (`compiler::types::
@@ -480,6 +514,10 @@ pub fn draw_sidebar<Msg>(
     let st = sidebar_styles(mut v, ide_blood.theme.accent_color(s.accent))
     let panel = v.style(ui.Style { bg: .Some(sb_panel()) })
     let divider = v.style(ui.Style { bg: .Some(sb_line()) })
+    // NOTE: the file picker is NOT drawn here — a 520pt overlay
+    // cannot live inside the 252pt sidebar column. Main draws
+    // `file_picker_view(sidebar_vm(s), send, mut v)` last at root
+    // when `s.picker_open`, like palette/settings.
     sidebar_root(s, mut v, move st, move panel, move divider, send)
 }
 
@@ -582,4 +620,116 @@ test "sidebar: stdlib namespaces are the real eight" {
     assert STDLIB_NAMESPACES[0] == "math"
     assert STDLIB_NAMESPACES[3] == "noise"
     assert STDLIB_NAMESPACES[7] == "animation"
+}
+
+// ---------------------------------------------------------------------------
+// In-app file picker: path text field + Open/Save/Save-As modes.
+// Parity workaround for Rune's native dialogs (unsupported on Linux
+// in pkg/ui). Confirm queues `pending_file` in state; main does Fs.
+// ---------------------------------------------------------------------------
+
+priv fn picker_mode_label(mode: ide_blood.state.FilePickerMode) -> str {
+    match mode {
+        .Open => "Open file"
+        .Save => "Save file"
+        .SaveAs => "Save file as"
+    }
+}
+
+/// Root overlay; draw last when `s.picker_open` (see draw_sidebar).
+pub fn file_picker_view<Msg>(
+    s: SidebarState,
+    send: |move SidebarMsg| -> Msg, mut v: ui.View<Msg>,
+) {
+    if !s.picker_open { return }
+    let st = sidebar_styles(mut v, ide_blood.theme.accent_color(s.accent))
+    let scrim = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ide_blood.theme.scrim())
+    })
+    let frame = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        gradient: .Some(ide_blood.theme.prism_gradient())
+        radius: 16.0
+        pad: ui.Insets.all(1.5)
+        fade_enter: true
+        enter_dy: 6.0
+    })
+    let card = v.style(ui.Style {
+        bg: .Some(sb_panel())
+        radius: 14.5
+        pad: ui.Insets.all(18.0)
+        clip_children: true
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(ide_blood.theme.bg_input())
+        border_w: 1.0
+        border: .Some(sb_line())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 0.0)
+        color: .Some(sb_text())
+        caret_ink: .Some(sb_cyan())
+        font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO)
+    })
+    v.stack("file-picker", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(send(move .PickerClose))
+        v.decorative()
+        v.col("place", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fill, .Fixed(0.0))
+            v.row("centre", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed(0.0))
+                v.col("frame", ui.Box { style: frame, w: .Fixed(520.0), h: .Hug }) { mut v =>
+                    v.col("card", ui.Box { style: card, h: .Hug, gap: 12.0 }) { mut v =>
+                        v.describe_dialog()
+                        v.key(.Escape, ui.Mods {}, send(move .PickerClose))
+                        v.key(.Enter, ui.Mods {}, send(move .PickerConfirm))
+                        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text("title", picker_mode_label(s.picker_mode), st.title)
+                            v.space()
+                            v.button_styled("file-picker-close", "Close", st.action,
+                                send(move .PickerClose))
+                        }
+                        v.row("modes", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            v.button_styled("picker-mode-open", "Open", st.action,
+                                send(move .PickerMode(.Open)))
+                            v.button_styled("picker-mode-save", "Save", st.action,
+                                send(move .PickerMode(.Save)))
+                            v.button_styled("picker-mode-save-as", "Save As", st.action,
+                                send(move .PickerMode(.SaveAs)))
+                        }
+                        v.field("file-picker-path", "Path to .pf file", s.picker_path,
+                            ui.FieldSpec { w: .Fill, h: .Fixed(36.0), style: field_st },
+                            |move text| send(move .PickerPath(move text)))
+                        v.text("hint",
+                            "Type a path (relative to the working directory or absolute). Enter confirms, Esc cancels.",
+                            st.faint)
+                        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.space()
+                            v.button_styled("file-picker-cancel", "Cancel", st.action,
+                                send(move .PickerClose))
+                            v.button_styled("file-picker-confirm",
+                                picker_mode_label(s.picker_mode), st.action,
+                                send(move .PickerConfirm))
+                        }
+                    }
+                }
+                v.spacer("right", .Fill, .Fixed(0.0))
+            }
+            v.spacer("bottom", .Fill, .Fixed(0.0))
+        }
+    }
+}
+
+test "sidebar: embedded examples are all twelve, rune order" {
+    let rows = embedded_examples("warp.pf")
+    assert rows.len() == 12
+    assert rows[0].name == "first"
+    assert rows[1].name == "warp"
+    assert rows[1].active
+    assert !rows[0].active
+    assert rows[8].name == "galaxy-particles"
+    assert rows[11].name == "geometry"
 }

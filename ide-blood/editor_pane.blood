@@ -41,6 +41,14 @@ pub struct EditorPaneDiag {
 /// Everything the pane renders from. `doc`/`owner` for the active tab are
 /// passed separately because they are live `ui` handles, not view data;
 /// pass `.None` for both when no tab is open.
+/// One completion row (Rune popup: label, detail, kind). Main fills
+/// from `state.completion` (already capped at 14 there).
+pub struct EditorCompletion {
+    pub label: str = ""
+    pub detail: str = ""
+    pub kind: str = ""
+}
+
 pub struct EditorPaneState {
     pub tabs: Vec<EditorPaneTab>
     pub active_id: u64 = 0
@@ -49,15 +57,45 @@ pub struct EditorPaneState {
     pub font_size: f32 = 14.0
     pub diagnostics: Vec<EditorPaneDiag>
     pub show_diagnostics: bool = true
+    // Find & replace bar (state.find; main wires FindMsg 1:1).
+    pub find_open: bool = false
+    pub find_query: str = ""
+    pub find_replace: str = ""
+    pub find_count: u64 = 0
+    pub find_index: u64 = 0
+    /// Shadow source split into lines for the minimap. Main MUST fill
+    /// from `Tab.shadow_source` (split on \n); empty = no minimap bars
+    /// (honest blank column, never invented lines).
+    pub source_lines: Vec<str> = []
+    pub caret_line: u64 = 0
+    /// Signature help bar text (state.signature), "" = hidden.
+    pub signature: str = ""
+    /// Hover section text (state.hover), "" = hidden.
+    pub hover: str = ""
+    pub completion: Vec<EditorCompletion> = []
+    pub completion_selected: u64 = 0
 }
 
-@derive(Copy, Eq) pub enum EditorPaneMsg {
+pub enum EditorPaneMsg {
     SelectTab(u64)
     CloseTab(u64)
     NewTab
     GotoDiag(u64)
     ApplyFix(u64)
     ToggleDiagnostics
+    FindQuery(str)
+    FindReplaceText(str)
+    FindNext
+    FindPrev
+    FindReplaceCurrent
+    FindReplaceAll
+    FindClose
+    /// Minimap click/drag: jump caret to this 0-based line (main maps
+    /// line -> byte offset in the shadow source -> GotoOffset).
+    MinimapJump(u64)
+    CompletionSelect(u64)
+    CompletionAccept
+    CompletionDismiss
 }
 
 // Palette ported from ide_rune/theme.rs (doc 04 §4.3).
@@ -68,8 +106,12 @@ priv fn c_line() -> ui.Color { ui.Color.from_rgb(0x232a4au32, 1.0) }
 priv fn c_text() -> ui.Color { ui.Color.from_rgb(0xf4f6ffu32, 1.0) }
 priv fn c_muted() -> ui.Color { ui.Color.from_rgb(0xa8b0ccu32, 1.0) }
 priv fn c_faint() -> ui.Color { ui.Color.from_rgb(0x6d7598u32, 1.0) }
-priv fn c_error() -> ui.Color { ui.Color.from_rgb(0xe5484du32, 1.0) }
-priv fn c_warn() -> ui.Color { ui.Color.from_rgb(0xf5a524u32, 1.0) }
+priv fn c_error() -> ui.Color { ui.Color.from_rgb(0xff6b81u32, 1.0) }
+priv fn c_warn() -> ui.Color { ui.Color.from_rgb(0xffb86bu32, 1.0) }
+priv fn c_violet() -> ui.Color { ui.Color.from_rgb(0x8b5cf6u32, 1.0) }
+priv fn c_cyan() -> ui.Color { ui.Color.from_rgb(0x38e1ffu32, 1.0) }
+priv fn c_gold() -> ui.Color { ui.Color.from_rgb(0xffce62u32, 1.0) }
+priv fn c_alpha(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
 
 priv fn text_style<Msg>(mut v: ui.View<Msg>, color: ui.Color, size: f32) -> ui.StyleId {
     v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, ui.FACE_REGULAR) })
@@ -78,7 +120,7 @@ priv fn text_style<Msg>(mut v: ui.View<Msg>, color: ui.Color, size: f32) -> ui.S
 /// Tab strip: dirty dot, title, close affordance per tab, plus new-tab.
 /// Selecting/closing is message-only; tab lifecycle (mount/retire the
 /// editor pane, owner authority) is the caller's job (doc 10).
-priv fn tab_strip<Msg>(s: EditorPaneState, send: |EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+priv fn tab_strip<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
     let strip = v.style(ui.Style {
         bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_line())
         pad: ui.Insets.all(6.0), clip_children: true
@@ -96,7 +138,8 @@ priv fn tab_strip<Msg>(s: EditorPaneState, send: |EditorPaneMsg| -> Msg, mut v: 
         for i in 0..s.tabs.len() {
             let tab = s.tabs[i].clone()
             let is_active = tab.id == s.active_id
-            v.row_ix(i, ui.Box {
+            // Rune headless key contract: `tab-{id}`.
+            v.row("tab-${tab.id}", ui.Box {
                 style: if is_active { active_st } else { idle_st }
                 gap: 6.0, align: .Center
             }) { mut v =>
@@ -144,6 +187,7 @@ priv fn gutter<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
 /// matching the Rune `editor-{id}` key (doc 04 §6).
 priv fn editor_area<Msg>(
     s: EditorPaneState,
+    send: |move EditorPaneMsg| -> Msg,
     doc: Option<ui.SharedDocument>,
     owner: Option<ui.authority.Owner>,
     mut v: ui.View<Msg>,
@@ -162,6 +206,7 @@ priv fn editor_area<Msg>(
                             ui.Font.sized(s.font_size, ui.FACE_TABULAR_MONO),
                             document, pane,
                         )
+                        minimap(s, send, mut v)
                     }
                     .None => v.text("no-pane", "Editor pane not mounted", empty_st)
                 }
@@ -181,7 +226,7 @@ priv fn editor_area<Msg>(
 /// button when the engine offered one. Rows jump via `GotoDiag`; the
 /// caller resolves the byte offset and moves the caret
 /// (`SharedDocument.position`, doc 10).
-priv fn diagnostics_list<Msg>(s: EditorPaneState, send: |EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+priv fn diagnostics_list<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
     let panel_st = v.style(ui.Style {
         bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_line())
         pad: ui.Insets.all(8.0), clip_children: true
@@ -232,7 +277,7 @@ priv fn diagnostics_list<Msg>(s: EditorPaneState, send: |EditorPaneMsg| -> Msg, 
 /// document/owner handles (`.None` when no tab is open).
 pub fn editor_pane<Msg>(
     s: EditorPaneState,
-    send: |EditorPaneMsg| -> Msg,
+    send: |move EditorPaneMsg| -> Msg,
     doc: Option<ui.SharedDocument>,
     owner: Option<ui.authority.Owner>,
     mut v: ui.View<Msg>,
@@ -246,7 +291,236 @@ pub fn editor_pane<Msg>(
                 v.text("crumb", s.breadcrumb, crumb_st)
             }
         }
-        editor_area(s, doc, owner, mut v)
+        if s.find_open { find_bar(s, send, mut v) }
+        editor_area(s, send, doc, owner, mut v)
+        if s.completion.len() > 0 { completion_popup(s, send, mut v) }
+        if s.signature != "" { signature_bar(s, mut v) }
+        if s.hover != "" { hover_section(s, mut v) }
         diagnostics_list(s, send, mut v)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Find & replace bar (Rune `find_bar`): find-input, match count,
+// Prev/Next, replace-input, Replace/All, close. Field text flows out
+// as messages; state.find owns query/replace/count/index.
+// ---------------------------------------------------------------------------
+
+priv fn find_chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_panel_2()), hover_bg: .Some(c_alpha(0xffffffu32, 0.06))
+        border_w: 1.0, border: .Some(c_line()), corners: .Capsule
+        pad: ui.Insets.xy(10.0, 4.0)
+        color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    })
+    v.button_styled(key, label, st, msg)
+}
+
+priv fn find_bar<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_line())
+        pad: ui.Insets.xy(10.0, 7.0), clip_children: true
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(c_editor_bg()), border_w: 1.0, border: .Some(c_line())
+        radius: 8.0, pad: ui.Insets.xy(10.0, 0.0)
+        color: .Some(c_text()), caret_ink: .Some(c_cyan())
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let faint_st = text_style(mut v, c_faint(), 11.5)
+    v.row("find-bar", ui.Box { style: bar_st, gap: 8.0, align: .Center }) { mut v =>
+        v.field("find-input", "Find in file", s.find_query,
+            ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(32.0), style: field_st },
+            |move text| send(.FindQuery(move text)))
+        v.text("find-count", "${s.find_count} match(es)", faint_st)
+        find_chip(mut v, "find-prev", "Prev", send(.FindPrev))
+        find_chip(mut v, "find-next", "Next", send(.FindNext))
+        v.field("replace-input", "Replace with", s.find_replace,
+            ui.FieldSpec { w: .Fixed(220.0), h: .Fixed(32.0), style: field_st },
+            |move text| send(.FindReplaceText(move text)))
+        find_chip(mut v, "find-replace", "Replace", send(.FindReplaceCurrent))
+        find_chip(mut v, "find-replace-all", "All", send(.FindReplaceAll))
+        v.space()
+        find_chip(mut v, "find-close", "Close", send(.FindClose))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimap (Rune `minimap`): one bar per source line, width from line
+// length, colour from line kind, caret line cyan, click/drag jumps.
+// Rect bars (not canvas strokes): no 256-stroke cap, keys stable.
+// Shown cap 220 lines from the top; Rune windows by caret — pkg/ui
+// has no editor scroll readout to window against (honest gap).
+// ---------------------------------------------------------------------------
+
+priv const MINIMAP_MAX_LINES: u64 = 220
+
+/// Index of the first non-space/tab byte (indent width in chars).
+pub fn minimap_indent(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i += 1 }
+    i
+}
+
+priv fn line_starts_at(line: str, at: u64, word: str) -> bool {
+    if line.len() < at + word.len() { return false }
+    for k in 0..word.len() {
+        if line.byte(at + k) != word.byte(k) { return false }
+    }
+    true
+}
+
+/// Rune minimap line-kind colour (hex, alpha).
+pub fn minimap_line_color(line: str) -> (u32, f32) {
+    let at = minimap_indent(line)
+    if line_starts_at(line, at, "//") { (0x6d7598u32, 0.55) }
+    else if line_starts_at(line, at, "scene") || line_starts_at(line, at, "fn ")
+        || line_starts_at(line, at, "param") || line_starts_at(line, at, "layer") {
+        (0x8b5cf6u32, 0.9)
+    } else if line.contains("#") { (0xffb86bu32, 0.85) }
+    else if line.contains("\"") { (0xffce62u32, 0.8) }
+    else { (0xa8b0ccu32, 0.5) }
+}
+
+priv fn minimap<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+    let total = s.source_lines.len()
+    let shown = if total < MINIMAP_MAX_LINES { total } else { MINIMAP_MAX_LINES }
+    let map_st = v.style(ui.Style {
+        bg: .Some(c_alpha(0x0c0f1eu32, 0.65)), border_w: 1.0, border: .Some(c_line())
+        pad: ui.Insets.all(8.0), clip_children: true
+    })
+    v.stack("minimap", ui.Box { style: map_st, w: .Fixed(84.0), h: .Fill }) { mut v =>
+        // Click/drag anywhere on the column jumps (Rune on_drag):
+        // ratio_y over the whole column -> target line.
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel || total == 0 { .None } else {
+                let line = (ev.ratio_y() * total.to_f32()).to_u64()
+                .Some(send(.MinimapJump(if line >= total { total - 1 } else { line })))
+            }
+        })
+        v.col("minimap-lines", ui.Box { gap: 1.0 }) { mut v =>
+            v.decorative()
+            for i in 0..shown {
+                let line = s.source_lines[i]
+                let indent = minimap_indent(line)
+                if indent >= line.len() {
+                    v.spacer("mm-${i}", .Fixed(1.0), .Fixed(3.0))
+                } else {
+                    let (hex, alpha) = minimap_line_color(line)
+                    let bar_w = (line.len() - indent).to_f32() * 1.5
+                    let clamped = if bar_w < 6.0 { 6.0 } else if bar_w > 64.0 { 64.0 } else { bar_w }
+                    let indent_w = indent.to_f32() * 1.6
+                    v.row("mm-${i}", ui.Box { gap: 0.0, align: .Center }) { mut v =>
+                        if indent_w > 0.0 {
+                            v.spacer("mm-indent", .Fixed(if indent_w > 24.0 { 24.0 } else { indent_w }), .Fixed(1.0))
+                        }
+                        v.rect("mm-bar", ui.Box {
+                            w: .Fixed(clamped), h: .Fixed(2.5)
+                            style: v.style(ui.Style {
+                                radius: 2.0
+                                bg: .Some(if i == s.caret_line { c_cyan() } else { c_alpha(hex, alpha) })
+                            })
+                        })
+                    }
+                }
+            }
+        }
+        v.describe(0u8, "Minimap — click to jump")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Signature help bar + hover section + completion popup (Rune shapes;
+// popup is an in-flow panel under the editor, not caret-anchored —
+// pkg/ui has no caret anchor API, honest gap).
+// ---------------------------------------------------------------------------
+
+priv fn signature_bar<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(c_panel_2()), border_w: 1.0, border: .Some(c_line())
+        pad: ui.Insets.xy(12.0, 0.0), clip_children: true
+    })
+    let sig_st = v.style(ui.Style {
+        color: .Some(c_text()), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+    })
+    v.row("signature", ui.Box { style: bar_st, h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+        v.text("signature-mark", "fn", text_style(mut v, c_cyan(), 11.0))
+        v.text("signature-text", s.signature, sig_st)
+    }
+}
+
+priv fn hover_section<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_line())
+        pad: ui.Insets.all(10.0), clip_children: true
+    })
+    v.col("hover", ui.Box { style: panel_st, gap: 6.0 }) { mut v =>
+        v.text("hover-title", "Hover", text_style(mut v, c_muted(), 10.5))
+        v.text("hover-text", s.hover, v.style(ui.Style {
+            color: .Some(c_text()), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+        }))
+    }
+}
+
+priv fn completion_row<Msg>(
+    i: u64, item: EditorCompletion, active: bool,
+    send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>,
+) {
+    let row_st = v.style(ui.Style {
+        radius: 7.0, pad: ui.Insets.xy(10.0, 6.0)
+        bg: .Some(if active { c_alpha(0x8b5cf6u32, 0.24) } else { ui.Color.clear() })
+        hover_bg: .Some(c_alpha(0xffffffu32, 0.05))
+    })
+    v.row("completion-${i}", ui.Box { style: row_st, gap: 10.0, align: .Center }) { mut v =>
+        v.text("label", item.label, v.style(ui.Style {
+            color: .Some(c_text()), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+        }))
+        v.text("detail", item.detail, text_style(mut v, c_faint(), 11.5))
+        v.space()
+        if item.kind != "" {
+            v.text("kind", item.kind, text_style(mut v, c_cyan(), 11.5))
+        }
+    }
+    // Rune row press: select + accept in one click. Two messages
+    // cannot leave one click here, so accept carries the row via
+    // select-then-accept in main (CompletionSelect then Accept on
+    // the next turn) — main maps this click to both, in order.
+    v.on_click(send(.CompletionSelect(i)))
+    v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE },
+        "Complete ${item.label}")
+}
+
+priv fn completion_popup<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+    let shown = if s.completion.len() < 14 { s.completion.len() } else { 14 }
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_alpha(0x8b5cf6u32, 0.45))
+        radius: 12.0, pad: ui.Insets.all(6.0), clip_children: true
+    })
+    v.col("completion", ui.Box { style: panel_st, gap: 1.0 }) { mut v =>
+        v.row("completion-head", ui.Box {
+            gap: 8.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) })
+        }) { mut v =>
+            v.text("completion-title", "Completion — Tab to accept, Esc to dismiss",
+                text_style(mut v, c_muted(), 11.5))
+            v.space()
+            find_chip(mut v, "completion-accept", "Accept", send(.CompletionAccept))
+            find_chip(mut v, "completion-dismiss", "Dismiss", send(.CompletionDismiss))
+        }
+        for i in 0..shown {
+            completion_row(i, s.completion[i].clone(), i == s.completion_selected, send, mut v)
+        }
+    }
+}
+
+test "minimap: indent and line-kind colours match rune" {
+    assert minimap_indent("    let x = 1;") == 4
+    assert minimap_indent("scene \"A\" {") == 0
+    let (comment, _) = minimap_line_color("  // note")
+    let (keyword, _) = minimap_line_color("layer main {")
+    let (hex, _) = minimap_line_color("    background #070812;")
+    let (plain, _) = minimap_line_color("    color = n;")
+    assert comment == 0x6d7598u32
+    assert keyword == 0x8b5cf6u32
+    assert hex == 0xffb86bu32
+    assert plain == 0xa8b0ccu32
 }

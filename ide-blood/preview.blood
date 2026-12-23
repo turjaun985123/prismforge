@@ -33,8 +33,11 @@
 //   canvas+`on_drag` work (arch §3), not done here.
 // - `v.image` stretches to its box (no fit mode); this panel assumes a
 //   16:9 preview frame, matching the 480x270/640x360/960x540 chips.
-// - Zoom/pan input (`v.on_input`) is not wired; only the Fit reset and a
-//   zoom badge are shown. Right/middle mouse never arrives on desktop.
+// - Zoom/pan: wheel over the frame zooms (`v.on_input` Wheel), drag
+//   pans (`v.on_drag`), Fit resets. The image is scaled/offset inside
+//   the clipped frame; pan offsets clamp at the frame edge (no
+//   negative-spacer layout in pkg/ui), so panning past centre-left/
+//   top saturates visually while state keeps the true pan.
 // - Float formatting is the caller's job: `Param.display`,
 //   `timing_label` and `compile_label` arrive preformatted from update,
 //   so badges/value chips read exactly like the Rune inspector.
@@ -58,20 +61,20 @@ priv fn preview_col(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 priv fn col_a(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
 
 priv const PREVIEW_BG_APP: u32 = 0x0C0F1E
-priv const PREVIEW_BG_PANEL: u32 = 0x101527
-priv const PREVIEW_BG_RAISED: u32 = 0x13182C
-priv const PREVIEW_BG_INPUT: u32 = 0x0B0E1C
+priv const PREVIEW_BG_PANEL: u32 = 0x0C0F1E
+priv const PREVIEW_BG_RAISED: u32 = 0x11162A
+priv const PREVIEW_BG_INPUT: u32 = 0x090C1A
 priv const PREVIEW_BG_SELECTED: u32 = 0x2A2152
 priv const PREVIEW_BG_SELECTED_STRONG: u32 = 0x30255B
 priv const PREVIEW_BORDER_HAIRLINE: u32 = 0x1A2038
 priv const PREVIEW_BORDER_VIOLET: u32 = 0x312C5F
-priv const PREVIEW_TEXT_PRIMARY: u32 = 0xE8EAF2
-priv const PREVIEW_TEXT_SECONDARY: u32 = 0xA7ADC4
-priv const PREVIEW_TEXT_MUTED: u32 = 0x6E7492
-priv const PREVIEW_TEXT_FAINT: u32 = 0x4A4F6B
+priv const PREVIEW_TEXT_PRIMARY: u32 = 0xF4F6FF
+priv const PREVIEW_TEXT_SECONDARY: u32 = 0xA8B0CC
+priv const PREVIEW_TEXT_MUTED: u32 = 0x6D7598
+priv const PREVIEW_TEXT_FAINT: u32 = 0x6D7598
 priv const PREVIEW_ACCENT_CYAN: u32 = 0x38E1FF
-priv const PREVIEW_STATUS_OK: u32 = 0x2FD67B
-priv const PREVIEW_STATUS_ERROR: u32 = 0xFF5C6C
+priv const PREVIEW_STATUS_OK: u32 = 0x2EE6A8
+priv const PREVIEW_STATUS_ERROR: u32 = 0xFF6B81
 
 /// The one signature gradient, left-to-right (07 §2). `ui.Gradient` is a
 /// two-stop from/to, so the five sampled stops collapse to deep-violet ->
@@ -120,6 +123,8 @@ pub struct PreviewState {
     pub rendering: bool = false
     pub error: str = ""
     pub zoom: f32 = 1.0
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
     // Requested preview size + backend (chips under the frame).
     pub res_index: u64 = 1
     pub backend: Backend = .Auto
@@ -179,6 +184,10 @@ pub enum PreviewMsg {
     ResPicked(u64),
     BackendPicked(u64),
     FitPreview,
+    /// Absolute zoom from wheel input (state clamps 0.1..16).
+    ZoomTo(f32),
+    /// Absolute pan from drag input (points, frame-relative).
+    PanTo(f32, f32),
     SeedEdited(str),
     SeedRandom,
     PalettePicked(u64),
@@ -277,8 +286,8 @@ priv fn preview_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
             let st = mono_st(mut v, 11.0, PREVIEW_TEXT_FAINT)
             v.text("state", if s.rendering { "rendering…" } else if s.has_image { "${s.image_w}x${s.image_h}" } else { "no frame yet" }, st)
             v.space()
-            if s.zoom != 1.0 {
-                badge(mut v, "zoom_badge", "zoom ${s.zoom}", .None)
+            if s.zoom != 1.0 || s.pan_x != 0.0 || s.pan_y != 0.0 {
+                badge(mut v, "zoom_badge", "zoom ${s.zoom} · drag to pan · wheel to zoom", .None)
             }
         }
         // Frame + overlaid badges. Stack = z-overlap; badge row is padded
@@ -286,7 +295,18 @@ priv fn preview_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
         v.stack("frame", ui.Box { w: .Fixed(frame_w), h: .Fixed(frame_h) }) { mut v =>
             if s.has_image {
                 let img_st = v.style(ui.Style { radius: 11.0, corners: .Rounded, clip_children: true })
-                v.image_styled("image", ui.Size { w: frame_w, h: frame_h }, s.image, img_st)
+                let zoom = if s.zoom < 0.1 { 0.1 } else if s.zoom > 16.0 { 16.0 } else { s.zoom }
+                let img_w = frame_w * zoom
+                let img_h = frame_h * zoom
+                let off_x = (frame_w - img_w) * 0.5 + s.pan_x
+                let off_y = (frame_h - img_h) * 0.5 + s.pan_y
+                v.col("image_wrap", ui.Box { w: .Fill, h: .Fill, clip_children: true }) { mut v =>
+                    if off_y > 0.0 { v.spacer("image_top", .Fixed(1.0), .Fixed(off_y)) }
+                    v.row("image_row", ui.Box { gap: 0.0 }) { mut v =>
+                        if off_x > 0.0 { v.spacer("image_left", .Fixed(off_x), .Fixed(1.0)) }
+                        v.image_styled("image", ui.Size { w: img_w, h: img_h }, s.image, img_st)
+                    }
+                }
             } else {
                 let well = v.style(ui.Style {
                     bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 11.0, corners: .Rounded
@@ -315,6 +335,25 @@ priv fn preview_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
                 }
             }
         }
+        // Wheel zoom + drag pan on the frame just closed above.
+        let zoom_now = s.zoom
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<PreviewMsg> {
+            match ev.kind {
+                .Wheel { dy, .. } => {
+                    let factor = 1.0 - dy * 0.001
+                    let next = zoom_now * (if factor < 0.5 { 0.5 } else if factor > 2.0 { 2.0 } else { factor })
+                    .Send(.ZoomTo(next))
+                }
+                _ => .Pass
+            }
+        })
+        let pan_x_now = s.pan_x
+        let pan_y_now = s.pan_y
+        v.on_drag(|ev: ui.DragEvent| -> Option<PreviewMsg> {
+            if ev.kind is .Cancel { .None } else {
+                .Some(.PanTo(pan_x_now + ev.dx, pan_y_now + ev.dy))
+            }
+        })
         if s.error != "" {
             let st = label_st(mut v, 11.5, PREVIEW_STATUS_ERROR)
             v.text("error_text", s.error, st)

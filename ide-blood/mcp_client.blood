@@ -1,33 +1,27 @@
-// MCP client for the PrismForge engine, seat W2-09.
+// MCP client for the PrismForge engine, seat W2-09; async split and
+// JSON helpers added by engine-wiring seat A.
 //
-// One `prismforge mcp` stdio subprocess per open document/tab
-// (blood-work 05-mcp-inventory.md §5 Option A): newline-delimited
-// JSON-RPC 2.0 on the child's stdin/stdout, stderr captured separately
-// for the log pane. The server is stateful and single-document, holds
-// broken source, and never pushes notifications — poll `ide_status`
-// and watch `document.revision` for external changes. Requests on one
-// pipe are processed sequentially server-side, so a long
-// `render_preview` blocks later calls on this client; that is why each
-// tab owns its own child.
+// Two `prismforge mcp` stdio subprocesses (main.blood owns both):
+// the main client holds the active tab's document, the catalog client
+// renders generator thumbnails/details so a long thumb queue never
+// blocks the preview. Newline-delimited JSON-RPC 2.0 on each child's
+// stdin/stdout, stderr captured separately. The server is stateful
+// and single-document, holds broken source, and never pushes
+// notifications — poll `ide_status` and watch `document.revision`
+// for external changes. Requests on one pipe are processed
+// sequentially server-side, so at most one request is in flight per
+// client; the async split below (`send_request`/`send_tool` queue
+// into `tx`, `flush_tx` writes what the pipe accepts, `poll_response`
+// zero-timeout reads) is what main's Runner loop pumps between turns.
+// The blocking `request`/`call_tool` path stays for `--smoke`, where
+// blocking is exactly right.
 //
-// UNVERIFIED — READ BEFORE TRUSTING THIS FILE:
-// No build/check/test was run for this seat (write-only, by order).
-// Every Blood API below is taken from the Blood skill snapshot
-// (blood-work 01-blood-skill.md) cross-checked against the snapshot
-// std sources under ~/workspace/scratch/blood/std/, but none of it
-// has been compiled. Specific unverified points are marked
-// `UNVERIFIED:` inline; the big ones:
-//   * `std.sys.spawn_io` / `IoChild` full-duplex shape (01 only names
-//     `spawn_io`; signatures here are from std/sys/process/capture.blood).
-//   * `IoChild.write_all` / `read_stdout_within` carrying no
-//     `needs { std.sys.Process }` in the snapshot — if the pinned
-//     0.0.19 toolchain differs, the `needs` rows below grow.
-//   * `std.json.encode` on a `std.json.Value`, `ObjectBuilder`
-//     push/finish, `decode_value_bytes`, `Bytes.to_str_range/consume`.
-//   * A user struct holding the structurally-linear `IoChild`, and
-//     destructuring it back out in `close`/`abort`.
-//   * `try expr` + `Result.ok()` for optional field lookup.
-// First CI `blood check` on this package is the judge; expect fixes.
+// Blood APIs are taken from the snapshot std sources under
+// ~/workspace/scratch/blood/std/ (post-0.0.19 main); the pinned
+// 0.0.19 toolchain in CI is the judge. Shapes already exercised by
+// this package (`spawn_io`, `write_all`, `read_stdout_within`,
+// `std.json` Value get/at/encode, `Bytes` consume/to_str_range) are
+// preferred over newer convenience accessors.
 namespace ide_blood
 
 /// JSON-RPC protocol-level error (unknown tool/method, parse, batch).
@@ -85,6 +79,14 @@ pub struct McpClient {
     priv next_id: u64,
     priv rx: std.bytes.Bytes,
     priv request_timeout_ns: u64,
+    /// Outbound queue for the async split: whole request lines waiting
+    /// for pipe room; `tx_off` bytes already written by `flush_tx`.
+    priv tx: std.bytes.Bytes,
+    priv tx_off: u64,
+    /// Id of the one async request awaiting its response; 0 = none.
+    priv pending_id: u64,
+    /// Child stdout hit EOF; further polls fail `McpEof` at once.
+    priv eof: bool,
 }
 
 /// One `render_preview` reply: base64 PNG from the image content
@@ -127,6 +129,10 @@ pub fn McpClient.spawn(cfg: McpSpawn) -> McpClient needs { std.sys.Process } fai
         next_id: 1,
         rx: std.bytes.Bytes.new(),
         request_timeout_ns: cfg.request_timeout_ns,
+        tx: std.bytes.Bytes.new(),
+        tx_off: 0,
+        pending_id: 0,
+        eof: false,
     }
 }
 
@@ -146,6 +152,24 @@ pub fn McpClient.abort(move c: McpClient) needs { std.sys.Process } {
 
 pub fn McpClient.pid(c: McpClient) -> u32 {
     c.child.pid()
+}
+
+/// Send EOF on the child's stdin without consuming the client: the
+/// server exits on stdin EOF. Pair with `wait_within`, then
+/// `close`/`abort` to reap. Safe to call more than once.
+pub fn McpClient.close_stdin(mut c: McpClient) needs { std.sys.Process } {
+    c.child.close_stdin()
+}
+
+/// True once the child has exited (within `timeout_ns`); false while
+/// it is still running. Does not consume the client.
+pub fn McpClient.wait_within(mut c: McpClient, timeout_ns: u64) -> bool {
+    let waited = try {
+        c.child.wait_within(timeout_ns)?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    waited is .Some(_)
 }
 
 /// Non-blocking drain of whatever the server logged to stderr
@@ -171,18 +195,25 @@ pub fn McpClient.drain_stderr(mut c: McpClient) -> str fails { std.sys.IoError, 
 // JSON helpers (std.json.Value DOM; shapes per 05 §2.3)
 // ---------------------------------------------------------------------
 
-priv fn empty_obj() -> std.json.Value {
+pub fn empty_obj() -> std.json.Value {
     std.json.ObjectBuilder.finish(move std.json.object())
 }
 
-priv fn str_value(s: str) -> std.json.Value {
+pub fn str_value(s: str) -> std.json.Value {
     std.json.Value.Str { value: s.clone() }
 }
 
-priv fn u64_value(n: u64) -> std.json.Value {
+pub fn u64_value(n: u64) -> std.json.Value {
     // Number keeps exact text; interpolation is the u64 -> str path.
-    // UNVERIFIED: interpolation inside a struct literal field.
     std.json.Value.Number { value: std.json.Number { text: "$n" } }
+}
+
+pub fn f64_value(n: f64) -> std.json.Value {
+    std.json.Value.Number { value: std.json.Number { text: "${n}" } }
+}
+
+pub fn bool_value(b: bool) -> std.json.Value {
+    std.json.Value.Bool { value: b }
 }
 
 /// Optional object field. `Value.get` fails `NotFound` on a miss and
@@ -218,6 +249,80 @@ priv fn first_text(result: std.json.Value) -> str {
         },
         .None => "",
     }
+}
+
+// ---------------------------------------------------------------------
+// Public JSON accessors for main's result parsing. Deliberately built
+// only on `Value.get`/`at` + variant matches + `std.num` parsing (the
+// shapes this package already exercises), not on newer `Value.as_*`
+// convenience accessors the pinned toolchain may not have.
+// ---------------------------------------------------------------------
+
+pub fn json_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    field(v, key)
+}
+
+pub fn json_at(v: std.json.Value, i: u64) -> Option<std.json.Value> {
+    match (try v.at(i)).ok() {
+        .Some(found) => .Some(found),
+        .None => .None,
+    }
+}
+
+/// Array length; 0 for non-arrays.
+pub fn json_len(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => items.len(),
+        _ => 0,
+    }
+}
+
+pub fn json_str(v: std.json.Value, key: str) -> str {
+    str_field(v, key) ?? ""
+}
+
+pub fn json_bool(v: std.json.Value, key: str) -> bool {
+    bool_field(v, key)
+}
+
+/// Number field as u64 (0 when absent, non-number, or negative).
+/// Param defaults/ranges arrive as strings server-side; those go
+/// through `json_f64_str` below.
+pub fn json_u64(v: std.json.Value, key: str) -> u64 {
+    match field(v, key) {
+        .Some(std.json.Value.Number { value }) => {
+            let parsed = std.num.parse_i64(value.text) ?? 0
+            if parsed < 0 { 0 } else { parsed.to_u64() }
+        }
+        _ => 0,
+    }
+}
+
+/// Number field as f64 (0.0 when absent or non-number). Also accepts
+/// a numeric string, which is how param value/default/min/max arrive
+/// when they are present at all (min/max may be null).
+pub fn json_f64(v: std.json.Value, key: str) -> f64 {
+    match field(v, key) {
+        .Some(std.json.Value.Number { value }) => std.num.parse_f64(value.text) ?? 0.0,
+        .Some(std.json.Value.Str { value }) => std.num.parse_f64(value) ?? 0.0,
+        _ => 0.0,
+    }
+}
+
+/// True when a raw `tools/call` result envelope is not an error.
+pub fn tool_ok(result: std.json.Value) -> bool {
+    !bool_field(result, "isError")
+}
+
+/// Error text of a raw `tools/call` result envelope ("" when ok).
+pub fn tool_error_text(result: std.json.Value) -> str {
+    if tool_ok(result) { "" } else { first_text(result) }
+}
+
+/// `structuredContent` of a raw tool result, or the result itself
+/// when a tool omits it (same fallback as `call_tool`).
+pub fn tool_structured(result: std.json.Value) -> std.json.Value {
+    field(result, "structuredContent") ?? result
 }
 
 // ---------------------------------------------------------------------
@@ -272,21 +377,29 @@ priv fn response_result(line: str, want_id: u64) -> Option<std.json.Value> fails
     .Some(field(msg, "result") ?? std.json.Value.Null)
 }
 
+/// Take one complete newline-terminated line out of `rx`, if a whole
+/// line is buffered. `.None` = partial line, keep reading.
+priv fn McpClient.take_line(mut c: McpClient) -> Option<str> fails { McpProtocol, std.Malformed } {
+    let view: [u8] = c.rx.view_of()
+    for i in 0..view.len() {
+        if view[i] == '\n' {
+            let line: str = c.rx.to_str_range(0, i)?
+            c.rx.consume(i + 1)
+            return .Some(line)
+        }
+    }
+    if c.rx.len() > MAX_LINE_BYTES {
+        fail McpProtocol { message: "MCP response line exceeds 4 MiB cap" }
+    }
+    .None
+}
+
 /// Read one newline-terminated line from the child's stdout,
 /// buffering any partial tail in `rx` for the next call.
 priv fn McpClient.read_line(mut c: McpClient) -> str fails { std.sys.IoError, McpEof, McpProtocol, std.Malformed } {
     loop {
-        let view: [u8] = c.rx.view_of()
-        for i in 0..view.len() {
-            if view[i] == '\n' {
-                // UNVERIFIED: Bytes.to_str_range / consume signatures.
-                let line: str = c.rx.to_str_range(0, i)?
-                c.rx.consume(i + 1)
-                return line
-            }
-        }
-        if c.rx.len() > MAX_LINE_BYTES {
-            fail McpProtocol { message: "MCP response line exceeds 4 MiB cap" }
+        if c.take_line()? is .Some(line) {
+            return line
         }
         // Read into a scratch buffer, then append: avoids borrowing
         // `c.child` and `c.rx` mutably in the same call.
@@ -326,6 +439,184 @@ pub fn McpClient.notify(mut c: McpClient, method: str, params: std.json.Value) f
 }
 
 // ---------------------------------------------------------------------
+// Async split for main's Runner loop: queue one request, flush what
+// the pipe accepts, poll for the response between turns. At most one
+// request in flight per client (the server is sequential anyway);
+// `send_request` while one is pending is a caller bug and fails
+// `McpProtocol` instead of silently desyncing ids.
+// ---------------------------------------------------------------------
+
+priv fn McpClient.queue_line(mut c: McpClient, line: str) {
+    c.tx.push_str(line)
+    c.tx.push_byte('\n')
+}
+
+/// Queue one JSON-RPC request line; returns its id. Nothing is
+/// written until `flush_tx`. The response arrives via `poll_response`.
+pub fn McpClient.send_request(mut c: McpClient, method: str, params: std.json.Value) -> u64 fails { McpProtocol } {
+    if c.pending_id != 0 {
+        fail McpProtocol { message: "MCP request already in flight on this client" }
+    }
+    let id: u64 = c.next_id
+    c.next_id += 1
+    c.pending_id = id
+    c.queue_line(build_request(id, method, params))
+    id
+}
+
+/// Queue one `tools/call` request. The `poll_response` result is the
+/// raw envelope; check `tool_ok` / read `tool_structured`.
+pub fn McpClient.send_tool(mut c: McpClient, name: str, arguments: std.json.Value) -> u64 fails { McpProtocol } {
+    let params: std.json.ObjectBuilder = std.json.object()
+    params.push("name", str_value(name))
+    params.push("arguments", arguments)
+    c.send_request("tools/call", std.json.ObjectBuilder.finish(move params))?
+}
+
+/// Queue a notification line (no response expected). May be queued
+/// behind an in-flight request; FIFO order is preserved.
+pub fn McpClient.send_notify(mut c: McpClient, method: str, params: std.json.Value) {
+    c.queue_line(build_notification(method, params))
+}
+
+/// Queue the `initialize` request (async twin of `initialize`); the
+/// caller queues `notifications/initialized` via `send_notify` once
+/// the response lands.
+pub fn McpClient.send_initialize(mut c: McpClient, version: str) -> u64 fails { McpProtocol } {
+    let client_info: std.json.ObjectBuilder = std.json.object()
+    client_info.push("name", str_value("prismforge-ide-blood"))
+    client_info.push("version", str_value(version))
+    let params: std.json.ObjectBuilder = std.json.object()
+    params.push("protocolVersion", str_value("2025-03-26"))
+    params.push("capabilities", empty_obj())
+    params.push("clientInfo", std.json.ObjectBuilder.finish(move client_info))
+    c.send_request("initialize", std.json.ObjectBuilder.finish(move params))?
+}
+
+/// Write as much of the queued outbound bytes as the pipe accepts
+/// right now. Returns true when the queue is fully flushed. A full
+/// pipe (`WouldBlock`) is not an error: it returns false and the
+/// caller retries next turn. Other I/O errors fail.
+pub fn McpClient.flush_tx(mut c: McpClient) -> bool fails { std.sys.IoError } {
+    while c.tx_off < c.tx.len() {
+        let rest: [u8] = c.tx.view_range(c.tx_off, c.tx.len())
+        let written: u64 = try {
+            c.child.write_some(rest)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .WouldBlock { return false }
+                fail std.sys.IoError { kind, path }
+            },
+        }
+        if written == 0 {
+            return false
+        }
+        c.tx_off += written
+    }
+    c.tx.clear()
+    c.tx_off = 0
+    true
+}
+
+/// True while an async request awaits its response.
+pub fn McpClient.in_flight(c: McpClient) -> bool {
+    c.pending_id != 0
+}
+
+/// True while outbound bytes are still queued.
+pub fn McpClient.tx_pending(c: McpClient) -> bool {
+    c.tx_off < c.tx.len()
+}
+
+/// Zero-timeout poll for the in-flight request's response. `.None` =
+/// not arrived yet (call again next turn); `.Some(result)` = the raw
+/// JSON-RPC `result` value, pending cleared. Foreign-id lines and
+/// notifications are skipped. EOF fails `McpEof`, a protocol error
+/// response fails `McpError`; either way the client is done — respawn
+/// rather than reuse.
+pub fn McpClient.poll_response(mut c: McpClient) -> Option<std.json.Value> fails { std.sys.IoError, McpError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    if c.pending_id == 0 {
+        return .None
+    }
+    loop {
+        if c.take_line()? is .Some(line) {
+            if line.is_empty() {
+                continue
+            }
+            let answered = try {
+                response_result(line, c.pending_id)?
+            } catch {
+                McpError { code, message } => {
+                    c.pending_id = 0
+                    fail McpError { code, message }
+                },
+            }
+            if answered is .Some(result) {
+                c.pending_id = 0
+                return .Some(result)
+            }
+            continue
+        }
+        if c.eof {
+            c.pending_id = 0
+            fail McpEof {}
+        }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = try {
+            c.child.read_stdout_within(mut chunk, 0)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .TimedOut { return .None }
+                fail std.sys.IoError { kind, path }
+            },
+        }
+        if n == 0 {
+            c.eof = true
+            continue
+        }
+        c.rx.push_bytes(chunk.view_of())
+    }
+}
+
+// ---------------------------------------------------------------------
+// Raw line forwarding for the `--mcp` stdio proxy: queue an inbound
+// line verbatim, poll complete outbound lines verbatim. No JSON-RPC
+// interpretation — the proxy is a pipe, not a client.
+// ---------------------------------------------------------------------
+
+pub fn McpClient.send_raw_line(mut c: McpClient, line: str) {
+    c.queue_line(line)
+}
+
+/// One complete line from the child, waiting up to `timeout_ns`
+/// (0 = poll once). `.None` = nothing complete yet. Fails `McpEof`
+/// once the child's stdout is closed and drained.
+pub fn McpClient.poll_raw_line_within(mut c: McpClient, timeout_ns: u64) -> Option<str> fails { std.sys.IoError, McpEof, McpProtocol, std.Malformed } {
+    loop {
+        if c.take_line()? is .Some(line) {
+            return .Some(line)
+        }
+        if c.eof {
+            fail McpEof {}
+        }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = try {
+            c.child.read_stdout_within(mut chunk, timeout_ns)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .TimedOut { return .None }
+                fail std.sys.IoError { kind, path }
+            },
+        }
+        if n == 0 {
+            c.eof = true
+            continue
+        }
+        c.rx.push_bytes(chunk.view_of())
+    }
+}
+
+// ---------------------------------------------------------------------
 // MCP session + tool helpers (tool catalogue: 05 §3)
 // ---------------------------------------------------------------------
 
@@ -333,10 +624,10 @@ pub fn McpClient.notify(mut c: McpClient, method: str, params: std.json.Value) f
 /// `notifications/initialized` notification. Returns the server's
 /// result: negotiated protocolVersion, capabilities, serverInfo,
 /// usage instructions.
-pub fn McpClient.initialize(mut c: McpClient) -> std.json.Value fails { std.sys.IoError, McpError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+pub fn McpClient.initialize(mut c: McpClient, version: str) -> std.json.Value fails { std.sys.IoError, McpError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
     let client_info: std.json.ObjectBuilder = std.json.object()
     client_info.push("name", str_value("prismforge-ide-blood"))
-    client_info.push("version", str_value("0.1.0"))
+    client_info.push("version", str_value(version))
     let params: std.json.ObjectBuilder = std.json.object()
     params.push("protocolVersion", str_value("2025-03-26"))
     params.push("capabilities", empty_obj())
@@ -419,6 +710,15 @@ pub fn McpClient.render_preview(mut c: McpClient, width: Option<u64>, height: Op
         args.push("frame", u64_value(f))
     }
     let result: std.json.Value = c.call_tool_raw("render_preview", std.json.ObjectBuilder.finish(move args))?
+    parse_preview(result)
+}
+
+/// Pure split of a raw `render_preview` result envelope into the
+/// base64 PNG block + `structuredContent` meta. The async path in
+/// main uses this on the `poll_response` envelope; `png_base64` is
+/// "" when the envelope carries no image block (error envelopes are
+/// the caller's to check via `tool_ok` first).
+pub fn parse_preview(result: std.json.Value) -> McpPreview {
     let meta: std.json.Value = field(result, "structuredContent") ?? empty_obj()
     // content[0] is the image block; content[1] repeats meta as text.
     let block: std.json.Value = match field(result, "content") {
@@ -460,4 +760,40 @@ test "response_result skips foreign ids and surfaces protocol errors" {
         _ => ?,
     }
     assert code == -32602
+}
+
+test "parse_preview splits image block and meta, tool_ok reads isError" {
+    let result: std.json.Value = std.json.decode_value_bytes(
+        "{\"content\":[{\"type\":\"image\",\"data\":\"aGk=\",\"mimeType\":\"image/png\"}],\"structuredContent\":{\"width\":640,\"height\":360,\"frame_hash\":\"abc\"},\"isError\":false}",
+        std.json.MAX_DEPTH)?
+    assert tool_ok(result)
+    assert tool_error_text(result) == ""
+    let preview = parse_preview(result)
+    assert preview.png_base64 == "aGk="
+    assert preview.mime_type == "image/png"
+    assert json_u64(preview.meta, "width") == 640
+    assert json_u64(preview.meta, "height") == 360
+    assert json_str(preview.meta, "frame_hash") == "abc"
+    let failed: std.json.Value = std.json.decode_value_bytes(
+        "{\"content\":[{\"type\":\"text\",\"text\":\"boom\"}],\"isError\":true}",
+        std.json.MAX_DEPTH)?
+    assert !tool_ok(failed)
+    assert tool_error_text(failed) == "boom"
+    assert parse_preview(failed).png_base64 == ""
+}
+
+test "json accessors: arrays, numeric strings, nulls" {
+    let v: std.json.Value = std.json.decode_value_bytes(
+        "{\"params\":[{\"name\":\"strength\",\"value\":\"1.6\",\"min\":0.0,\"max\":null}],\"count\":100}",
+        std.json.MAX_DEPTH)?
+    assert json_u64(v, "count") == 100
+    assert json_u64(v, "missing") == 0
+    let params = json_field(v, "params") ?? empty_obj()
+    assert json_len(params) == 1
+    let first = json_at(params, 0) ?? empty_obj()
+    assert json_str(first, "name") == "strength"
+    assert json_f64(first, "value") == 1.6
+    assert json_f64(first, "min") == 0.0
+    assert json_f64(first, "max") == 0.0
+    assert json_at(params, 1) is .None
 }

@@ -12,20 +12,18 @@
 // (`Open | Close | SetQuery(str) | Move(i64) | Run(str)`), already wired
 // into `Msg.Palette` / `update`. Command titles/hints mirror the Rune IDE
 // (`src/ide_rune/mod.rs` COMMANDS); ids match `state.blood`'s
-// `run_command` (`go-generators`, `go-script`, `export-image`,
-// `play-pause`, plus its `quit`), so every row runs a handled id —
-// file/example/new/open/save ids still land on its status seam until
-// doc/commands.blood exists.
+// `run_command` exactly (22 ids, no quit row), so every row runs a
+// handled id; file/example ids land on state's `pending_file` /
+// in-app picker seams for main's Fs layer.
 //
 // Integration: draw last in the root container so the overlay sits above
 // the chrome —
 //   `v.scope("palette", |move m: PaletteMsg| -> Msg { .Palette(move m) },
 //       |mut v| palette_view(s.palette, mut v))`
-// Ctrl+P (chrome seat) sends `PaletteMsg.Open`; autofocus of the search
-// field still needs `cmds.focus(<scoped ui.Id>)` once a live frame
-// confirms the id path. `Move` has no wrap in `update` (selected clamps
-// at 0 below, unbounded above), so this view clamps the highlighted row
-// and the Enter target to the last filtered match.
+// Ctrl+P (main) sends `Shortcut.Palette`/`PaletteMsg.Open` and focuses
+// `command-palette-input`. Down/Up wrap modulo the filtered count via
+// `PaletteMsg.Select` (this view owns the count); rows are keyed
+// `command-{id}` (Rune headless contract).
 namespace ide_blood
 
 /// One palette entry: stable `id` (handled by `state.blood`'s
@@ -37,8 +35,11 @@ pub struct PaletteCommand {
     pub hint: str = ""
 }
 
-/// The command set, in Rune IDE order (+ Quit). Filtering preserves order.
-pub const PALETTE_COMMANDS: [PaletteCommand; 23] = [
+/// The command set: exactly Rune's 22 COMMANDS, ids/titles/hints
+/// verbatim (`src/ide_rune/mod.rs`), in Rune order. No quit row —
+/// Rune has none (window close / top-bar Quit own that).
+/// Filtering preserves order.
+pub const PALETTE_COMMANDS: [PaletteCommand; 22] = [
     PaletteCommand { id: "render", title: "Compile & Render Preview", hint: "Ctrl+Enter" },
     PaletteCommand { id: "new", title: "New Scene", hint: "Ctrl+N" },
     PaletteCommand { id: "open", title: "Open File…", hint: "Ctrl+O" },
@@ -46,22 +47,21 @@ pub const PALETTE_COMMANDS: [PaletteCommand; 23] = [
     PaletteCommand { id: "save-as", title: "Save As…", hint: "Ctrl+Shift+S" },
     PaletteCommand { id: "format", title: "Format Document", hint: "Shift+Alt+F" },
     PaletteCommand { id: "find", title: "Find & Replace", hint: "Ctrl+F" },
-    PaletteCommand { id: "go-generators", title: "Go to Generator Browser", hint: "Ctrl+2" },
-    PaletteCommand { id: "go-script", title: "Go to Script Workspace", hint: "Ctrl+1" },
+    PaletteCommand { id: "generators", title: "Go to Generator Browser", hint: "Ctrl+2" },
+    PaletteCommand { id: "script", title: "Go to Script Workspace", hint: "Ctrl+1" },
     PaletteCommand { id: "problems", title: "Show Problems Panel" },
     PaletteCommand { id: "ir", title: "Show IR & Bytecode Panel" },
     PaletteCommand { id: "profile", title: "Show Profile Panel" },
     PaletteCommand { id: "export-panel", title: "Show Export Panel", hint: "Ctrl+E" },
-    PaletteCommand { id: "export-image", title: "Export Image Now" },
+    PaletteCommand { id: "export-png", title: "Export Image Now" },
     PaletteCommand { id: "export-sequence", title: "Export Animation Sequence" },
-    PaletteCommand { id: "play-pause", title: "Play / Pause Animation", hint: "Ctrl+Space in timeline" },
+    PaletteCommand { id: "play", title: "Play / Pause Animation", hint: "Ctrl+Space in timeline" },
     PaletteCommand { id: "settings", title: "Settings…" },
     PaletteCommand { id: "example-warp", title: "Open Example: Warped Marble" },
     PaletteCommand { id: "example-animation", title: "Open Example: Animation" },
     PaletteCommand { id: "example-nebula", title: "Open Example: Nebula" },
     PaletteCommand { id: "mcp-start", title: "Start MCP Server (127.0.0.1:8765)" },
     PaletteCommand { id: "mcp-stop", title: "Stop MCP Server" },
-    PaletteCommand { id: "quit", title: "Quit PrismForge" },
 ]
 
 /// ASCII case-insensitive substring test (query bytes vs title/id bytes).
@@ -150,7 +150,8 @@ priv fn command_row(mut v: ui.View<ide_blood.state.PaletteMsg>, cmd: PaletteComm
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
         color: .Some(if selected { ide_blood.theme.text_on_gradient() } else { ide_blood.theme.text_faint() })
     })
-    v.row_at("cmd", ordinal, ui.Box {
+    // Rune headless key contract: `command-{id}`.
+    v.row("command-${cmd.id}", ui.Box {
         style: row_style, h: .Fixed(ide_blood.theme.ROW_H_PALETTE), gap: 10.0, align: .Center
     }) { mut v =>
         v.on_click(.Run(cmd.id.clone()))
@@ -225,8 +226,14 @@ pub fn palette_view(s: ide_blood.state.Palette, mut v: ui.View<ide_blood.state.P
                     v.col("panel", ui.Box { style: panel, h: .Hug }) { mut v =>
                         v.describe_dialog()
                         v.key(.Escape, ui.Mods {}, .Close)
-                        v.key(.Down, ui.Mods {}, .Move(1))
-                        v.key(.Up, ui.Mods {}, .Move(-1))
+                        // Wrap modulo the filtered list (Rune on_key);
+                        // the view owns the count, state owns selected.
+                        if count > 0 {
+                            v.key(.Down, ui.Mods {},
+                                .Select(if highlighted + 1 >= count { 0 } else { highlighted + 1 }))
+                            v.key(.Up, ui.Mods {},
+                                .Select(if highlighted == 0 { count - 1 } else { highlighted - 1 }))
+                        }
                         if palette_selected(s.query, s.selected) is .Some(cmd) {
                             v.key(.Enter, ui.Mods {}, .Run(cmd.id.clone()))
                         }
@@ -234,7 +241,7 @@ pub fn palette_view(s: ide_blood.state.Palette, mut v: ui.View<ide_blood.state.P
                             h: .Hug, gap: 10.0, align: .Center
                             style: v.style(ui.Style { pad: ui.Insets.all(13.0) })
                         }) { mut v =>
-                            v.field("query", "Type a command…", s.query,
+                            v.field("command-palette-input", "Type a command…", s.query,
                                 ui.FieldSpec {
                                     w: .Fill, h: .Fixed(36.0)
                                     font: .Some(ui.Font.sized(15.0, ui.FACE_REGULAR))
@@ -277,14 +284,15 @@ pub fn palette_view(s: ide_blood.state.Palette, mut v: ui.View<ide_blood.state.P
 }
 
 test "palette: empty query matches every command" {
-    assert palette_match_count("") == 23
+    assert palette_match_count("") == 22
 }
 
 test "palette: filter is substring, case-insensitive, title or id" {
     assert palette_match_count("export") == 3
     assert palette_match_count("EXPORT") == 3
     assert palette_match_count("mcp") == 2
-    assert palette_match_count("go-") == 2
+    assert palette_match_count("generators") == 1
+    assert palette_match_count("quit") == 0
     assert palette_match_count("zzz") == 0
 }
 
@@ -301,4 +309,181 @@ test "palette: every command has an id and a title" {
         assert cmd.id != ""
         assert cmd.title != ""
     }
+}
+
+// ---------------------------------------------------------------------------
+// Settings overlay (Rune `settings_overlay`): accent chips, editor
+// font 12-15pt chips, backend availability kv, shortcuts text, close.
+// Pure view over `SettingsVm`; main maps `SettingsMsg` onto
+// `state.Msg.Chrome` (SetAccent/EditorFont/ToggleSettings) and fills
+// the backend strings from `engine.backends` / hello availability —
+// never invented here. Draw after the palette (topmost), only when
+// `vm.open`.
+// ---------------------------------------------------------------------------
+
+pub struct SettingsVm {
+    pub open: bool = false
+    pub accent: ide_blood.state.Accent = .Violet
+    pub editor_font: f32 = 14.0
+    pub cpu: str = ""
+    pub gpu: str = ""
+    pub jit: str = ""
+}
+
+pub enum SettingsMsg {
+    Close
+    SetAccent(ide_blood.state.Accent)
+    SetFont(f32)
+}
+
+priv fn settings_chip<Msg>(
+    mut v: ui.View<Msg>, key: str, label: str, active: bool,
+    dot: Option<ui.Color>, send: |move SettingsMsg| -> Msg, move msg: SettingsMsg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { ide_blood.theme.bg_selected_strong() } else { ide_blood.theme.bg_raised() })
+        hover_bg: .Some(ide_blood.theme.bg_selected())
+        border_w: 1.0
+        border: .Some(if active { ide_blood.theme.border_violet() } else { ide_blood.theme.border_hairline() })
+        corners: .Capsule
+        pad: ui.Insets.xy(11.0, 5.0)
+        color: .Some(if active { ide_blood.theme.text_on_gradient() } else { ide_blood.theme.text_secondary() })
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        if dot is .Some(c) {
+            v.rect("dot", ui.Box {
+                w: .Fixed(9.0), h: .Fixed(9.0)
+                style: v.style(ui.Style { bg: .Some(c), corners: .Circle })
+            })
+        }
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            color: .Some(if active { ide_blood.theme.text_on_gradient() } else { ide_blood.theme.text_secondary() })
+        }))
+    }
+    v.on_click(send(move msg))
+}
+
+priv fn settings_kv<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.text_box("k", name, .Fixed(64.0), .Hug, v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+            color: .Some(ide_blood.theme.text_muted())
+        }))
+        v.text("v", if value == "" { "unknown — engine not connected" } else { value },
+            v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO)
+                color: .Some(ide_blood.theme.text_primary())
+            }))
+    }
+}
+
+priv fn settings_caption<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+    v.text(key, text, v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(ide_blood.theme.text_muted())
+    }))
+}
+
+pub fn settings_view<Msg>(vm: SettingsVm, send: |move SettingsMsg| -> Msg, mut v: ui.View<Msg>) {
+    if !vm.open { return }
+    let vp = v.vp()
+    let card_w = if vp.w - 32.0 < 540.0 { vp.w - 32.0 } else { 540.0 }
+    let scrim = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ide_blood.theme.scrim())
+    })
+    let frame = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        gradient: .Some(ide_blood.theme.prism_gradient())
+        radius: 16.0
+        pad: ui.Insets.all(1.5)
+        fade_enter: true
+        enter_dy: 6.0
+    })
+    let card = v.style(ui.Style {
+        bg: .Some(ide_blood.theme.bg_panel())
+        radius: 14.5
+        pad: ui.Insets.all(20.0)
+        clip_children: true
+    })
+    v.stack("settings", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(send(.Close))
+        v.decorative()
+        v.col("place", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fill, .Fixed(0.0))
+            v.row("centre", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed(0.0))
+                v.col("frame", ui.Box { style: frame, w: .Fixed(card_w), h: .Hug }) { mut v =>
+                    v.col("card", ui.Box { style: card, h: .Hug, gap: 14.0 }) { mut v =>
+                        v.describe_dialog()
+                        v.key(.Escape, ui.Mods {}, send(.Close))
+                        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text("title", "Settings", v.style(ui.Style {
+                                font: ui.Font.sized(15.5, ui.FACE_SEMIBOLD)
+                                color: .Some(ide_blood.theme.text_primary())
+                            }))
+                            v.space()
+                            v.button("settings-close", "Close", send(.Close))
+                        }
+                        settings_caption(mut v, "accent_caption", "ACCENT")
+                        v.row("accents", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            settings_chip(mut v, "accent-violet", "Violet",
+                                vm.accent == .Violet,
+                                .Some(ide_blood.theme.accent_color(.Violet)), send,
+                                .SetAccent(.Violet))
+                            settings_chip(mut v, "accent-gold", "Gold",
+                                vm.accent == .Gold,
+                                .Some(ide_blood.theme.accent_color(.Gold)), send,
+                                .SetAccent(.Gold))
+                            settings_chip(mut v, "accent-cyan", "Cyan",
+                                vm.accent == .Cyan,
+                                .Some(ide_blood.theme.accent_color(.Cyan)), send,
+                                .SetAccent(.Cyan))
+                            settings_chip(mut v, "accent-pink", "Pink",
+                                vm.accent == .Pink,
+                                .Some(ide_blood.theme.accent_color(.Pink)), send,
+                                .SetAccent(.Pink))
+                        }
+                        settings_caption(mut v, "font_caption", "EDITOR FONT SIZE")
+                        v.row("fonts", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            settings_chip(mut v, "font-12", "12pt",
+                                vm.editor_font == 12.0, .None, send, .SetFont(12.0))
+                            settings_chip(mut v, "font-13", "13pt",
+                                vm.editor_font == 13.0, .None, send, .SetFont(13.0))
+                            settings_chip(mut v, "font-14", "14pt",
+                                vm.editor_font == 14.0, .None, send, .SetFont(14.0))
+                            settings_chip(mut v, "font-15", "15pt",
+                                vm.editor_font == 15.0, .None, send, .SetFont(15.0))
+                        }
+                        settings_caption(mut v, "backends_caption", "BACKENDS IN THIS BUILD")
+                        settings_kv(mut v, "backend-cpu", "CPU", vm.cpu)
+                        settings_kv(mut v, "backend-gpu", "GPU", vm.gpu)
+                        settings_kv(mut v, "backend-jit", "JIT", vm.jit)
+                        v.text("shortcuts",
+                            "Shortcuts: Ctrl+P commands · Ctrl+S save · Ctrl+O open · Ctrl+N new · Ctrl+F find · Ctrl+E export · Ctrl+1/2 workspaces · Ctrl+Space completion · F5 render.",
+                            v.style(ui.Style {
+                                font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                                color: .Some(ide_blood.theme.text_faint())
+                            }))
+                    }
+                }
+                v.spacer("right", .Fill, .Fixed(0.0))
+            }
+            v.spacer("bottom", .Fill, .Fixed(0.0))
+        }
+    }
+}
+
+test "palette: exactly the 22 rune commands, ids in order" {
+    assert PALETTE_COMMANDS[0].id == "render"
+    assert PALETTE_COMMANDS[7].id == "generators"
+    assert PALETTE_COMMANDS[8].id == "script"
+    assert PALETTE_COMMANDS[13].id == "export-png"
+    assert PALETTE_COMMANDS[15].id == "play"
+    assert PALETTE_COMMANDS[21].id == "mcp-stop"
 }

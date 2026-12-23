@@ -1,14 +1,14 @@
-// PrismForge IDE in Blood (skeleton seat W2-01).
+// PrismForge IDE in Blood (skeleton seat W2-01; engine wiring seat A).
 // Engine link decision (v1): the existing `prismforge mcp` stdio
 // subprocess. No new `engine-serve` sidecar, no FFI into the Rust crate.
-// Caps: Env (argv, main), Stdio (--version/--help/--smoke, main),
-// Process (mcp_client spawns `prismforge mcp`), Fs (forward-declared:
-// no std.sys.Fs use yet, own .pf files in later seats). No own `ffi`
-// block and no `.Unsafe` cap (a manifest cannot grant Unsafe): root
-// `main` provides `ui.WindowHost` in its body, which Blood allows
-// without an own `ffi` block when a direct dependency owns the C
-// service and its Dep has `allow_ffi: true` (Blood
-// `docs/blood-defaults.md`, "Using a dependency's C service";
+// Caps: Env (argv + PRISMFORGE_ENGINE override, main), Stdio
+// (--version/--help/--smoke/--mcp proxy, main), Process (mcp_client
+// spawns `prismforge mcp`), Fs (open/save .pf files, recent-files
+// list). No own `ffi` block and no `.Unsafe` cap (a manifest cannot
+// grant Unsafe): root `main` provides `ui.WindowHost` in its body,
+// which Blood allows without an own `ffi` block when a direct
+// dependency owns the C service and its Dep has `allow_ffi: true`
+// (Blood `docs/blood-defaults.md`, "Using a dependency's C service";
 // `pkg/ui/README.md` external manifest is exactly the `ui` Dep
 // below). An earlier `ffi: Ffi {}` did not grant Unsafe and the
 // `needs { ui.WindowHost }` entry shape was still refused.
@@ -16,10 +16,11 @@
 // `ui.kit` (panels/preview) ships inside the `ui` package, and the
 // `.Dark` kit theme needs no `ui.tokens` dep. `ui.authority` is a
 // separate (pure, caps []) package whose `Owner` type is named
-// directly (editor_pane, state), so it is a direct dep. No `ui.app`
-// dep: main runs `ui.run`, nothing names `ui.app.*` yet — add
-// `Dep { name: "ui.app", source: .Blood, allow_ffi: true }` only when
-// main migrates to the Runner/multi-window path.
+// directly (editor_pane, state), so it is a direct dep. `ui.app` is
+// the Runner/Shell multi-window path main's engine loop runs on; it
+// wraps `ui`'s native host, hence allow_ffi. `image` is pure Blood
+// (caps []) and decodes the engine's base64 PNG previews/thumbnails
+// to RGBA8 for `Window.replace_image`.
 Package {
     name: "ide-blood"
     entry: "ide_blood.main"
@@ -28,6 +29,8 @@ Package {
     test_caps: [.Stdio]
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.authority", source: .Blood }
+        Dep { name: "image", source: .Blood }
     ]
 }

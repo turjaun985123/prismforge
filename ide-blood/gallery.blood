@@ -9,10 +9,11 @@
 // renders and opening a generator in the Script workspace belong to the
 // engine seat (`prismforge mcp` stdio subprocess): the parent feeds
 // `Entry` rows in and acts on the `Action` returned from `on`.
-// Thumbnails are therefore gradient placeholders keyed by category
-// until the engine seat uploads one `ui.ImageId` per card
-// (`Window.upload_image`); `v.image` stretches to its box, so the
-// 16:10 thumb box below is already the aspect the upload must fill.
+// `Entry.image` carries the engine-rendered thumbnail/detail image the
+// parent uploaded (`Window.replace_image`); `.None` (not rendered yet)
+// falls back to the category gradient placeholder. `v.image` stretches
+// to its box, so the thumb/detail boxes below are the aspect the
+// upload must fill (192x108 thumbs, 640x360 detail).
 //
 // Layout notes from the parity matrix: Blood has no flex-wrap, so the
 // grid is chunked rows whose column count is computed from `v.vp()`
@@ -62,6 +63,9 @@ pub fn category_name(c: Category) -> str {
 
 /// One catalog row, as fed by the engine seat. `dots` are the palette
 /// stops shown in the caption/details (hex RGB, art colours — 07 §1.6).
+/// `image` is the uploaded engine thumbnail for this entry (the detail
+/// render for the selected entry, when the parent has one); `.None`
+/// until the catalog client has rendered it.
 pub struct Entry {
     pub id: str
     pub title: str
@@ -70,6 +74,7 @@ pub struct Entry {
     pub palette: str
     pub dots: [u32; 5]
     pub seed: u64
+    pub image: Option<ui.ImageId> = .None
 }
 
 pub struct GalleryState {
@@ -186,7 +191,7 @@ priv fn dots_row(e: Entry, key: str, mut v: ui.View<GalleryMsg>) {
     }
 }
 
-priv fn gallery_card(s: GalleryState, e: Entry, mut v: ui.View<GalleryMsg>) {
+priv fn gallery_card(s: GalleryState, e: Entry, card_w: f32, mut v: ui.View<GalleryMsg>) {
     let selected = s.selected_id == e.id
     let title = txt(mut v, TEXT, 13.5, ui.FACE_SEMIBOLD)
     let meta = txt(mut v, GALLERY_TEXT_MUTED, 11.0, ui.FACE_MONO)
@@ -213,6 +218,12 @@ priv fn gallery_card(s: GalleryState, e: Entry, mut v: ui.View<GalleryMsg>) {
     v.col("card_${e.id}", ui.Box { w: .Fill, style: shell }) { mut v =>
         v.col("body", ui.Box { w: .Fill, style: body }) { mut v =>
             v.stack("thumb", ui.Box { w: .Fill, h: .Fixed(150.0), style: thumb }) { mut v =>
+                if e.image is .Some(img) {
+                    // Engine thumbnail over the gradient placeholder;
+                    // shell padding (1.5 x2) insets the image box.
+                    let img_w = if card_w > 3.0 { card_w - 3.0 } else { card_w }
+                    v.image("thumb_img", ui.Size { w: img_w, h: 150.0 }, img)
+                }
                 if selected {
                     v.row("badge_row", ui.Box {
                         w: .Fill, align: .Center
@@ -256,6 +267,10 @@ priv fn gallery_centre(s: GalleryState, entries: [Entry], mut v: ui.View<Gallery
     }
     let cols = columns_for_width(v.vp().w)
     let rows = (visible.len() + cols - 1) / cols
+    // Card width for the fixed-size thumb image: centre column minus
+    // rail (48) + details (380) + centre padding (32) + row gaps.
+    let centre_w = v.vp().w - 48.0 - 380.0 - 32.0
+    let card_w = (centre_w - 12.0 * (cols - 1).to_f32()) / cols.to_f32()
     v.col("centre", ui.Box {
         w: .Fill, h: .Fill, gap: 12.0
         style: v.style(ui.Style {
@@ -299,7 +314,7 @@ priv fn gallery_centre(s: GalleryState, entries: [Entry], mut v: ui.View<Gallery
                             for c in 0..cols {
                                 let i = r * cols + c
                                 if i < visible.len() {
-                                    gallery_card(s, visible[i], mut v)
+                                    gallery_card(s, visible[i], card_w, mut v)
                                 } else {
                                     v.space()
                                 }
@@ -363,7 +378,13 @@ priv fn details(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
                         gradient: .Some(thumb_gradient(e.category))
                     })
                     v.text("details_label", "DETAILS", section)
-                    v.rect("preview", ui.Box { w: .Fill, h: .Fixed(214.0), style: thumb })
+                    // Detail render (640x360 upload) over the gradient;
+                    // details column is 380 wide with 16 padding.
+                    v.stack("preview", ui.Box { w: .Fill, h: .Fixed(214.0), style: thumb }) { mut v =>
+                        if e.image is .Some(img) {
+                            v.image("preview_img", ui.Size { w: 348.0, h: 214.0 }, img)
+                        }
+                    }
                     v.text("title", e.title, heading)
                     v.text("desc", e.description, body)
                     meta_row("Category", category_name(e.category), mut v)

@@ -1,62 +1,78 @@
-// PrismForge IDE in Blood — root integrator (seat W3-01).
+// PrismForge IDE in Blood — root integrator + engine loop (seat A).
 //
-// This file is the only seat that wires the sibling modules together:
-// `ide_blood.state` owns `IdeState` + `update` (the only state mutator),
-// and the view seats (`theme`, `sidebar`, `editor_pane`, `preview`,
-// `gallery`, `panels`, `palette`) are pure views over view-models built
-// here each frame. Their messages arrive as `RootMsg` variants and are
-// translated onto `state.Msg` in `on`, so `state.update` stays the single
-// transition function; effects it emits are mapped back in `dispatch`,
-// never dropped.
+// This file wires the sibling modules together: `ide_blood.state` owns
+// `IdeState` + `update` (the only state mutator), and the view seats
+// (`theme`, `sidebar`, `editor_pane`, `preview`, `gallery`, `panels`,
+// `palette`) are pure views over view-models built here each frame.
+// Their messages arrive as `RootMsg` variants and are translated onto
+// `state.Msg` in `on`, so `state.update` stays the single transition
+// function; effects it emits are mapped back in `dispatch`, never
+// dropped.
 //
-// Engine link (v1 decision): the existing `prismforge mcp` stdio
-// subprocess (`mcp_client.blood`), no FFI, no sidecar protocol. NOT
-// spawned yet: `ui.run` owns the event loop, so there is no between-turns
-// hook here to flush `state.engine.outbox` to the child or drain its
-// replies. Until the loop moves to a manual `Window` + `Scene` pump (the
-// `ui.smoke` shape), requests queue in the outbox and the status bar says
-// the engine is not spawned. Nothing below pretends otherwise.
+// Engine link: two `prismforge mcp` stdio subprocesses (program from
+// `$PRISMFORGE_ENGINE`, else `prismforge` on PATH), pumped between
+// `ui.app.Runner.next` turns — never inside `update` or `draw`. The
+// main client holds the active document; the catalog client renders
+// generator thumbnails/details and fetches palettes so a 100-thumb
+// queue never blocks the preview. One request in flight per client,
+// FIFO queues, latest-wins coalescing for UiSync/Analyze/detail.
+// Requests leave state as `EngineRequest`s in `state.engine.outbox`;
+// results return as `EngineEvent`s through `Runner.send`. Preview and
+// thumbnail PNGs are base64-decoded, decoded to RGBA8 by `pkg/image`,
+// and uploaded with `Window.replace_image` via `Runner.with_window`.
+//
+// Document text: `ui.SharedDocument` exposes no text/rev accessor, so
+// the engine syncs from `Tab.shadow_source` (filled on example/file
+// open, format, and the initial `get_source`). Typing in the editor
+// pane is therefore NOT yet visible to the engine — the preview
+// renders the last synced source until pkg/ui grows a text accessor
+// or an edit callback. Nothing below pretends otherwise; pending
+// document edits (completion accept, quick-fix, find-replace) are
+// logged honestly instead of faked.
 //
 // Headless render: `--headless-render <path> --frames N` is validated
-// here, then the same `ui.run` call opens the window. The native
-// `pkg/ui` shell itself reads those two flags from argv (Linux:
-// `shell_linux.c` `read_cmdline`; the `ui.smoke` example relies on the
-// same mechanism and parses no args at all): it opens a headless
-// offscreen surface instead of a display window, replays a fixed input
-// script for N frames, writes the final frame as PNG to <path>, and
-// quits. So the PNG is a real GPU frame of this draw tree, not a stub.
-// If no renderer is linked, window open fails and `ui.run` returns 2 —
-// CI must stay red in that case, never pass on a placeholder. The path
-// and frame count are consumed by the shell from argv, not passed
-// programmatically; if upstream drops that argv contract this flag
-// breaks loudly (no PNG written), which is the honest failure mode.
+// here; the native `pkg/ui` shell itself reads those two flags from
+// argv (Linux `shell_linux.c` `read_cmdline`): it opens an offscreen
+// surface, replays a fixed input script for N frames, writes the
+// final frame as PNG to <path>, and quits. `--snap` is the Rune
+// spelling: it re-execs this binary as `--headless-render` with the
+// scene preset, so both spellings produce the same real GPU frame.
+// If no renderer is linked, the window never opens and the exit code
+// is 2 — CI must stay red in that case, never pass on a placeholder.
 namespace ide_blood
 
-priv const VERSION: str = "0.1.0"
-priv const ENGINE_CMD: str = "prismforge mcp"
+priv const VERSION: str = "2.1.0"
+priv const ENGINE_ENV: str = "PRISMFORGE_ENGINE"
+priv const ENGINE_DEFAULT: str = "prismforge"
+priv const SCENES: [str; 6] = ["script", "generators", "problems", "animation", "command", "ir"]
 
 // No cross-seat name bridges: plain `type X = other.ns.Y` aliases are
-// unverified in Blood (the only documented `type X = Y` form is the
-// refined type; audit P0.3 in `prismforge-blood-work/16-syntax-audit.md`),
-// so shared `state.blood` types are qualified `ide_blood.state.*` at
-// every use site in this file, `sidebar.blood`, `palette.blood` and
-// `theme.blood` instead of re-exported under bare `ide_blood` names.
+// unverified in Blood, so shared `state.blood` types are qualified
+// `ide_blood.state.*` at every use site instead of re-exported.
 
-/// Root state: the canonical `IdeState`, plus the two pieces of view
-/// state that have no home in it yet — the gallery seat's local
-/// category/query/selection, and the export path/pattern text fields
-/// (stateful `ui.TextField`s must persist across frames; `IdeState`
-/// only carries their committed strings).
+/// Palette stops for one palette id, fetched from the engine
+/// (`list_palettes`) for gallery dots. View data, not IdeState.
+priv struct PaletteDots {
+    id: str = ""
+    dots: [u32; 5] = [0, 0, 0, 0, 0]
+}
+
+/// Root state: the canonical `IdeState`, plus view state that has no
+/// home in it — the gallery seat's local category/query/selection,
+/// the export path/pattern text fields (stateful `ui.TextField`s must
+/// persist across frames), and palette dots for gallery cards.
 priv struct RootState {
     ide: ide_blood.state.IdeState
     gallery: ide_blood.gallery.GalleryState
     export_path: ui.TextField
     export_pattern: ui.TextField
+    dots: Vec<PaletteDots> = []
 }
 
 /// Every message the root view can emit. View-seat messages stay in
 /// their own types until `on` translates them; chrome buttons send
-/// `state.Msg` directly via `.Ide`.
+/// `state.Msg` directly via `.Ide`. `.Tick` is the Shell timer that
+/// drives debounce/playback and keeps the engine pump turning.
 priv enum RootMsg {
     Ide(ide_blood.state.Msg)
     Sidebar(SidebarMsg)
@@ -64,6 +80,29 @@ priv enum RootMsg {
     Preview(ide_blood.preview.PreviewMsg)
     Gallery(ide_blood.gallery.GalleryMsg)
     Panels(ide_blood.panels.PanelsEvent)
+    Settings(SettingsMsg)
+    Tick
+}
+
+priv const STARTER_SOURCE: str = "// PrismForge starter scene\n// Open an example or write PrismScript here.\nscene \"Starter\" {\n    resolution 1280 x 720;\n    layer main {\n        color = vec3(0.08, 0.10, 0.20);\n    }\n}\n"
+
+/// Build a tab (document + mounted pane) ready for `TabMsg.Opened`.
+/// `shadow` is the source the engine syncs from; pass "" when the
+/// text is not known yet (initial warp tab, filled by `get_source`).
+priv fn make_tab(id: u64, title: str, path: Option<str>, source: str, shadow: str) -> Option<ide_blood.state.Tab> {
+    if ui.SharedDocument.new(ui.key("doc-${id}"), source.clone(), ui.doc.HistoryLimit {}, 4) is .Some(doc) {
+        if doc.mount(ui.key("editor-${id}"), 0) is .Some(owner) {
+            return .Some(ide_blood.state.Tab {
+                id: id
+                title: title.clone()
+                path: path
+                doc: move doc
+                pane: owner
+                shadow_source: shadow.clone()
+            })
+        }
+    }
+    .None
 }
 
 priv fn root_new() -> RootState {
@@ -73,23 +112,51 @@ priv fn root_new() -> RootState {
         export_path: ui.TextField { value: "output/prismforge.png" }
         export_pattern: ui.TextField { value: "frames/frame-{frame:04}.png" }
     }
-    s.ide.status = "engine not spawned yet (${ENGINE_CMD} seam)"
-    // One starter tab so the editor pane is real from the first frame.
-    // The warp example itself arrives through the engine once the MCP
-    // client is spawned; this text does not claim to be it.
-    let starter = "// PrismForge starter scene\n// The warp example loads through `prismforge mcp` once the engine client is wired.\n"
-    if ui.SharedDocument.new(ui.key("doc-1"), starter, ui.doc.HistoryLimit {}, 4) is .Some(doc) {
-        if doc.mount(ui.key("editor-1"), 0) is .Some(owner) {
-            let cmds = ui.Cmds.new<ide_blood.state.Msg>()
-            ide_blood.state.update(mut s.ide, .Tab(.Opened(ide_blood.state.Tab {
-                id: 1
-                title: "untitled.pf"
-                doc: move doc
-                pane: owner
-            })), mut cmds)
-        }
+    s.ide.status = "starting engine (${ENGINE_DEFAULT} mcp)"
+    // Placeholder tab so the editor pane is real from the first frame.
+    // The engine's default document is warp; the Hello job fetches its
+    // source with `get_source` and opens it as a real tab. The
+    // placeholder text does not claim to be warp.
+    let placeholder = "// PrismForge IDE\n// Loading the warp example through `prismforge mcp`...\n"
+    if make_tab(1, "untitled.pf", .None, placeholder, "") is .Some(tab) {
+        let cmds = ui.Cmds.new<RootMsg>()
+        dispatch(mut s, .Tab(.Opened(move tab)), mut cmds)
     }
+    // Kick the engine handshake; the loop drains the outbox.
+    s.ide.engine.outbox.push(.Hello)
     move s
+}
+
+/// Rune `--scene` presets, applied to the initial state before the
+/// first frame (as far as state allows; generators category/select
+/// need the catalog, so they land when CatalogDone arrives — the
+/// workspace switch itself is immediate).
+priv fn apply_scene(mut s: RootState, scene: str) {
+    if scene == "generators" {
+        s.ide.workspace = .Generators
+        s.ide.chrome.sidebar = .Examples
+    } else if scene == "problems" {
+        // Rune scene_problems: a deliberately broken scene so the
+        // problems panel has real diagnostics from the engine.
+        let broken = "scene \"Broken\" {\n    resolution 1280 x 720;\n    layer main {\n        let n = fbm(uv * 3.0, octaves: 5);\n        color = gradient(missing_palette, n) + unknown_fn(uv);\n    }\n}\n"
+        let id = s.ide.next_tab_id
+        if make_tab(id, "broken.pf", .None, broken, broken) is .Some(tab) {
+            let cmds = ui.Cmds.new<RootMsg>()
+            dispatch(mut s, .Tab(.Opened(move tab)), mut cmds)
+        }
+        s.ide.chrome.bottom_tab = .Problems
+        s.ide.chrome.bottom_open = true
+    } else if scene == "animation" {
+        s.ide.pending_file = .Some(.OpenExample("animation"))
+        s.ide.preview.frame = 4
+    } else if scene == "command" {
+        s.ide.palette.open = true
+        s.ide.palette.query = "export"
+    } else if scene == "ir" {
+        s.ide.chrome.bottom_tab = .Ir
+        s.ide.chrome.bottom_open = true
+    }
+    // "script" is the default workspace; nothing to preset.
 }
 
 /// Run one `state.Msg` through `state.update`, mapping its effects
@@ -113,6 +180,56 @@ priv fn dispatch(mut s: RootState, move m: ide_blood.state.Msg, mut cmds: ui.Cmd
 }
 
 // ---------------------------------------------------------------------------
+// Small string helpers (byte loops; no slice/case APIs assumed)
+// ---------------------------------------------------------------------------
+
+priv fn starts_with(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if s.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn str_range(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    let i = from
+    while i < to && i < s.len() {
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    move out
+}
+
+priv fn split_lines(s: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            lines.push(str_range(s, start, i))
+            start = i + 1
+        }
+    }
+    if start < s.len() || lines.len() == 0 {
+        lines.push(str_range(s, start, s.len()))
+    }
+    move lines
+}
+
+priv fn basename(path: str) -> str {
+    let cut: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { cut = i + 1 }
+    }
+    str_range(path, cut, path.len())
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9') || b == '_'
+}
+
+// ---------------------------------------------------------------------------
 // View-model adapters (IdeState -> each view seat's input shape)
 // ---------------------------------------------------------------------------
 
@@ -121,33 +238,30 @@ priv fn active_ix(s: RootState) -> Option<u64> { s.ide.active_ix() }
 priv fn sidebar_vm(s: RootState) -> SidebarState {
     let files: Vec<SidebarEntry> = []
     for p in s.ide.project.files {
-        files.push(SidebarEntry { path: p.clone(), name: p.clone() })
+        files.push(SidebarEntry { path: p.clone(), name: basename(p) })
     }
     let recent: Vec<SidebarEntry> = []
     for p in s.ide.project.recent {
-        recent.push(SidebarEntry { path: p.clone(), name: p.clone() })
+        recent.push(SidebarEntry { path: p.clone(), name: basename(p) })
     }
-    // Embedded examples are catalog rows; until the engine feeds the
-    // catalog this list is honestly empty.
-    let examples: Vec<SidebarExample> = []
-    for e in s.ide.gallery.entries {
-        examples.push(SidebarExample { name: e.id.clone() })
-    }
+    let active_title = if active_ix(s) is .Some(i) { s.ide.tabs[i].title.clone() } else { "" }
     let outline: Vec<ide_blood.state.OutlineSymbol> = if active_ix(s) is .Some(i) {
         s.ide.tabs[i].outline.clone()
     } else { [] }
-    let active_title = if active_ix(s) is .Some(i) { s.ide.tabs[i].title.clone() } else { "" }
     SidebarState {
         mode: s.ide.chrome.sidebar
         width: s.ide.chrome.sidebar_w
         accent: s.ide.chrome.accent
         project_name: if s.ide.project.name == "" { "PrismForge" } else { s.ide.project.name.clone() }
-        active_title: active_title
+        active_title: active_title.clone()
         files: files
         recent: recent
-        examples: examples
+        examples: embedded_examples(active_title)
         outline: outline
         library: ""
+        picker_open: s.ide.file_picker.open
+        picker_mode: s.ide.file_picker.mode
+        picker_path: s.ide.file_picker.path.clone()
     }
 }
 
@@ -161,14 +275,30 @@ priv fn editor_vm(s: RootState) -> EditorPaneState {
         })
     }
     let diags: Vec<EditorPaneDiag> = []
+    let lines: Vec<str> = []
     if active_ix(s) is .Some(i) {
         for d in s.ide.tabs[i].diagnostics {
             diags.push(EditorPaneDiag {
                 severity: d.severity
-                line: d.line
-                col: d.col
+                line: d.line + 1
+                col: d.col + 1
                 message: d.message.clone()
                 has_fix: d.fix_label is .Some(_)
+            })
+        }
+        for line in split_lines(s.ide.tabs[i].shadow_source) {
+            lines.push(line.clone())
+        }
+    }
+    let completion: Vec<EditorCompletion> = []
+    let completion_selected: u64 = 0
+    if s.ide.completion is .Some(c) {
+        completion_selected = c.selected
+        for item in c.items {
+            completion.push(EditorCompletion {
+                label: item.label.clone()
+                detail: item.detail.clone()
+                kind: item.kind.clone()
             })
         }
     }
@@ -178,12 +308,21 @@ priv fn editor_vm(s: RootState) -> EditorPaneState {
         breadcrumb: if active_ix(s) is .Some(i) {
             if s.ide.tabs[i].path is .Some(p) { p.clone() } else { s.ide.tabs[i].title.clone() }
         } else { "" }
-        // No public document text/line accessor on SharedDocument yet
-        // (state.blood header); the gutter count is a placeholder.
-        line_count: 1
+        line_count: if lines.len() == 0 { 1 } else { lines.len() }
         font_size: s.ide.chrome.editor_font
         diagnostics: diags
         show_diagnostics: true
+        find_open: s.ide.find.open
+        find_query: s.ide.find.query.clone()
+        find_replace: s.ide.find.replace.clone()
+        find_count: s.ide.find.match_count
+        find_index: s.ide.find.index
+        source_lines: move lines
+        caret_line: 0
+        signature: s.ide.signature.clone() ?? ""
+        hover: s.ide.hover.clone() ?? ""
+        completion: move completion
+        completion_selected: completion_selected
     }
 }
 
@@ -205,12 +344,23 @@ priv fn state_backend(b: ide_blood.preview.Backend) -> ide_blood.state.Backend {
     }
 }
 
+priv fn backend_name(b: ide_blood.state.Backend) -> str {
+    match b {
+        .Cpu => "cpu"
+        .Gpu => "gpu"
+        .Jit => "jit"
+        .Auto => "auto"
+    }
+}
+
 priv fn preview_vm(s: RootState) -> ide_blood.preview.PreviewState {
     let params: Vec<ide_blood.preview.Param> = []
     let palettes: Vec<ide_blood.preview.Palette> = []
     let scene_name = ""
     let seed: u64 = s.ide.gallery.seed
     let backend_used = ""
+    let timing_label = ""
+    let compile_label = ""
     if active_ix(s) is .Some(i) {
         scene_name = s.ide.tabs[i].title.clone()
         for p in s.ide.tabs[i].params {
@@ -228,6 +378,8 @@ priv fn preview_vm(s: RootState) -> ide_blood.preview.PreviewState {
         if s.ide.tabs[i].info is .Some(info) {
             seed = info.seed
             backend_used = info.backend_used.clone()
+            timing_label = "${info.render_ms.to_u64()} ms"
+            compile_label = "${info.compile_ms.to_u64()} ms compile"
             for name in info.palettes {
                 palettes.push(ide_blood.preview.Palette {
                     id: name.clone()
@@ -246,13 +398,13 @@ priv fn preview_vm(s: RootState) -> ide_blood.preview.PreviewState {
         rendering: s.ide.engine.render_in_flight
         error: ""
         zoom: s.ide.preview.zoom
+        pan_x: s.ide.preview.pan_x
+        pan_y: s.ide.preview.pan_y
         res_index: if s.ide.preview.res_w <= 480 { 0 } else if s.ide.preview.res_w <= 640 { 1 } else { 2 }
         backend: preview_backend(s.ide.preview.backend)
         backend_used: backend_used
-        // Timing/compile labels need float formatting the integrator
-        // does not invent; empty until a formatter is agreed.
-        timing_label: ""
-        compile_label: ""
+        timing_label: timing_label
+        compile_label: compile_label
         scene_name: scene_name
         seed: seed
         seed_text: "${seed}"
@@ -279,16 +431,32 @@ priv fn gallery_category(name: str) -> ide_blood.gallery.Category {
 priv fn gallery_entries(s: RootState) -> Vec<ide_blood.gallery.Entry> {
     let entries: Vec<ide_blood.gallery.Entry> = []
     for e in s.ide.gallery.entries {
+        // Detail render wins for the selected entry; otherwise the
+        // streamed thumbnail. `.None` = gradient placeholder.
+        let image: Option<ui.ImageId> = .None
+        if s.ide.gallery.selected is .Some(sel) && sel == e.id {
+            image = s.ide.gallery.detail_image
+        }
+        if image is .None {
+            for t in s.ide.gallery.thumbs {
+                if t.entry_id == e.id && t.image is .Some(_) {
+                    image = t.image
+                }
+            }
+        }
+        let dots: [u32; 5] = [0, 0, 0, 0, 0]
+        for d in s.dots {
+            if d.id == e.palette { dots = d.dots }
+        }
         entries.push(ide_blood.gallery.Entry {
             id: e.id.clone()
             title: e.name.clone()
             category: gallery_category(e.category)
             description: e.keywords.clone()
             palette: e.palette.clone()
-            // Palette dots arrive with catalog detail from the engine;
-            // zeroed placeholders until then, not invented colours.
-            dots: [0, 0, 0, 0, 0]
+            dots: dots
             seed: s.ide.gallery.seed
+            image: image
         })
     }
     entries
@@ -329,6 +497,16 @@ priv fn state_format(f: ide_blood.panels.ExportFormat) -> ide_blood.state.Export
         .WebP => .WebP
         .Tiff => .Tiff
         .Bmp => .Bmp
+    }
+}
+
+priv fn format_name(f: ide_blood.state.ExportFormat) -> str {
+    match f {
+        .Png => "png"
+        .Jpeg => "jpg"
+        .WebP => "webp"
+        .Tiff => "tiff"
+        .Bmp => "bmp"
     }
 }
 
@@ -417,7 +595,7 @@ priv fn timeline_vm(s: RootState) -> Option<ide_blood.panels.Timeline> {
 }
 
 // ---------------------------------------------------------------------------
-// Chrome (top bar / rail / status bar / settings / confirm bars)
+// Chrome (top bar / rail / status bar / confirm bars)
 // ---------------------------------------------------------------------------
 
 priv fn bar_style(mut v: ui.View<RootMsg>) -> ui.StyleId {
@@ -436,6 +614,15 @@ priv fn muted_style(mut v: ui.View<RootMsg>) -> ui.StyleId {
     })
 }
 
+priv fn engine_label(s: RootState) -> str {
+    match s.ide.engine.status {
+        .Ready => "engine: ${ENGINE_DEFAULT} mcp (ready)"
+        .Starting => "engine: starting..."
+        .Dead => "engine: dead (palette: restart)"
+        .Mismatch => "engine: protocol mismatch"
+    }
+}
+
 priv fn top_bar(s: RootState, mut v: ui.View<RootMsg>) {
     let bar = bar_style(mut v)
     let title = v.style(ui.Style {
@@ -449,7 +636,7 @@ priv fn top_bar(s: RootState, mut v: ui.View<RootMsg>) {
         v.button("ws_generators", "Generators", .Ide(.Chrome(.SetWorkspace(.Generators))))
         v.button("command-palette-button", "Command Palette", .Ide(.Palette(.Open)))
         v.space()
-        v.text("engine", "engine: ${ENGINE_CMD} (stdio)", muted)
+        v.text("engine", engine_label(s), muted)
         v.button("quit", "Quit", .Ide(.CloseRequested))
     }
 }
@@ -465,24 +652,6 @@ priv fn rail(s: RootState, mut v: ui.View<RootMsg>) {
         v.button("rail_settings", "Settings", .Ide(.Chrome(.ToggleSettings)))
         v.space()
         v.text("rail_ws", ws, muted)
-    }
-}
-
-priv fn settings_bar(s: RootState, mut v: ui.View<RootMsg>) {
-    if !s.ide.chrome.settings_open { return }
-    let bar = bar_style(mut v)
-    let muted = muted_style(mut v)
-    v.row("settings", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
-        v.text("settings_label", "Accent", muted)
-        v.button("accent_violet", "Violet", .Ide(.Chrome(.SetAccent(.Violet))))
-        v.button("accent_gold", "Gold", .Ide(.Chrome(.SetAccent(.Gold))))
-        v.button("accent_cyan", "Cyan", .Ide(.Chrome(.SetAccent(.Cyan))))
-        v.button("accent_pink", "Pink", .Ide(.Chrome(.SetAccent(.Pink))))
-        v.text("font_label", "Editor font ${s.ide.chrome.editor_font}", muted)
-        v.button("font_down", "A-", .Ide(.Chrome(.EditorFont(s.ide.chrome.editor_font - 1.0))))
-        v.button("font_up", "A+", .Ide(.Chrome(.EditorFont(s.ide.chrome.editor_font + 1.0))))
-        v.space()
-        v.button("settings_close", "Close", .Ide(.Chrome(.ToggleSettings)))
     }
 }
 
@@ -523,13 +692,24 @@ priv fn status_bar(s: RootState, mut v: ui.View<RootMsg>) {
 // Root draw
 // ---------------------------------------------------------------------------
 
-priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
+priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
     let root = v.style(ui.Style { bg: .Some(ide_blood.theme.bg_app()) })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        // Ctrl+P opens the palette (Linux Ctrl arrives as cmd in pkg/ui).
-        v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods { cmd: true }, .Ide(.Palette(.Open)))
+        // Rune shortcuts (Ctrl arrives as cmd in pkg/ui on Linux;
+        // mods match exactly). State owns the semantics via Shortcut.
+        v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.Palette)))
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.Save)))
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, .Ide(.Shortcut(.SaveAs)))
+        v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.Open)))
+        v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.New)))
+        v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.Find)))
+        v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.ExportPanel)))
+        v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.Script)))
+        v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, .Ide(.Shortcut(.Generators)))
+        v.key(ui.KeyIn.Space, ui.Mods { cmd: true }, .Ide(.Shortcut(.Completion)))
+        v.key(ui.KeyIn.F { n: 5u8 }, ui.Mods {}, .Ide(.Shortcut(.Render)))
+        v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { shift: true, opt: true }, .Ide(.Shortcut(.Format)))
         top_bar(s, mut v)
-        settings_bar(s, mut v)
         v.row("main", ui.Box { h: .Fill }) { mut v =>
             rail(s, mut v)
             if s.ide.workspace is .Generators {
@@ -555,20 +735,10 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
                     ide_blood.panels.bottom_panel(mut v, panels_vm(s), |move e| .Panels(move e))
                 }
                 // Scope like gallery/palette: `preview.draw` is
-                // concrete-`PreviewMsg` with no generic `lift`.
-                // Still `view_escapes` at this scope after that
-                // refactor (CI 51327308689), so the remaining
-                // borrowed temporaries are gone too: `draw` now
-                // takes the view-model by `move` (owned, consumed
-                // by the callee — no borrowed clone for the scope
-                // body to refuse) and `inspector_w` is a let-bound
-                // f32 copy, not a field borrow of `s` captured by
-                // the scope closure. Gallery/palette pass cloned
-                // temporaries because their draw summaries are
-                // clean; preview's helpers are now likewise all
-                // concrete-`PreviewMsg` (no `<Msg>` helper, no
-                // closure-parameter card helper). Scope inserts
-                // no layout node (pkg/ui View.scope).
+                // concrete-`PreviewMsg` with no generic `lift`, and
+                // takes the view-model by `move` (owned, consumed by
+                // the callee) so no borrowed temporary escapes into
+                // the scope closure. Scope inserts no layout node.
                 let vm = preview_vm(s)
                 let inspector_w = s.ide.chrome.inspector_w
                 v.scope("preview",
@@ -578,10 +748,21 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
         }
         confirm_bar(s, mut v)
         status_bar(s, mut v)
-        // Palette overlay last, above the chrome (palette.blood contract).
+        // Overlays last, above the chrome: palette, file picker,
+        // settings (topmost, per palette.blood contract).
         v.scope("palette",
             |move m: ide_blood.state.PaletteMsg| -> RootMsg { .Ide(.Palette(move m)) },
             |mut pv| palette_view(s.ide.palette.clone(), mut pv))
+        file_picker_view(sidebar_vm(s), |move m| .Sidebar(move m), mut v)
+        let settings_vm = SettingsVm {
+            open: s.ide.chrome.settings_open
+            accent: s.ide.chrome.accent
+            editor_font: s.ide.chrome.editor_font
+            cpu: if s.ide.engine.backends == "" { "" } else { s.ide.engine.backends.clone() }
+            gpu: ""
+            jit: ""
+        }
+        settings_view(settings_vm, |move m| .Settings(move m), mut v)
     }
 }
 
@@ -591,34 +772,59 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
 
 priv fn on_sidebar(mut s: RootState, move m: SidebarMsg, mut cmds: ui.Cmds<RootMsg>) {
     match move m {
-        .NewScene => dispatch(mut s, .Palette(.Run("new")), mut cmds)
-        .OpenFileDialog => dispatch(mut s, .Palette(.Run("open")), mut cmds)
-        .Save => dispatch(mut s, .Palette(.Run("save")), mut cmds)
-        // No open-path message exists in state.Msg yet; the file layer
-        // seat owns reading .pf files and handing TabMsg.Opened in.
-        .OpenFile(path) => s.ide.status = "open ${path}: file layer not wired yet"
+        .NewScene => dispatch(mut s, .File(.New), mut cmds)
+        .OpenFileDialog => dispatch(mut s, .File(.Open), mut cmds)
+        .Save => dispatch(mut s, .File(.Save), mut cmds)
+        .OpenFile(path) => s.ide.pending_file = .Some(.Open(path))
         .ToggleDir(path) => s.ide.status = "toggle ${path}: tree expansion not in state yet"
-        .OpenRecent(path) => s.ide.status = "open recent ${path}: file layer not wired yet"
-        .OpenExample(name) => {
-            if name == "warp" || name == "animation" {
-                dispatch(mut s, .Palette(.Run("example-${name}")), mut cmds)
-            } else {
-                s.ide.status = "example ${name}: engine catalog not loaded yet"
-            }
-        }
+        .OpenRecent(path) => s.ide.pending_file = .Some(.Open(path))
+        .OpenExample(name) => s.ide.pending_file = .Some(.OpenExample(name))
         .GotoOffset(offset) => dispatch(mut s, .Editor(.GotoOffset(offset)), mut cmds)
         .Library(ns) => s.ide.status = "stdlib ${ns}"
+        .PickerPath(path) => dispatch(mut s, .File(.PickerPath(path)), mut cmds)
+        .PickerMode(mode) => {
+            s.ide.file_picker.mode = mode
+            s.ide.file_picker.open = true
+        }
+        .PickerConfirm => dispatch(mut s, .File(.PickerConfirm), mut cmds)
+        .PickerClose => dispatch(mut s, .File(.PickerClose), mut cmds)
     }
 }
 
 priv fn on_editor(mut s: RootState, move m: EditorPaneMsg, mut cmds: ui.Cmds<RootMsg>) {
-    match m {
+    match move m {
         .SelectTab(id) => dispatch(mut s, .Tab(.Activate(id)), mut cmds)
         .CloseTab(id) => dispatch(mut s, .Tab(.Close(id)), mut cmds)
-        .NewTab => dispatch(mut s, .Palette(.Run("new")), mut cmds)
+        .NewTab => dispatch(mut s, .File(.New), mut cmds)
         .GotoDiag(i) => dispatch(mut s, .Editor(.GotoDiagnostic(i)), mut cmds)
         .ApplyFix(i) => dispatch(mut s, .Editor(.ApplyQuickFix(i)), mut cmds)
         .ToggleDiagnostics => dispatch(mut s, .Chrome(.SetBottomTab(.Problems)), mut cmds)
+        .FindQuery(q) => dispatch(mut s, .Find(.SetQuery(q)), mut cmds)
+        .FindReplaceText(q) => dispatch(mut s, .Find(.SetReplace(q)), mut cmds)
+        .FindNext => dispatch(mut s, .Find(.Next), mut cmds)
+        .FindPrev => dispatch(mut s, .Find(.Prev), mut cmds)
+        .FindReplaceCurrent => dispatch(mut s, .Find(.ReplaceCurrent), mut cmds)
+        .FindReplaceAll => dispatch(mut s, .Find(.ReplaceAll), mut cmds)
+        .FindClose => dispatch(mut s, .Find(.Close), mut cmds)
+        .MinimapJump(line) => {
+            // Map the 0-based line to a byte offset in the shadow.
+            if active_ix(s) is .Some(i) {
+                let shadow = s.ide.tabs[i].shadow_source.clone()
+                let offset: u64 = 0
+                let seen: u64 = 0
+                for k in 0..shadow.len() {
+                    if seen == line { break }
+                    if shadow.byte(k) == '\n' {
+                        seen += 1
+                        offset = k + 1
+                    }
+                }
+                dispatch(mut s, .Editor(.GotoOffset(offset)), mut cmds)
+            }
+        }
+        .CompletionSelect(ix) => dispatch(mut s, .Editor(.CompletionSelect(ix)), mut cmds)
+        .CompletionAccept => dispatch(mut s, .Editor(.CompletionAccept), mut cmds)
+        .CompletionDismiss => dispatch(mut s, .Editor(.CompletionDismiss), mut cmds)
     }
 }
 
@@ -660,6 +866,8 @@ priv fn on_preview(mut s: RootState, move m: ide_blood.preview.PreviewMsg, mut c
             dispatch(mut s, .Preview(.SetBackend(backend)), mut cmds)
         }
         .FitPreview => dispatch(mut s, .Preview(.ResetView), mut cmds)
+        .ZoomTo(z) => dispatch(mut s, .Preview(.Zoom(z)), mut cmds)
+        .PanTo(x, y) => dispatch(mut s, .Preview(.Pan(ide_blood.state.PanMsg { x: x, y: y })), mut cmds)
         .SeedEdited(text) => {
             let parsed = std.num.parse_i64(text) ?? -1
             if parsed >= 0 {
@@ -685,8 +893,8 @@ priv fn on_preview(mut s: RootState, move m: ide_blood.preview.PreviewMsg, mut c
             let profile: Option<str> = if ix == 0 { Option<str>.None } else { Option<str>.Some(ide_blood.preview.profile_name(ix)) }
             dispatch(mut s, .Gallery(.SetProfile(profile)), mut cmds)
         }
-        .ExportPng => dispatch(mut s, .Palette(.Run("export-image")), mut cmds)
-        .SavePf => dispatch(mut s, .Palette(.Run("save")), mut cmds)
+        .ExportPng => dispatch(mut s, .Palette(.Run("export-png")), mut cmds)
+        .SavePf => dispatch(mut s, .File(.Save), mut cmds)
     }
 }
 
@@ -716,8 +924,9 @@ priv fn on_gallery(mut s: RootState, move m: ide_blood.gallery.GalleryMsg, mut c
             dispatch(mut s, .Gallery(.OpenSelected), mut cmds)
         }
         .Render { id } => {
-            dispatch(mut s, .Gallery(.Select(id.clone())), mut cmds)
-            s.ide.status = "render ${id}: engine not spawned yet"
+            // Re-selecting queues a fresh CatalogRender (detail) on
+            // the catalog client via state.
+            dispatch(mut s, .Gallery(.Select(id)), mut cmds)
         }
     }
 }
@@ -751,7 +960,7 @@ priv fn on_panels(mut s: RootState, move e: ide_blood.panels.PanelsEvent, mut cm
             let _ = s.export_pattern.apply_change(change)
             s.ide.export.sequence_pattern = s.export_pattern.value.clone()
         }
-        .ExportImage => dispatch(mut s, .Palette(.Run("export-image")), mut cmds)
+        .ExportImage => dispatch(mut s, .Palette(.Run("export-png")), mut cmds)
         .ExportSequence => dispatch(mut s, .Palette(.Run("export-sequence")), mut cmds)
         .PlayPause => dispatch(mut s, .Preview(.PlayPause), mut cmds)
         .Scrub(fraction) => {
@@ -767,55 +976,1781 @@ priv fn on_panels(mut s: RootState, move e: ide_blood.panels.PanelsEvent, mut cm
     }
 }
 
-priv fn on(mut s: RootState, move msg: RootMsg, move cmds: ui.Cmds<RootMsg>) -> ui.Cmds<RootMsg> {
+priv fn on_settings(mut s: RootState, move m: SettingsMsg, mut cmds: ui.Cmds<RootMsg>) {
+    match m {
+        .Close => dispatch(mut s, .Chrome(.ToggleSettings), mut cmds)
+        .SetAccent(a) => dispatch(mut s, .Chrome(.SetAccent(a)), mut cmds)
+        .SetFont(f) => dispatch(mut s, .Chrome(.EditorFont(f)), mut cmds)
+    }
+}
+
+/// `ui.app.Runner` update shape: `|mut S, move Msg, mut ui.Cmds<Msg>| -> ()`.
+priv fn on(mut s: RootState, move msg: RootMsg, mut cmds: ui.Cmds<RootMsg>) {
     match move msg {
         .Ide(m) => dispatch(mut s, move m, mut cmds)
         .Sidebar(m) => on_sidebar(mut s, move m, mut cmds)
-        .Editor(m) => on_editor(mut s, m, mut cmds)
+        .Editor(m) => on_editor(mut s, move m, mut cmds)
         .Preview(m) => on_preview(mut s, move m, mut cmds)
         .Gallery(m) => on_gallery(mut s, move m, mut cmds)
         .Panels(e) => on_panels(mut s, move e, mut cmds)
+        .Settings(m) => on_settings(mut s, m, mut cmds)
+        .Tick => dispatch(mut s, .Tick, mut cmds)
     }
-    move cmds
 }
 
 // ---------------------------------------------------------------------------
-// CLI
+// Engine loop: jobs, clients, translation EngineRequest -> MCP tools
 // ---------------------------------------------------------------------------
 
-/// `Eq` only, never `Copy`: `Headless` carries a `str`, and `@derive(Copy)`
-/// on a type holding `str` is refused (`invalid_copy`, audit P0.2). Callers
-/// move the `Mode` out of `parse_args` and match it once.
+priv enum JobKind {
+    Hello
+    Analyze
+    Render
+    Catalog
+    Thumb
+    Detail
+    EntrySource
+    Format
+    Export
+    ExportSeq
+    UiSync
+    Palettes
+}
+
+/// One predetermined MCP call inside a job. `tag` names the step for
+/// result interpretation and synced-marker updates; `aux`/`aux_u64`/
+/// `aux_f64` carry the marker value (backend name, seed, param...).
+priv struct ToolCall {
+    tag: str = ""
+    name: str = ""
+    args: std.json.Value = std.json.Value.Null
+    aux: str = ""
+    aux_u64: u64 = 0
+    aux_f64: f64 = 0.0
+}
+
+priv struct Job {
+    kind: JobKind
+    req: ide_blood.state.EngineRequest
+    actions: Vec<ToolCall> = []
+    results: Vec<std.json.Value> = []
+    action_ix: u64 = 0
+    sent: bool = false
+    /// Source text fetched/synced during this job (get_source/set_source).
+    source: str = ""
+}
+
+priv struct SyncedParam {
+    name: str = ""
+    value: f64 = 0.0
+}
+
+/// One engine subprocess plus its queue and the server-document state
+/// we have already synced to it (so jobs only send deltas).
+priv struct ClientSlot {
+    client: Option<McpClient> = .None
+    queue: Vec<Job> = []
+    current: Option<Job> = .None
+    dead: bool = false
+    doc_title: str = ""
+    doc_source: str = ""
+    backend: str = ""
+    res_w: u64 = 0
+    res_h: u64 = 0
+    frame: u64 = 0
+    frame_known: bool = false
+    seed: u64 = 0
+    seed_known: bool = false
+    palette: str = ""
+    palette_known: bool = false
+    profile: str = ""
+    profile_known: bool = false
+    params: Vec<SyncedParam> = []
+}
+
+priv struct Engine {
+    program: str = ENGINE_DEFAULT
+    main: ClientSlot = ClientSlot {}
+    catalog: ClientSlot = ClientSlot {}
+    /// Thumb entry ids queued/rendered for the current generation.
+    thumb_queued: Vec<str> = []
+    thumb_generation: u64 = 0
+    quit: bool = false
+    edit_gap_warned: bool = false
+    play_start_ns: u64 = 0
+    play_start_frame: u64 = 0
+    was_playing: bool = false
+    ui_sync_rev: u64 = 0
+}
+
+priv fn engine_program() -> str needs { std.sys.Env } {
+    if std.sys.Env.var(ENGINE_ENV) is .Some(p) && p != "" {
+        p
+    } else {
+        ENGINE_DEFAULT
+    }
+}
+
+priv fn obj1(k1: str, v1: std.json.Value) -> std.json.Value {
+    let o: std.json.ObjectBuilder = std.json.object()
+    o.push(k1, v1)
+    std.json.ObjectBuilder.finish(move o)
+}
+
+priv fn obj2(k1: str, v1: std.json.Value, k2: str, v2: std.json.Value) -> std.json.Value {
+    let o: std.json.ObjectBuilder = std.json.object()
+    o.push(k1, v1)
+    o.push(k2, v2)
+    std.json.ObjectBuilder.finish(move o)
+}
+
+priv fn obj3(k1: str, v1: std.json.Value, k2: str, v2: std.json.Value, k3: str, v3: std.json.Value) -> std.json.Value {
+    let o: std.json.ObjectBuilder = std.json.object()
+    o.push(k1, v1)
+    o.push(k2, v2)
+    o.push(k3, v3)
+    std.json.ObjectBuilder.finish(move o)
+}
+
+priv fn shadow_of(s: RootState, tab: u64) -> str {
+    if s.ide.tab_ix(tab) is .Some(i) {
+        s.ide.tabs[i].shadow_source.clone()
+    } else {
+        ""
+    }
+}
+
+// --- MCP result -> state value parsers (shapes: src/mcp.rs) ---
+
+priv fn parse_diags(v: std.json.Value) -> Vec<ide_blood.state.Diag> {
+    // `v` is the diagnostics object {diagnostics: [...], lint: [...]}.
+    let out: Vec<ide_blood.state.Diag> = []
+    let list = json_field(v, "diagnostics") ?? empty_obj()
+    for i in 0..json_len(list) {
+        if json_at(list, i) is .Some(d) {
+            let span = json_field(d, "span") ?? empty_obj()
+            let fix = json_field(d, "quick_fix") ?? empty_obj()
+            let fix_title = json_str(fix, "title")
+            out.push(ide_blood.state.Diag {
+                code: json_str(d, "code")
+                message: json_str(d, "message")
+                line: json_u64(d, "line")
+                col: json_u64(d, "column")
+                offset: json_u64(span, "start")
+                severity: if json_str(d, "severity") == "error" { 1 } else { 2 }
+                fix_label: if fix_title == "" { .None } else { .Some(fix_title) }
+                fix_text: if fix_title == "" { .None } else { .Some(json_str(fix, "replacement")) }
+            })
+        }
+    }
+    move out
+}
+
+priv fn parse_lint(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = json_field(v, "lint") ?? empty_obj()
+    for i in 0..json_len(list) {
+        if json_at(list, i) is .Some(item) {
+            match item {
+                .Str { value } => out.push(value.clone())
+                _ => {}
+            }
+        }
+    }
+    move out
+}
+
+priv fn parse_params(v: std.json.Value) -> Vec<ide_blood.state.ParamState> {
+    // `v` is list_params structuredContent {params: [{name,type,value,
+    // default,min,max}]}; value/default are strings, min/max number|null.
+    let out: Vec<ide_blood.state.ParamState> = []
+    let list = json_field(v, "params") ?? empty_obj()
+    for i in 0..json_len(list) {
+        if json_at(list, i) is .Some(p) {
+            let ty = json_str(p, "type")
+            let kind: ide_blood.state.ParamKind = if ty == "bool" { .Bool } else if ty == "int" { .Int } else { .Float }
+            let value: f64 = match json_field(p, "value") {
+                .Some(.Bool { value: b }) => if b { 1.0 } else { 0.0 }
+                .Some(.Str { value: text }) => {
+                    if text == "true" { 1.0 } else if text == "false" { 0.0 }
+                    else { std.num.parse_f64(text) ?? 0.0 }
+                }
+                _ => json_f64(p, "value"),
+            }
+            let has_min = json_field(p, "min") is .Some(.Number { .. })
+            let has_max = json_field(p, "max") is .Some(.Number { .. })
+            let lo = if has_min { json_f64(p, "min") } else { 0.0 }
+            let hi = if has_max { json_f64(p, "max") } else { 1.0 }
+            let step = if kind is .Int || kind is .Bool { 1.0 }
+                else if hi > lo { (hi - lo) / 100.0 } else { 0.01 }
+            out.push(ide_blood.state.ParamState {
+                name: json_str(p, "name")
+                kind: kind
+                value: value
+                min: lo
+                max: hi
+                step: step
+            })
+        }
+    }
+    move out
+}
+
+priv fn parse_info(meta: std.json.Value) -> Option<ide_blood.state.ProgramInfo> {
+    // `meta` is render_preview structuredContent; program summary is
+    // nested under "program". IR/inspect/optimize text and bytecode
+    // counts are not exposed by MCP — left empty/0, never invented.
+    let prog = json_field(meta, "program") ?? empty_obj()
+    if json_str(prog, "name") == "" && json_u64(prog, "width") == 0 {
+        return .None
+    }
+    let layers: Vec<ide_blood.state.LayerInfo> = []
+    let layer_list = json_field(prog, "layers") ?? empty_obj()
+    for i in 0..json_len(layer_list) {
+        if json_at(layer_list, i) is .Some(item) {
+            match item {
+                .Str { value } => layers.push(ide_blood.state.LayerInfo {
+                    name: value.clone(), blend: "", opacity: 1.0
+                })
+                _ => {}
+            }
+        }
+    }
+    let effects: Vec<str> = []
+    let effect_list = json_field(prog, "effects") ?? empty_obj()
+    for i in 0..json_len(effect_list) {
+        if json_at(effect_list, i) is .Some(e) {
+            effects.push("${json_str(e, "name")} ${json_f64(e, "value")}")
+        }
+    }
+    let palettes: Vec<str> = []
+    let palette_list = json_field(prog, "palettes") ?? empty_obj()
+    for i in 0..json_len(palette_list) {
+        if json_at(palette_list, i) is .Some(item) {
+            match item {
+                .Str { value } => palettes.push(value.clone())
+                _ => {}
+            }
+        }
+    }
+    let metadata: Vec<str> = []
+    let meta_list = json_field(prog, "metadata") ?? empty_obj()
+    for i in 0..json_len(meta_list) {
+        if json_at(meta_list, i) is .Some(m) {
+            metadata.push("${json_str(m, "key")}: ${json_str(m, "value")}")
+        }
+    }
+    let targets: Vec<str> = []
+    if json_str(prog, "export") != "" { targets.push(json_str(prog, "export")) }
+    if json_str(prog, "export_sequence") != "" { targets.push(json_str(prog, "export_sequence")) }
+    let anim = json_field(prog, "animation") ?? empty_obj()
+    .Some(ide_blood.state.ProgramInfo {
+        scene_name: json_str(prog, "name")
+        scene_w: json_u64(prog, "width")
+        scene_h: json_u64(prog, "height")
+        seed: json_u64(prog, "seed")
+        layers: move layers
+        fps: json_f64(anim, "fps").to_u64()
+        frames: json_u64(anim, "frames")
+        export_targets: move targets
+        metadata: move metadata
+        effects: move effects
+        palettes: move palettes
+        frame_hash: json_str(meta, "frame_hash")
+        compile_ms: json_f64(meta, "compile_ms")
+        render_ms: json_f64(meta, "render_ms")
+        backend_used: json_str(meta, "backend_used")
+    })
+}
+
+priv fn parse_catalog(v: std.json.Value, source: ide_blood.state.CatalogSource) -> Vec<ide_blood.state.CatalogEntry> {
+    let out: Vec<ide_blood.state.CatalogEntry> = []
+    if source is .GeneratorExamples {
+        let designs = json_field(v, "designs") ?? empty_obj()
+        for i in 0..json_len(designs) {
+            if json_at(designs, i) is .Some(d) {
+                out.push(ide_blood.state.CatalogEntry {
+                    id: json_str(d, "id")
+                    name: json_str(d, "name")
+                    category: json_str(d, "category")
+                    palette: json_str(d, "default_palette")
+                    keywords: "${json_str(d, "description")} ${json_str(d, "keywords")}"
+                })
+            }
+        }
+    } else {
+        let examples = json_field(v, "examples") ?? empty_obj()
+        for i in 0..json_len(examples) {
+            if json_at(examples, i) is .Some(e) {
+                out.push(ide_blood.state.CatalogEntry {
+                    id: json_str(e, "name")
+                    name: json_str(e, "name")
+                    category: "Examples"
+                    palette: ""
+                    keywords: json_str(e, "kind")
+                })
+            }
+        }
+    }
+    move out
+}
+
+priv fn hex_rgb(text: str) -> u32 {
+    // "#rrggbb" (or "rrggbb") -> 0xrrggbb; 0 on malformed.
+    let start: u64 = if text.len() > 0 && text.byte(0) == '#' { 1 } else { 0 }
+    if text.len() - start < 6 { return 0 }
+    let value: u32 = 0
+    for i in 0..6u64 {
+        let b = text.byte(start + i)
+        let digit: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
+            else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_u32() }
+            else if b >= 'A' && b <= 'F' { (b - 'A' + 10).to_u32() }
+            else { return 0 }
+        value = value * 16 + digit
+    }
+    value
+}
+
+priv fn parse_palettes(v: std.json.Value) -> Vec<PaletteDots> {
+    let out: Vec<PaletteDots> = []
+    let list = json_field(v, "palettes") ?? empty_obj()
+    for i in 0..json_len(list) {
+        if json_at(list, i) is .Some(p) {
+            let stops = json_field(p, "stops") ?? empty_obj()
+            let dots: [u32; 5] = [0, 0, 0, 0, 0]
+            let last: u32 = 0
+            for k in 0..5u64 {
+                if k < json_len(stops) {
+                    if json_at(stops, k) is .Some(item) {
+                        match item {
+                            .Str { value } => last = hex_rgb(value)
+                            _ => {}
+                        }
+                    }
+                }
+                dots[k] = last
+            }
+            out.push(PaletteDots { id: json_str(p, "id"), dots: dots })
+        }
+    }
+    move out
+}
+
+/// Outline from the shadow source: top-level declarations the sidebar
+/// lists (scene/layer/fn/param/palette/material/struct), Rune-shaped.
+priv fn outline_of(source: str) -> Vec<ide_blood.state.OutlineSymbol> {
+    let out: Vec<ide_blood.state.OutlineSymbol> = []
+    let offset: u64 = 0
+    for line in split_lines(source) {
+        let indent: u64 = 0
+        while indent < line.len() && (line.byte(indent) == ' ' || line.byte(indent) == '\t') {
+            indent += 1
+        }
+        let rest = str_range(line, indent, line.len())
+        let kinds: [str; 9] = ["scene ", "layer ", "fn ", "pub fn ", "param ", "pub param ", "palette ", "material ", "struct "]
+        for prefix in kinds {
+            if starts_with(rest, prefix) {
+                let after = str_range(rest, prefix.len(), rest.len())
+                let name_end: u64 = 0
+                while name_end < after.len() && is_ident_byte(after.byte(name_end)) {
+                    name_end += 1
+                }
+                // Scene names are quoted: scene "Warp" { ... }
+                let name = if name_end > 0 {
+                    str_range(after, 0, name_end)
+                } else if after.len() > 1 && after.byte(0) == '"' {
+                    let close: u64 = 1
+                    while close < after.len() && after.byte(close) != '"' { close += 1 }
+                    str_range(after, 1, close)
+                } else { "" }
+                if name != "" {
+                    let kind = str_range(prefix, 0, prefix.len() - 1)
+                    out.push(ide_blood.state.OutlineSymbol {
+                        name: name
+                        kind: kind
+                        offset: offset + indent
+                    })
+                }
+                break
+            }
+        }
+        offset += line.len() + 1
+    }
+    move out
+}
+
+// --- Client-side completion / hover / signature (from shadow source) ---
+// The MCP server has no completion tool; Rune computes these from its
+// analysis. Here they are computed from the shadow source + reflected
+// params + a keyword/builtin table (src/compiler/types.rs KEYWORDS,
+// script BUILTIN_SIGS subset). Caret offsets come from state requests;
+// the editor pane cannot report its caret yet, so Ctrl+Space completes
+// at the end of the shadow source.
+
+priv const COMPLETION_WORDS: [str; 48] = [
+    "scene", "layer", "fn", "pub", "param", "const", "material",
+    "struct", "palette", "let", "var", "if", "else", "for", "in",
+    "return", "match", "while", "resolution", "seed", "background",
+    "effects", "export", "blend", "opacity", "particles",
+    "animation", "export_sequence", "camera", "color", "uv", "time",
+    "frame", "fbm", "noise", "gradient", "mix", "clamp",
+    "smoothstep", "vec2", "vec3", "vec4", "sin", "cos", "length",
+    "normalize", "math", "vector", "sdf",
+]
+
+priv fn word_at(source: str, offset: u64) -> (u64, str) {
+    let end = if offset > source.len() { source.len() } else { offset }
+    let start = end
+    while start > 0 && is_ident_byte(source.byte(start - 1)) {
+        start -= 1
+    }
+    (start, str_range(source, start, end))
+}
+
+priv fn local_complete(s: RootState, req: ide_blood.state.CaretReq) -> ide_blood.state.EngineEvent {
+    let shadow = shadow_of(s, req.tab)
+    let (start, prefix) = word_at(shadow, req.offset)
+    let items: Vec<ide_blood.state.CompletionItem> = []
+    if s.ide.tab_ix(req.tab) is .Some(i) {
+        for p in s.ide.tabs[i].params {
+            if starts_with(p.name, prefix) && p.name != prefix {
+                items.push(ide_blood.state.CompletionItem {
+                    label: p.name.clone()
+                    detail: "param = ${p.value}"
+                    kind: "param"
+                })
+            }
+        }
+        for sym in s.ide.tabs[i].outline {
+            if starts_with(sym.name, prefix) && sym.name != prefix {
+                items.push(ide_blood.state.CompletionItem {
+                    label: sym.name.clone()
+                    detail: sym.kind.clone()
+                    kind: sym.kind.clone()
+                })
+            }
+        }
+    }
+    for word in COMPLETION_WORDS {
+        if starts_with(word, prefix) && word != prefix {
+            items.push(ide_blood.state.CompletionItem {
+                label: word
+                detail: "PrismScript"
+                kind: "keyword"
+            })
+        }
+    }
+    .CompleteDone(ide_blood.state.CompleteDone {
+        tab: req.tab
+        rev: req.rev
+        completion: ide_blood.state.Completion {
+            items: move items
+            selected: 0
+            replace_start: start
+            rev: req.rev
+        }
+    })
+}
+
+priv fn builtin_doc(word: str) -> str {
+    if word == "fbm" { "fbm(p, octaves) — fractal Brownian motion noise" }
+    else if word == "noise" { "noise(p) — value noise" }
+    else if word == "gradient" { "gradient(palette, t) — sample a palette at t" }
+    else if word == "mix" { "mix(a, b, t) — linear interpolation" }
+    else if word == "clamp" { "clamp(x, min, max)" }
+    else if word == "smoothstep" { "smoothstep(edge0, edge1, x)" }
+    else if word == "vec2" { "vec2(x, y)" }
+    else if word == "vec3" { "vec3(x, y, z)" }
+    else if word == "scene" { "scene \"Name\" { ... } — scene declaration" }
+    else if word == "layer" { "layer name { ... } — render layer" }
+    else if word == "param" { "param name: type = default — reflected parameter" }
+    else if word == "palette" { "palette name { ... } — colour palette" }
+    else { "" }
+}
+
+priv fn local_hover(s: RootState, req: ide_blood.state.CaretReq, signature: bool) -> ide_blood.state.EngineEvent {
+    let shadow = shadow_of(s, req.tab)
+    let text: Option<str> = .None
+    if signature {
+        // Scan back for `ident(` before the caret.
+        let i = if req.offset > shadow.len() { shadow.len() } else { req.offset }
+        while i > 0 && shadow.byte(i - 1) != '(' && shadow.byte(i - 1) != '\n' {
+            i -= 1
+        }
+        if i > 0 && shadow.byte(i - 1) == '(' {
+            let (_, word) = word_at(shadow, i - 1)
+            let doc = builtin_doc(word)
+            if doc != "" { text = .Some(doc) }
+        }
+    } else {
+        let (_, word) = word_at(shadow, req.offset)
+        if s.ide.tab_ix(req.tab) is .Some(ix) {
+            for p in s.ide.tabs[ix].params {
+                if p.name == word {
+                    text = .Some("param ${p.name} = ${p.value} (${p.min}..${p.max})")
+                }
+            }
+        }
+        if text is .None {
+            let doc = builtin_doc(word)
+            if doc != "" { text = .Some(doc) }
+        }
+    }
+    if signature {
+        .SignatureDone(ide_blood.state.HoverDone { tab: req.tab, rev: req.rev, text: text })
+    } else {
+        .HoverDone(ide_blood.state.HoverDone { tab: req.tab, rev: req.rev, text: text })
+    }
+}
+
+// --- Image upload / release through the Runner's window ---
+
+priv fn upload_png(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, png_base64: str, w: u64, h: u64, existing: Option<ui.ImageId>) -> Option<ui.ImageId> needs { ui.WindowHost } {
+    if png_base64 == "" || w == 0 || h == 0 { return .None }
+    let png: Vec<u8> = try {
+        std.enc.base64_decode_vec(png_base64, std.enc.Base64.Standard)?
+    } catch {
+        _ => return .None,
+    }
+    let rgba: Vec<u8> = []
+    let decoded = try {
+        let _ = image.decode_into(png.view_of(), image.Caps.default(), mut rgba)?
+        true
+    } catch {
+        _ => false,
+    }
+    if !decoded || rgba.len() != w * h * 4 { return .None }
+    let uploaded = ui.ImageId.none()
+    let replace_id = existing ?? ui.ImageId.none()
+    let ok = runner.with_window(ui.app.MAIN, |mut win| {
+        uploaded = win.replace_image(replace_id, rgba.view_of(), w, h)
+    })
+    if ok && !uploaded.is_none() { .Some(uploaded) } else { .None }
+}
+
+priv fn release_image(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, id: Option<ui.ImageId>) needs { ui.WindowHost } {
+    if id is .Some(img) && !img.is_none() {
+        let _ = runner.with_window(ui.app.MAIN, |mut win| {
+            win.release_image(img)
+        })
+    }
+}
+
+priv fn send_msg(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, move m: RootMsg) needs { ui.WindowHost } {
+    let _ = runner.send(mut s, ui.app.MAIN, move m, on)
+}
+
+priv fn send_event(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, move e: ide_blood.state.EngineEvent) needs { ui.WindowHost } {
+    send_msg(mut runner, mut s, .Ide(.Engine(move e)))
+}
+
+priv fn send_log(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, text: str) needs { ui.WindowHost } {
+    send_event(mut runner, mut s, .Log(text))
+}
+
+// --- Job action building: EngineRequest -> MCP tool sequence ---
+
+priv fn sync_action(s: RootState, doc_source: str, tab: u64, mut job: Job) {
+    // set_source only when the shadow is known and differs from what
+    // the server document already holds.
+    let shadow = shadow_of(s, tab)
+    if shadow != "" && shadow != doc_source {
+        job.source = shadow.clone()
+        job.actions.push(ToolCall {
+            tag: "sync"
+            name: "set_source"
+            args: obj1("source", str_value(shadow))
+        })
+    }
+}
+
+priv fn build_actions(s: RootState, mut eng: Engine, catalog: bool, mut job: Job) {
+    match job.req.clone() {
+        .Hello => {
+            job.actions.push(ToolCall { tag: "init", name: "initialize", args: empty_obj() })
+            job.actions.push(ToolCall { tag: "status", name: "ide_status", args: empty_obj() })
+            job.actions.push(ToolCall { tag: "source", name: "get_source", args: empty_obj() })
+        }
+        .Analyze(r) => {
+            sync_action(s, if catalog { eng.catalog.doc_source.clone() } else { eng.main.doc_source.clone() }, r.tab, mut job)
+            job.actions.push(ToolCall { tag: "diag", name: "get_diagnostics", args: empty_obj() })
+            job.actions.push(ToolCall { tag: "params", name: "list_params", args: empty_obj() })
+        }
+        .Render(r) => {
+            sync_action(s, if catalog { eng.catalog.doc_source.clone() } else { eng.main.doc_source.clone() }, r.tab, mut job)
+            let backend = backend_name(r.backend)
+            if backend != (if catalog { eng.catalog.backend } else { eng.main.backend }) {
+                job.actions.push(ToolCall {
+                    tag: "backend"
+                    name: "set_backend"
+                    args: obj1("backend", str_value(backend))
+                    aux: backend
+                })
+            }
+            job.actions.push(ToolCall {
+                tag: "render"
+                name: "render_preview"
+                args: obj3("width", u64_value(r.w), "height", u64_value(r.h), "frame", u64_value(r.frame))
+            })
+            job.actions.push(ToolCall { tag: "params", name: "list_params", args: empty_obj() })
+        }
+        .CatalogList(source) => {
+            if source is .GeneratorExamples {
+                job.actions.push(ToolCall { tag: "catalog", name: "list_generators", args: empty_obj() })
+            } else {
+                job.actions.push(ToolCall { tag: "catalog", name: "list_examples", args: empty_obj() })
+            }
+        }
+        .CatalogThumb(r) => {
+            if (if catalog { eng.catalog.doc_title } else { eng.main.doc_title }) != "${r.entry_id}.pf" {
+                job.actions.push(ToolCall {
+                    tag: "open"
+                    name: "open_example"
+                    args: obj1("name", str_value(r.entry_id))
+                    aux: r.entry_id.clone()
+                })
+            }
+            if !(if catalog { eng.catalog.seed_known } else { eng.main.seed_known }) || (if catalog { eng.catalog.seed } else { eng.main.seed }) != s.ide.gallery.seed {
+                job.actions.push(ToolCall {
+                    tag: "seed"
+                    name: "set_seed"
+                    args: obj1("seed", u64_value(s.ide.gallery.seed))
+                    aux_u64: s.ide.gallery.seed
+                })
+            }
+            job.actions.push(ToolCall {
+                tag: "render"
+                name: "render_preview"
+                args: obj2("width", u64_value(r.w), "height", u64_value(r.h))
+            })
+        }
+        .CatalogRender(id) => {
+            if (if catalog { eng.catalog.doc_title } else { eng.main.doc_title }) != "${id}.pf" {
+                job.actions.push(ToolCall {
+                    tag: "open"
+                    name: "open_example"
+                    args: obj1("name", str_value(id))
+                    aux: id.clone()
+                })
+            }
+            if !(if catalog { eng.catalog.seed_known } else { eng.main.seed_known }) || (if catalog { eng.catalog.seed } else { eng.main.seed }) != s.ide.gallery.seed {
+                job.actions.push(ToolCall {
+                    tag: "seed"
+                    name: "set_seed"
+                    args: obj1("seed", u64_value(s.ide.gallery.seed))
+                    aux_u64: s.ide.gallery.seed
+                })
+            }
+            if s.ide.gallery.palette != "" && (!(if catalog { eng.catalog.palette_known } else { eng.main.palette_known }) || (if catalog { eng.catalog.palette } else { eng.main.palette }) != s.ide.gallery.palette) {
+                job.actions.push(ToolCall {
+                    tag: "palette"
+                    name: "set_palette"
+                    args: obj1("palette", str_value(s.ide.gallery.palette))
+                    aux: s.ide.gallery.palette.clone()
+                })
+            }
+            if s.ide.gallery.profile is .Some(profile) {
+                if !(if catalog { eng.catalog.profile_known } else { eng.main.profile_known }) || (if catalog { eng.catalog.profile } else { eng.main.profile }) != profile {
+                    job.actions.push(ToolCall {
+                        tag: "profile"
+                        name: "set_profile"
+                        args: obj1("profile", str_value(profile))
+                        aux: profile.clone()
+                    })
+                }
+            }
+            job.actions.push(ToolCall {
+                tag: "render"
+                name: "render_preview"
+                args: obj2("width", u64_value(640), "height", u64_value(360))
+            })
+        }
+        .EntrySource(id) => {
+            job.actions.push(ToolCall {
+                tag: "open"
+                name: "open_example"
+                args: obj1("name", str_value(id))
+                aux: id.clone()
+            })
+            job.actions.push(ToolCall { tag: "source", name: "get_source", args: empty_obj() })
+        }
+        .Format(tab) => {
+            sync_action(s, eng.main.doc_source.clone(), tab, mut job)
+            job.actions.push(ToolCall { tag: "format", name: "format_source", args: empty_obj() })
+            job.actions.push(ToolCall { tag: "source", name: "get_source", args: empty_obj() })
+        }
+        .Export(r) => {
+            sync_action(s, if catalog { eng.catalog.doc_source.clone() } else { eng.main.doc_source.clone() }, r.tab, mut job)
+            if !(if catalog { eng.catalog.frame_known } else { eng.main.frame_known }) || (if catalog { eng.catalog.frame } else { eng.main.frame }) != r.frame {
+                job.actions.push(ToolCall {
+                    tag: "seek"
+                    name: "animation_seek"
+                    args: obj1("frame", u64_value(r.frame))
+                    aux_u64: r.frame
+                })
+            }
+            job.actions.push(ToolCall {
+                tag: "export"
+                name: "export_image"
+                args: obj3("path", str_value(r.path), "format", str_value(format_name(r.format)), "quality", u64_value(r.quality))
+            })
+        }
+        .ExportSequence(r) => {
+            sync_action(s, if catalog { eng.catalog.doc_source.clone() } else { eng.main.doc_source.clone() }, r.tab, mut job)
+            job.actions.push(ToolCall {
+                tag: "export"
+                name: "export_sequence"
+                args: obj2("pattern", str_value(r.path), "format", str_value(format_name(r.format)))
+            })
+        }
+        .UiSync(r) => {
+            let backend = backend_name(r.backend)
+            if backend != (if catalog { eng.catalog.backend } else { eng.main.backend }) {
+                job.actions.push(ToolCall {
+                    tag: "backend"
+                    name: "set_backend"
+                    args: obj1("backend", str_value(backend))
+                    aux: backend
+                })
+            }
+            if (if catalog { eng.catalog.res_w } else { eng.main.res_w }) != r.res_w || (if catalog { eng.catalog.res_h } else { eng.main.res_h }) != r.res_h {
+                job.actions.push(ToolCall {
+                    tag: "res"
+                    name: "set_resolution"
+                    args: obj2("width", u64_value(r.res_w), "height", u64_value(r.res_h))
+                    aux_u64: r.res_w
+                    aux_f64: r.res_h.to_f64()
+                })
+            }
+            if !(if catalog { eng.catalog.frame_known } else { eng.main.frame_known }) || (if catalog { eng.catalog.frame } else { eng.main.frame }) != r.frame {
+                job.actions.push(ToolCall {
+                    tag: "seek"
+                    name: "animation_seek"
+                    args: obj1("frame", u64_value(r.frame))
+                    aux_u64: r.frame
+                })
+            }
+            if r.playing {
+                job.actions.push(ToolCall { tag: "play", name: "animation_play", args: empty_obj() })
+            }
+            // Param overrides from the active tab, only where changed.
+            if s.ide.tab_ix(r.tab) is .Some(i) {
+                for p in s.ide.tabs[i].params {
+                    let synced: Option<f64> = .None
+                    for sp in (if catalog { eng.catalog.params } else { eng.main.params }) {
+                        if sp.name == p.name { synced = .Some(sp.value) }
+                    }
+                    if synced is .None || synced ?? 0.0 != p.value {
+                        let value = if p.kind is .Bool {
+                            bool_value(p.value != 0.0)
+                        } else {
+                            f64_value(p.value)
+                        }
+                        job.actions.push(ToolCall {
+                            tag: "param"
+                            name: "set_param"
+                            args: obj2("name", str_value(p.name), "value", value)
+                            aux: p.name.clone()
+                            aux_f64: p.value
+                        })
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if job.kind is .Palettes {
+        job.actions.push(ToolCall { tag: "palettes", name: "list_palettes", args: empty_obj() })
+    }
+    if job.kind is .Hello && (if catalog { eng.catalog.doc_title } else { eng.main.doc_title }) == "catalog" {
+        // Catalog client handshake: initialize only, no document fetch.
+        job.actions = [ToolCall { tag: "init", name: "initialize", args: empty_obj() }]
+        job.results = []
+    }
+}
+
+priv fn result_by_tag(job: Job, tag: str) -> Option<std.json.Value> {
+    let found: Option<std.json.Value> = .None
+    for i in 0..job.results.len() {
+        if i < job.actions.len() && job.actions[i].tag == tag {
+            found = .Some(job.results[i].clone())
+        }
+    }
+    found
+}
+
+/// Update synced markers after a successful action response.
+priv fn mark_synced(mut slot: ClientSlot, mut job: Job, call: ToolCall, result: std.json.Value) {
+    let structured = tool_structured(result)
+    if call.tag == "sync" {
+        slot.doc_source = job.source.clone()
+    } else if call.tag == "open" {
+        slot.doc_title = json_str(structured, "title")
+        if slot.doc_title == "" { slot.doc_title = "${call.aux}.pf" }
+        slot.doc_source = ""
+        slot.params = []
+    } else if call.tag == "source" {
+        job.source = json_str(structured, "source")
+        slot.doc_source = job.source.clone()
+        slot.doc_title = json_str(structured, "title")
+    } else if call.tag == "backend" {
+        slot.backend = call.aux.clone()
+    } else if call.tag == "res" {
+        slot.res_w = call.aux_u64
+        slot.res_h = call.aux_f64.to_u64()
+    } else if call.tag == "seek" {
+        slot.frame = call.aux_u64
+        slot.frame_known = true
+    } else if call.tag == "seed" {
+        slot.seed = call.aux_u64
+        slot.seed_known = true
+    } else if call.tag == "palette" {
+        slot.palette = call.aux.clone()
+        slot.palette_known = true
+    } else if call.tag == "profile" {
+        slot.profile = call.aux.clone()
+        slot.profile_known = true
+    } else if call.tag == "param" {
+        let replaced = false
+        for i in 0..slot.params.len() {
+            if slot.params[i].name == call.aux {
+                slot.params[i].value = call.aux_f64
+                replaced = true
+            }
+        }
+        if !replaced {
+            slot.params.push(SyncedParam { name: call.aux.clone(), value: call.aux_f64 })
+        }
+    }
+}
+
+/// Open (or re-open) a fetched source as a tab and make it active.
+/// Dedup by title in state activates an existing tab instead; then
+/// its shadow is refreshed directly (doc-layer seam).
+priv fn open_source_tab(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, title: str, source: str) needs { ui.WindowHost } {
+    for i in 0..s.ide.tabs.len() {
+        if s.ide.tabs[i].title == title && s.ide.tabs[i].path is .None {
+            s.ide.tabs[i].shadow_source = source.clone()
+            let id = s.ide.tabs[i].id
+            send_msg(mut runner, mut s, .Ide(.Tab(.Activate(id))))
+            send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Script))))
+            return
+        }
+    }
+    let id = s.ide.next_tab_id
+    if make_tab(id, title, .None, source.clone(), source) is .Some(tab) {
+        send_msg(mut runner, mut s, .Ide(.Tab(.Opened(move tab))))
+        send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Script))))
+    } else {
+        send_log(mut runner, mut s, "could not create editor document for ${title}")
+    }
+}
+
+/// A job finished (all actions answered, or `error` from the failed
+/// action). Translate results into EngineEvents / tab opens / uploads.
+priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move job: Job, error: Option<str>) needs { ui.WindowHost } {
+    match job.kind {
+        .Hello => {
+            if error is .Some(message) {
+                send_event(mut runner, mut s, .Died("engine handshake failed: ${message}"))
+                return
+            }
+            let init = result_by_tag(job, "init") ?? empty_obj()
+            let status = tool_structured(result_by_tag(job, "status") ?? empty_obj())
+            let server = json_field(status, "server") ?? empty_obj()
+            let settings = json_field(status, "settings") ?? empty_obj()
+            let protocol_ok = json_str(init, "protocolVersion") == "2025-03-26"
+            send_event(mut runner, mut s, .Hello(ide_blood.state.HelloInfo {
+                version: json_str(server, "version")
+                backends: json_str(settings, "backend_availability")
+                catalog_count: 0
+                mcp_label: "MCP stdio: ${eng.program} mcp"
+                protocol_ok: protocol_ok
+            }))
+            if protocol_ok && job.source != "" {
+                let title = if eng.main.doc_title == "" { "warp.pf" } else { eng.main.doc_title.clone() }
+                open_source_tab(mut runner, mut s, title, job.source.clone())
+            }
+        }
+        .Analyze => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "analyze failed: ${message}")
+                return
+            }
+            if job.req.clone() is .Analyze(r) {
+                let diag = tool_structured(result_by_tag(job, "diag") ?? empty_obj())
+                let params = tool_structured(result_by_tag(job, "params") ?? empty_obj())
+                send_event(mut runner, mut s, .AnalyzeDone(ide_blood.state.AnalyzeDone {
+                    tab: r.tab
+                    rev: r.rev
+                    diagnostics: parse_diags(diag)
+                    lint: parse_lint(diag)
+                    params: parse_params(params)
+                    outline: outline_of(shadow_of(s, r.tab))
+                }))
+            }
+        }
+        .Render => {
+            if job.req.clone() is .Render(r) {
+                if error is .Some(message) {
+                    send_event(mut runner, mut s, .RenderDone(ide_blood.state.RenderDone {
+                        tab: r.tab
+                        seq: r.seq
+                        rev: r.rev
+                        error: .Some(message)
+                    }))
+                    return
+                }
+                let envelope = result_by_tag(job, "render") ?? empty_obj()
+                let preview = parse_preview(envelope)
+                let meta = preview.meta.clone()
+                let w = json_u64(meta, "width")
+                let h = json_u64(meta, "height")
+                let image = upload_png(mut runner, preview.png_base64, w, h, s.ide.preview.image)
+                let params = tool_structured(result_by_tag(job, "params") ?? empty_obj())
+                let diag = json_field(meta, "diagnostics") ?? empty_obj()
+                if image is .None {
+                    send_event(mut runner, mut s, .RenderDone(ide_blood.state.RenderDone {
+                        tab: r.tab
+                        seq: r.seq
+                        rev: r.rev
+                        diagnostics: parse_diags(diag)
+                        lint: parse_lint(diag)
+                        error: .Some("preview PNG decode/upload failed")
+                    }))
+                    return
+                }
+                send_event(mut runner, mut s, .RenderDone(ide_blood.state.RenderDone {
+                    tab: r.tab
+                    seq: r.seq
+                    rev: r.rev
+                    image: image
+                    image_w: w
+                    image_h: h
+                    info: parse_info(meta)
+                    params: parse_params(params)
+                    diagnostics: parse_diags(diag)
+                    lint: parse_lint(diag)
+                }))
+            }
+        }
+        .Catalog => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "catalog failed: ${message}")
+                return
+            }
+            if job.req.clone() is .CatalogList(source) {
+                let structured = tool_structured(result_by_tag(job, "catalog") ?? empty_obj())
+                let entries = parse_catalog(structured, source)
+                // Catalog reset: release the old thumbnail images
+                // before state drops them.
+                for t in s.ide.gallery.thumbs {
+                    release_image(mut runner, t.image)
+                }
+                let ids: Vec<str> = []
+                for e in entries { ids.push(e.id.clone()) }
+                send_event(mut runner, mut s, .CatalogDone(ide_blood.state.CatalogDone {
+                    source: source
+                    entries: move entries
+                }))
+                // Stream every thumbnail on the catalog client
+                // (deduped per generation in route_job).
+                let generation = s.ide.gallery.generation
+                for id in ids {
+                    route_job(mut eng, mut s, mut runner, .CatalogThumb(ide_blood.state.ThumbReq {
+                        entry_id: id
+                        generation: generation
+                    }))
+                }
+            }
+        }
+        .Thumb => {
+            if job.req.clone() is .CatalogThumb(r) {
+                let image: Option<ui.ImageId> = .None
+                if error is .None {
+                    let preview = parse_preview(result_by_tag(job, "render") ?? empty_obj())
+                    image = upload_png(mut runner, preview.png_base64,
+                        json_u64(preview.meta, "width"), json_u64(preview.meta, "height"), .None)
+                }
+                send_event(mut runner, mut s, .ThumbDone(ide_blood.state.ThumbDone {
+                    entry_id: r.entry_id
+                    generation: r.generation
+                    image: image
+                }))
+            }
+        }
+        .Detail => {
+            if job.req.clone() is .CatalogRender(id) {
+                if error is .Some(message) {
+                    send_event(mut runner, mut s, .DetailDone(ide_blood.state.DetailDone {
+                        entry_id: id
+                        error: .Some(message)
+                    }))
+                    return
+                }
+                let preview = parse_preview(result_by_tag(job, "render") ?? empty_obj())
+                let image = upload_png(mut runner, preview.png_base64,
+                    json_u64(preview.meta, "width"), json_u64(preview.meta, "height"),
+                    s.ide.gallery.detail_image)
+                send_event(mut runner, mut s, .DetailDone(ide_blood.state.DetailDone {
+                    entry_id: id
+                    image: image
+                    render_ms: json_f64(preview.meta, "render_ms")
+                    error: if image is .None { .Some("detail PNG decode/upload failed") } else { .None }
+                }))
+            }
+        }
+        .EntrySource => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "open example failed: ${message}")
+                return
+            }
+            let title = if eng.main.doc_title == "" { "example.pf" } else { eng.main.doc_title.clone() }
+            open_source_tab(mut runner, mut s, title, job.source.clone())
+        }
+        .Format => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "format failed: ${message}")
+                return
+            }
+            if job.req.clone() is .Format(tab) {
+                let rev = if s.ide.tab_ix(tab) is .Some(i) { s.ide.tabs[i].rev } else { 0 }
+                send_event(mut runner, mut s, .FormatDone(ide_blood.state.FormatDone {
+                    tab: tab
+                    rev: rev
+                    source: job.source.clone()
+                }))
+            }
+        }
+        .Export => {
+            if error is .Some(message) {
+                send_event(mut runner, mut s, .ExportDone(ide_blood.state.ExportDone {
+                    ok: false
+                    message: "export failed: ${message}"
+                }))
+                return
+            }
+            let structured = tool_structured(result_by_tag(job, "export") ?? empty_obj())
+            send_event(mut runner, mut s, .ExportDone(ide_blood.state.ExportDone {
+                ok: true
+                message: "exported ${json_str(structured, "path")}"
+                checksum: json_str(structured, "frame_hash")
+            }))
+        }
+        .ExportSeq => {
+            if error is .Some(message) {
+                send_event(mut runner, mut s, .ExportDone(ide_blood.state.ExportDone {
+                    ok: false
+                    message: "export sequence failed: ${message}"
+                }))
+                return
+            }
+            let structured = tool_structured(result_by_tag(job, "export") ?? empty_obj())
+            send_event(mut runner, mut s, .ExportDone(ide_blood.state.ExportDone {
+                ok: true
+                message: "exported ${json_u64(structured, "frames_written")} frame(s) to ${json_str(structured, "pattern")}"
+            }))
+        }
+        .UiSync => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "ui sync failed: ${message}")
+            }
+            eng.ui_sync_rev += 1
+            send_event(mut runner, mut s, .UiSyncDone(eng.ui_sync_rev))
+        }
+        .Palettes => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "list_palettes failed: ${message}")
+                return
+            }
+            let structured = tool_structured(result_by_tag(job, "palettes") ?? empty_obj())
+            s.dots = parse_palettes(structured)
+        }
+    }
+}
+
+// --- Routing: outbox requests -> client queues / local answers ---
+
+priv fn queue_job(mut slot: ClientSlot, kind: JobKind, move req: ide_blood.state.EngineRequest) {
+    slot.queue.push(Job { kind: kind, req: move req })
+}
+
+priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move req: ide_blood.state.EngineRequest) needs { ui.WindowHost, std.sys.Process } {
+    match move req {
+        .Hello => {
+            let already = eng.main.current is .Some(j) && j.kind is .Hello
+            for q in eng.main.queue {
+                if q.kind is .Hello { already = true }
+            }
+            if !already { queue_job(mut eng.main, .Hello, .Hello) }
+        }
+        .Analyze(r) => {
+            // Latest-wins: drop queued analyzes for the same tab.
+            let kept: Vec<Job> = []
+            for q in eng.main.queue {
+                if !(q.kind is .Analyze) { kept.push(q.clone()) }
+            }
+            eng.main.queue = move kept
+            queue_job(mut eng.main, .Analyze, .Analyze(r))
+        }
+        .Render(r) => queue_job(mut eng.main, .Render, .Render(r))
+        .CatalogList(source) => queue_job(mut eng.catalog, .Catalog, .CatalogList(source))
+        .CatalogThumb(r) => {
+            if r.generation != eng.thumb_generation {
+                eng.thumb_generation = r.generation
+                eng.thumb_queued = []
+            }
+            let seen = false
+            for id in eng.thumb_queued {
+                if id == r.entry_id { seen = true }
+            }
+            if !seen {
+                eng.thumb_queued.push(r.entry_id.clone())
+                queue_job(mut eng.catalog, .Thumb, .CatalogThumb(r))
+            }
+        }
+        .CatalogRender(id) => {
+            // Latest-wins detail: drop queued detail renders.
+            let kept: Vec<Job> = []
+            for q in eng.catalog.queue {
+                if !(q.kind is .Detail) { kept.push(q.clone()) }
+            }
+            eng.catalog.queue = move kept
+            queue_job(mut eng.catalog, .Detail, .CatalogRender(id))
+        }
+        .EntrySource(id) => queue_job(mut eng.main, .EntrySource, .EntrySource(id))
+        .Complete(r) => send_event(mut runner, mut s, local_complete(s, r))
+        .Hover(r) => send_event(mut runner, mut s, local_hover(s, r, false))
+        .Signature(r) => send_event(mut runner, mut s, local_hover(s, r, true))
+        .Format(tab) => queue_job(mut eng.main, .Format, .Format(tab))
+        .Export(r) => queue_job(mut eng.main, .Export, .Export(r))
+        .ExportSequence(r) => queue_job(mut eng.main, .ExportSeq, .ExportSequence(r))
+        .UiSync(r) => {
+            // Latest-wins: slider drags must not backlog the pipe.
+            let kept: Vec<Job> = []
+            for q in eng.main.queue {
+                if !(q.kind is .UiSync) { kept.push(q.clone()) }
+            }
+            eng.main.queue = move kept
+            queue_job(mut eng.main, .UiSync, .UiSync(r))
+        }
+        .McpStart(port) => {
+            // No HTTP MCP server in the Blood IDE; the stdio proxy
+            // (`--mcp`) is the honest equivalent. Never fake a port.
+            send_event(mut runner, mut s, .McpLabel("MCP stdio proxy: prismforge-ide-blood --mcp"))
+            send_log(mut runner, mut s, "MCP HTTP on port ${port} is not available in the Blood IDE; use --mcp (stdio)")
+        }
+        .McpStop => {
+            send_event(mut runner, mut s, .McpLabel("MCP off"))
+        }
+        .Restart => {
+            shutdown_slot(mut eng.main)
+            shutdown_slot(mut eng.catalog)
+            eng.main = ClientSlot {}
+            eng.catalog = ClientSlot { doc_title: "catalog" }
+            eng.thumb_queued = []
+            queue_job(mut eng.main, .Hello, .Hello)
+            send_log(mut runner, mut s, "engine restarting")
+        }
+        .Shutdown => {
+            eng.quit = true
+        }
+    }
+}
+
+priv fn shutdown_client(move c: McpClient) needs { std.sys.Process } {
+    // Graceful: stdin EOF ends the server; wait, then reap. A wedged
+    // child is aborted rather than hanging the IDE exit.
+    c.close_stdin()
+    if c.wait_within(2_000_000_000) {
+        let _ = (try McpClient.close(move c)).ok()
+    } else {
+        McpClient.abort(move c)
+    }
+}
+
+priv fn shutdown_slot(mut slot: ClientSlot) needs { std.sys.Process } {
+    let taken = std.mem.replace<Option<McpClient>>(mut slot.client, .None)
+    if move taken is .Some(c) {
+        shutdown_client(move c)
+    }
+    slot.queue = []
+    slot.current = .None
+}
+
+// --- Slot pump: spawn, send, poll, advance ---
+
+priv enum Poll {
+    Pending
+    Answered(std.json.Value)
+    Dead(str)
+}
+
+priv fn poll_client(mut c: McpClient) -> Poll {
+    try {
+        if c.poll_response()? is .Some(result) {
+            Poll.Answered(result)
+        } else {
+            Poll.Pending
+        }
+    } catch {
+        McpEof {} => Poll.Dead("engine closed its stdout (exited or crashed)"),
+        McpError { code, message } => Poll.Dead("MCP error ${code}: ${message}"),
+        McpProtocol { message } => Poll.Dead(message),
+        _ => Poll.Dead("engine transport failed"),
+    }
+}
+
+priv fn kill_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, catalog: bool, why: str) needs { ui.WindowHost, std.sys.Process } {
+    if catalog {
+        shutdown_slot(mut eng.catalog)
+        eng.catalog.dead = true
+        send_log(mut runner, mut s, "catalog engine died: ${why}")
+    } else {
+        shutdown_slot(mut eng.main)
+        eng.main.dead = true
+        send_event(mut runner, mut s, .Died(why))
+    }
+}
+
+priv fn ensure_client(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, catalog: bool) -> bool needs { ui.WindowHost, std.sys.Process } {
+    let has_client = if catalog { eng.catalog.client is .Some(_) } else { eng.main.client is .Some(_) }
+    if has_client { return true }
+    let dead = if catalog { eng.catalog.dead } else { eng.main.dead }
+    if dead { return false }
+    let queued = if catalog {
+        eng.catalog.queue.len() > 0 || eng.catalog.current is .Some(_)
+    } else {
+        eng.main.queue.len() > 0 || eng.main.current is .Some(_)
+    }
+    if !queued { return false }
+    let spawned = try {
+        McpClient.spawn(McpSpawn { program: eng.program.clone() })?
+    } catch {
+        _ => {
+            kill_slot(mut eng, mut s, mut runner, catalog,
+                "could not spawn `${eng.program} mcp` (set ${ENGINE_ENV} or put prismforge on PATH)")
+            return false
+        },
+    }
+    if catalog {
+        eng.catalog.client = .Some(move spawned)
+        // Catalog handshake first, then palettes for gallery dots.
+        let front: Vec<Job> = []
+        front.push(Job { kind: .Hello, req: .Hello })
+        front.push(Job { kind: .Palettes, req: .Hello })
+        for q in eng.catalog.queue { front.push(q.clone()) }
+        eng.catalog.queue = move front
+    } else {
+        eng.main.client = .Some(move spawned)
+        let has_hello = eng.main.current is .Some(j) && j.kind is .Hello
+        for q in eng.main.queue {
+            if q.kind is .Hello { has_hello = true }
+        }
+        if !has_hello {
+            let front: Vec<Job> = []
+            front.push(Job { kind: .Hello, req: .Hello })
+            for q in eng.main.queue { front.push(q.clone()) }
+            eng.main.queue = move front
+        }
+    }
+    true
+}
+
+priv fn take_current(mut eng: Engine, catalog: bool) -> Option<Job> {
+    if catalog {
+        std.mem.replace<Option<Job>>(mut eng.catalog.current, .None)
+    } else {
+        std.mem.replace<Option<Job>>(mut eng.main.current, .None)
+    }
+}
+
+priv fn put_current(mut eng: Engine, catalog: bool, move job: Job) {
+    if catalog {
+        eng.catalog.current = .Some(move job)
+    } else {
+        eng.main.current = .Some(move job)
+    }
+}
+
+priv fn take_client(mut eng: Engine, catalog: bool) -> Option<McpClient> {
+    if catalog {
+        std.mem.replace<Option<McpClient>>(mut eng.catalog.client, .None)
+    } else {
+        std.mem.replace<Option<McpClient>>(mut eng.main.client, .None)
+    }
+}
+
+priv fn put_client(mut eng: Engine, catalog: bool, move client: McpClient) {
+    if catalog {
+        eng.catalog.client = .Some(move client)
+    } else {
+        eng.main.client = .Some(move client)
+    }
+}
+
+priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, catalog: bool) needs { ui.WindowHost, std.sys.Process } {
+    if !ensure_client(mut eng, mut s, mut runner, catalog) { return }
+    let progress = true
+    while progress {
+        progress = false
+        // Resume the current job, or start the next queued one.
+        let job = match move take_current(mut eng, catalog) {
+            .Some(resumed) => resumed
+            .None => {
+                let next: Option<Job> = if catalog {
+                    if eng.catalog.queue.len() > 0 { eng.catalog.queue.try_remove(0) } else { .None }
+                } else if eng.main.queue.len() > 0 {
+                    eng.main.queue.try_remove(0)
+                } else { .None }
+                match move next {
+                    .None => return
+                    .Some(started) => {
+                        let started = move started
+                        if catalog {
+                            build_actions(s, mut eng, true, mut started)
+                        } else {
+                            build_actions(s, mut eng, false, mut started)
+                        }
+                        move started
+                    }
+                }
+            }
+        }
+        if job.actions.len() == 0 {
+            finish_job(mut eng, mut s, mut runner, move job, .None)
+            progress = true
+            continue
+        }
+        let call = job.actions[job.action_ix].clone()
+        let client = match move take_client(mut eng, catalog) {
+            .Some(c) => c
+            .None => return
+        }
+        // Send the current action if not yet sent, then flush.
+        let dead_why: Option<str> = .None
+        if !job.sent {
+            let sent_ok = try {
+                if call.tag == "init" {
+                    let _ = client.send_initialize(VERSION)?
+                } else {
+                    let _ = client.send_tool(call.name, call.args.clone())?
+                }
+                true
+            } catch {
+                _ => false,
+            }
+            if sent_ok {
+                job.sent = true
+            } else {
+                dead_why = .Some("could not queue MCP request ${call.name}")
+            }
+        }
+        if dead_why is .None {
+            let flushed = try {
+                let _ = client.flush_tx()?
+                true
+            } catch {
+                _ => false,
+            }
+            if !flushed {
+                dead_why = .Some("engine pipe write failed")
+            }
+        }
+        if dead_why is .Some(why) {
+            put_client(mut eng, catalog, move client)
+            kill_slot(mut eng, mut s, mut runner, catalog, why)
+            return
+        }
+        match poll_client(mut client) {
+            .Pending => {
+                put_client(mut eng, catalog, move client)
+                put_current(mut eng, catalog, move job)
+                return
+            }
+            .Dead(why) => {
+                put_client(mut eng, catalog, move client)
+                kill_slot(mut eng, mut s, mut runner, catalog, why)
+                return
+            }
+            .Answered(result) => {
+                progress = true
+                // Tool-level failure finishes the job with an error;
+                // the pipe stays usable (ids are not desynced). Force
+                // a source/backend re-sync on the next job.
+                if call.tag != "init" && !tool_ok(result) {
+                    put_client(mut eng, catalog, move client)
+                    if catalog {
+                        eng.catalog.doc_source = ""
+                        eng.catalog.backend = ""
+                    } else {
+                        eng.main.doc_source = ""
+                        eng.main.backend = ""
+                    }
+                    finish_job(mut eng, mut s, mut runner, move job, .Some(tool_error_text(result)))
+                    continue
+                }
+                if call.tag == "init" {
+                    client.send_notify("notifications/initialized", empty_obj())
+                    let _ = try { client.flush_tx()? } catch { _ => false }
+                }
+                if catalog {
+                    mark_synced(mut eng.catalog, mut job, call.clone(), result.clone())
+                } else {
+                    mark_synced(mut eng.main, mut job, call.clone(), result.clone())
+                }
+                put_client(mut eng, catalog, move client)
+                job.results.push(result)
+                job.action_ix += 1
+                job.sent = false
+                if job.action_ix >= job.actions.len() {
+                    finish_job(mut eng, mut s, mut runner, move job, .None)
+                } else {
+                    put_current(mut eng, catalog, move job)
+                }
+            }
+        }
+    }
+}
+
+}
+
+// --- Between-turns pump: outbox, clients, seams, playback ---
+
+priv fn recent_path() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) && home != "" {
+        .Some("${home}/.prismforge-ide-recent")
+    } else {
+        .None
+    }
+}
+
+priv fn load_recent(mut s: RootState) needs { std.sys.Env, std.sys.Fs } {
+    if recent_path() is .Some(path) {
+        let text = try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            _ => "",
+        }
+        let recent: Vec<str> = []
+        for line in split_lines(text) {
+            if line != "" && recent.len() < ide_blood.state.RECENT_CAP {
+                recent.push(line.clone())
+            }
+        }
+        if recent.len() > 0 {
+            s.ide.project.recent = move recent
+        }
+    }
+}
+
+priv fn save_recent(s: RootState) needs { std.sys.Env, std.sys.Fs } {
+    if recent_path() is .Some(path) {
+        let text: str = ""
+        for p in s.ide.project.recent {
+            text.push(p.clone())
+            text.push_byte('\n')
+        }
+        let bytes: Vec<u8> = []
+        for i in 0..text.len() { bytes.push(text.byte(i)) }
+        let _ = try { std.sys.Fs.write(path, move bytes)? } catch { _ => {} }
+    }
+}
+
+priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() { bytes.push(text.byte(i)) }
+    try {
+        std.sys.Fs.write(path, move bytes)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+/// Drain state seams that need the doc/Fs layer (pending_file,
+/// pending_completion, pending edits/goto/mcp-source). Honest gaps:
+/// SharedDocument has no text-edit or caret-read API, so pending
+/// edits cannot be applied to the pane; they are logged once and
+/// cleared so the UI never wedges on a seam it cannot honour.
+priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if s.ide.pending_file is .Some(action) {
+        match action.clone() {
+            .New => {
+                let id = s.ide.next_tab_id
+                if make_tab(id, "untitled-${id}.pf", .None, STARTER_SOURCE, STARTER_SOURCE) is .Some(tab) {
+                    send_msg(mut runner, mut s, .Ide(.Tab(.Opened(move tab))))
+                }
+            }
+            .Open(path) => {
+                let text = try {
+                    std.sys.Fs.read_text(path.clone())?
+                } catch {
+                    _ => "",
+                }
+                if text == "" {
+                    send_log(mut runner, mut s, "could not open ${path}")
+                } else {
+                    let id = s.ide.next_tab_id
+                    if make_tab(id, basename(path), .Some(path.clone()), text.clone(), text) is .Some(tab) {
+                        send_msg(mut runner, mut s, .Ide(.Tab(.Opened(move tab))))
+                        // SavedMsg records path + recent without
+                        // marking the fresh tab dirty.
+                        let rev = if s.ide.tab_ix(id) is .Some(i) { s.ide.tabs[i].rev } else { 0 }
+                        send_msg(mut runner, mut s, .Ide(.Tab(.Saved(ide_blood.state.SavedMsg {
+                            tab: id, rev: rev, path: path.clone()
+                        }))))
+                        save_recent(s)
+                    }
+                }
+            }
+            .Save => {
+                if active_ix(s) is .Some(i) {
+                    if s.ide.tabs[i].path is .Some(path) {
+                        let shadow = s.ide.tabs[i].shadow_source.clone()
+                        let tab = s.ide.tabs[i].id
+                        let rev = s.ide.tabs[i].rev
+                        if shadow == "" {
+                            send_log(mut runner, mut s, "save: document text not synced yet, nothing written")
+                        } else if write_text_file(path.clone(), shadow) {
+                            send_msg(mut runner, mut s, .Ide(.Tab(.Saved(ide_blood.state.SavedMsg {
+                                tab: tab, rev: rev, path: path.clone()
+                            }))))
+                            save_recent(s)
+                        } else {
+                            send_log(mut runner, mut s, "could not write ${path}")
+                        }
+                    }
+                }
+            }
+            .SaveAs(path) => {
+                if active_ix(s) is .Some(i) {
+                    let shadow = s.ide.tabs[i].shadow_source.clone()
+                    let tab = s.ide.tabs[i].id
+                    let rev = s.ide.tabs[i].rev
+                    if shadow == "" {
+                        send_log(mut runner, mut s, "save: document text not synced yet, nothing written")
+                    } else if write_text_file(path.clone(), shadow) {
+                        send_msg(mut runner, mut s, .Ide(.Tab(.Saved(ide_blood.state.SavedMsg {
+                            tab: tab, rev: rev, path: path.clone()
+                        }))))
+                        send_msg(mut runner, mut s, .Ide(.Tab(.Renamed(ide_blood.state.RenamedMsg {
+                            tab: tab, title: basename(path)
+                        }))))
+                        save_recent(s)
+                    } else {
+                        send_log(mut runner, mut s, "could not write ${path}")
+                    }
+                }
+            }
+            .OpenExample(name) => {
+                route_job(mut eng, mut s, mut runner, .EntrySource(name))
+            }
+        }
+        send_msg(mut runner, mut s, .Ide(.File(.FileDone)))
+    }
+    if s.ide.pending_completion {
+        s.ide.pending_completion = false
+        // No caret readout in pkg/ui: complete at the shadow's end.
+        let shadow = shadow_of(s, s.ide.active)
+        let rev = if active_ix(s) is .Some(i) { s.ide.tabs[i].rev } else { 0 }
+        send_event(mut runner, mut s, local_complete(s, ide_blood.state.CaretReq {
+            tab: s.ide.active, rev: rev, offset: shadow.len()
+        }))
+    }
+    let has_pending_doc = s.ide.pending_edit is .Some(_)
+        || s.ide.pending_edits.len() > 0
+        || s.ide.pending_goto is .Some(_)
+        || s.ide.pending_mcp_source is .Some(_)
+    if has_pending_doc {
+        if !eng.edit_gap_warned {
+            eng.edit_gap_warned = true
+            send_log(mut runner, mut s,
+                "editor document edits cannot be applied yet (pkg/ui SharedDocument has no text API); preview renders the last synced source")
+        }
+        send_msg(mut runner, mut s, .Ide(.Editor(.PendingApplied)))
+    }
+}
+
+priv fn pump_playback(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost } {
+    if !s.ide.preview.playing {
+        eng.was_playing = false
+        return
+    }
+    let frames: u64 = 0
+    let fps: u64 = 30
+    if active_ix(s) is .Some(i) {
+        if s.ide.tabs[i].info is .Some(info) {
+            frames = info.frames
+            if info.fps > 0 { fps = info.fps }
+        }
+    }
+    if frames <= 1 { return }
+    let now = runner.now_ns()
+    if now == 0 { return }
+    if !eng.was_playing {
+        eng.was_playing = true
+        eng.play_start_ns = now
+        eng.play_start_frame = s.ide.preview.frame
+        return
+    }
+    let elapsed_frames = (now - eng.play_start_ns) * fps / 1_000_000_000
+    let frame = (eng.play_start_frame + elapsed_frames) % frames
+    if frame != s.ide.preview.frame {
+        send_msg(mut runner, mut s, .Ide(.Preview(.FrameAdvance(frame))))
+    }
+}
+
+priv fn pump_engine(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // Drain the outbox FIFO into client queues / local answers.
+    let reqs = s.ide.engine.outbox.clone()
+    s.ide.engine.outbox.clear()
+    for req in reqs {
+        route_job(mut eng, mut s, mut runner, req.clone())
+    }
+    pump_seams(mut eng, mut s, mut runner)
+    pump_slot(mut eng, mut s, mut runner, false)
+    pump_slot(mut eng, mut s, mut runner, true)
+    pump_playback(mut eng, mut s, mut runner)
+    // Jobs finished above may have queued more requests (Hello ->
+    // CatalogList + Render, CatalogDone -> thumbs): drain once more
+    // so a turn never ends with unrouted work sitting in the outbox.
+    let more = s.ide.engine.outbox.clone()
+    s.ide.engine.outbox.clear()
+    for req in more {
+        route_job(mut eng, mut s, mut runner, req.clone())
+    }
+    pump_slot(mut eng, mut s, mut runner, false)
+    pump_slot(mut eng, mut s, mut runner, true)
+}
+
+priv fn engine_busy(eng: Engine, s: RootState) -> bool {
+    eng.main.current is .Some(_) || eng.main.queue.len() > 0
+        || eng.catalog.current is .Some(_) || eng.catalog.queue.len() > 0
+        || s.ide.engine.debounce_armed || s.ide.preview.playing
+}
+
+// ---------------------------------------------------------------------------
+// Window loop (ui.app.Runner)
+// ---------------------------------------------------------------------------
+
+priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let s = root_new()
+    apply_scene(mut s, scene)
+    load_recent(mut s)
+    let eng = Engine { program: engine_program() }
+    eng.catalog.doc_title = "catalog"
+    let runner = ui.app.Runner.open<ui.app.Main, RootMsg>()
+    let opened = false
+    let exit_code: u8 = 0
+    loop {
+        // 16ms tick while engine/playback/debounce work is in flight,
+        // 500ms idle heartbeat otherwise (Shell.every redeclared per
+        // turn, so the interval follows the load).
+        let tick_ms: u64 = if engine_busy(eng, s) { 16 } else { 500 }
+        let w = win_w.to_f32()
+        let h = win_h.to_f32()
+        let alive = runner.next(mut s,
+            |_state, mut sh| {
+                sh.window(ui.app.MAIN, "PrismForge IDE", w, h)
+                sh.on_close(.Ide(.CloseRequested))
+                sh.on_change(|info| .Ide(.Chrome(.WindowChanged(ide_blood.state.WindowInfoMsg {
+                    w: info.w, h: info.h, scale: info.scale, focused: info.focused
+                }))))
+                sh.every("engine-tick", std.time.millis(tick_ms), .Tick)
+            },
+            |_id, state, mut v| root_draw(state, mut v),
+            on)
+        if runner.is_open(ui.app.MAIN) {
+            opened = true
+        }
+        if !opened && runner.has_open_error(ui.app.MAIN) {
+            // No renderer/window: honest exit 2, never a placeholder.
+            exit_code = 2
+            break
+        }
+        pump_engine(mut eng, mut s, mut runner)
+        if headless && s.ide.confirm_quit {
+            // Headless script cannot answer the confirm bar.
+            runner.request_quit()
+        }
+        if eng.quit {
+            runner.request_quit()
+        }
+        if !alive {
+            break
+        }
+    }
+    if !opened {
+        exit_code = 2
+    }
+    // Release uploaded images, then stop both engines gracefully
+    // (close_stdin + wait, abort if wedged).
+    release_image(mut runner, s.ide.preview.image)
+    release_image(mut runner, s.ide.gallery.detail_image)
+    for t in s.ide.gallery.thumbs {
+        release_image(mut runner, t.image)
+    }
+    shutdown_slot(mut eng.main)
+    shutdown_slot(mut eng.catalog)
+    runner.close()
+    exit_code
+}
+
+// ---------------------------------------------------------------------------
+// CLI parity with the Rune IDE (prismforge-ide)
+// ---------------------------------------------------------------------------
+
+/// `Eq` only, never `Copy`: variants carry `str`.
 @derive(Eq) priv enum Mode {
-    Run
+    Run { path: str, scene: str, frames: u64, win_w: u64, win_h: u64 }
+    Snap { path: str, scene: str, frames: u64, win_w: u64, win_h: u64 }
     Version
     Help
     Smoke
-    Headless { path: str, frames: u64 }
+    Mcp
+    ListScenes
     Bad
 }
 
-/// Strict flag parsing: exactly one mode per invocation. `--frames N`
-/// alone is the live-window form (the native shell quits after N
-/// presented frames); with `--headless-render` it bounds the offscreen
-/// script. Anything unrecognised is a usage error, never a silent no-op.
+priv fn scene_known(name: str) -> bool {
+    for scene in SCENES {
+        if scene == name { return true }
+    }
+    false
+}
+
+/// Strict flag parsing: exactly one mode per invocation. Window flags
+/// (`--scene/--size/--frames/--settle/--scale`) combine with the live
+/// window, `--headless-render`, or `--snap`; anything unrecognised is
+/// a usage error (exit 2), never a silent no-op.
 priv fn parse_args(args: Vec<str>) -> Mode {
-    if args.len() == 0 { return .Run }
     if args.len() == 1 {
         if args[0] == "--version" || args[0] == "-V" { return .Version }
         if args[0] == "--help" || args[0] == "-h" { return .Help }
         if args[0] == "--smoke" { return .Smoke }
-        return .Bad
+        if args[0] == "--mcp" { return .Mcp }
+        if args[0] == "--list-scenes" { return .ListScenes }
     }
     let path = ""
+    let snap = false
+    let scene = "script"
     let frames: u64 = 20
     let seen_frames = false
+    let settle = false
+    let win_w: u64 = 1600
+    let win_h: u64 = 1000
     let i: u64 = 0
     while i < args.len() {
-        if args[i] == "--headless-render" {
+        if args[i] == "--headless-render" || args[i] == "--snap" {
             if path != "" || i + 1 >= args.len() { return .Bad }
+            snap = args[i] == "--snap"
             path = args[i + 1].clone()
             if path == "" { return .Bad }
+            i += 2
+        } else if args[i] == "--scene" {
+            if i + 1 >= args.len() || !scene_known(args[i + 1]) { return .Bad }
+            scene = args[i + 1].clone()
             i += 2
         } else if args[i] == "--frames" {
             if seen_frames || i + 1 >= args.len() { return .Bad }
@@ -824,80 +2759,390 @@ priv fn parse_args(args: Vec<str>) -> Mode {
             frames = parsed.to_u64()
             seen_frames = true
             i += 2
+        } else if args[i] == "--size" {
+            if i + 1 >= args.len() { return .Bad }
+            let spec = args[i + 1].clone()
+            let cut: u64 = 0
+            for k in 0..spec.len() {
+                if spec.byte(k) == 'x' { cut = k }
+            }
+            if cut == 0 { return .Bad }
+            let w = std.num.parse_i64(str_range(spec, 0, cut)) ?? 0
+            let h = std.num.parse_i64(str_range(spec, cut + 1, spec.len())) ?? 0
+            if w < 320 || w > 7680 || h < 240 || h > 4320 { return .Bad }
+            win_w = w.to_u64()
+            win_h = h.to_u64()
+            i += 2
+        } else if args[i] == "--settle" {
+            settle = true
+            i += 1
+        } else if args[i] == "--scale" {
+            // Rune accepts a backing scale; the Blood shell renders at
+            // the window size, so only 1 is honest here.
+            if i + 1 >= args.len() { return .Bad }
+            let scale = std.num.parse_f64(args[i + 1]) ?? 0.0
+            if scale != 1.0 { return .Bad }
+            i += 2
         } else {
             return .Bad
         }
     }
-    if path != "" { return .Headless { path: move path, frames: frames } }
-    if seen_frames { return .Run }
-    .Bad
+    if settle && !seen_frames {
+        frames = 90
+    }
+    if snap {
+        return .Snap { path: move path, scene: move scene, frames: frames, win_w: win_w, win_h: win_h }
+    }
+    .Run { path: move path, scene: move scene, frames: frames, win_w: win_w, win_h: win_h }
 }
 
 priv fn print_out(text: str) -> bool needs { std.sys.Stdio } {
     (try std.sys.Stdio.write_out(text)).is_ok()
 }
 
-priv fn run_window() -> u8 needs { ui.WindowHost } {
-    ui.run("PrismForge", ide_blood.theme.WINDOW_START_W, ide_blood.theme.WINDOW_START_H,
-        root_new(), draw, on)
+// --- --smoke: real engine round-trip, Rune report shape ---
+
+priv struct SmokeFail {
+    message: str
 }
 
-priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, ui.WindowHost } {
+priv fn smoke_tool(mut c: McpClient, name: str, args: std.json.Value) -> std.json.Value fails { SmokeFail } {
+    try {
+        c.call_tool(name, args)?
+    } catch {
+        McpToolError { message } => fail SmokeFail { message: "${name}: ${message}" },
+        _ => fail SmokeFail { message: "${name}: engine call failed" },
+    }
+}
+
+priv fn smoke_inner(program: str) -> str fails { SmokeFail } needs { std.sys.Process } {
+    let client = try {
+        McpClient.spawn(McpSpawn { program: program.clone() })?
+    } catch {
+        _ => fail SmokeFail {
+            message: "could not spawn `${program} mcp` (set ${ENGINE_ENV} or put prismforge on PATH)"
+        },
+    }
+    let report = try {
+        let _ = client.initialize(VERSION)?
+        let generators = smoke_tool(mut client, "list_generators", empty_obj())?
+        let palettes = smoke_tool(mut client, "list_palettes", empty_obj())?
+        let params = smoke_tool(mut client, "list_params", empty_obj())?
+        let preview = try {
+            client.render_preview(.Some(640), .Some(360), .None)?
+        } catch {
+            McpToolError { message } => fail SmokeFail { message: "render_preview: ${message}" },
+            _ => fail SmokeFail { message: "render_preview: engine call failed" },
+        }
+        let w = json_u64(preview.meta, "width")
+        let h = json_u64(preview.meta, "height")
+        if w != 640 || h != 360 {
+            fail SmokeFail { message: "render_preview: expected 640x360, got ${w}x${h}" }
+        }
+        if preview.png_base64 == "" {
+            fail SmokeFail { message: "render_preview: no PNG image content" }
+        }
+        let hash = json_str(preview.meta, "frame_hash")
+        let short_hash = str_range(hash, 0, if hash.len() > 12 { 12 } else { hash.len() })
+        let param_list = json_field(params, "params") ?? empty_obj()
+        "smoke ok: preview ${w}x${h}, ${json_len(param_list)} params, ${json_u64(generators, "total")} generator examples, ${json_u64(palettes, "count")} palettes, hash ${short_hash}\n"
+    } catch {
+        SmokeFail { message } => {
+            shutdown_client(move client)
+            fail SmokeFail { message: message }
+        },
+        _ => {
+            shutdown_client(move client)
+            fail SmokeFail { message: "engine handshake failed" }
+        },
+    }
+    shutdown_client(move client)
+    report
+}
+
+priv fn run_smoke() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let program = engine_program()
+    let report = try {
+        smoke_inner(program)?
+    } catch {
+        SmokeFail { message } => {
+            std.sys.Stdio.eprintln("smoke failed: ${message}")
+            return 1
+        },
+    }
+    if print_out(report) { 0 } else { 1 }
+}
+
+// --- --mcp: stdio proxy to a spawned `prismforge mcp` ---
+// Request/response forwarding: each inbound line goes to the child;
+// lines carrying a JSON-RPC id wait for the child's response line,
+// notifications just drain whatever is ready. That is the shape MCP
+// stdio clients (and .github/scripts/mcp-smoke.py) actually use.
+
+priv fn run_mcp_proxy() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let program = engine_program()
+    let client = try {
+        McpClient.spawn(McpSpawn { program: program.clone() })?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("mcp failed: could not spawn `${program} mcp` (set ${ENGINE_ENV} or put prismforge on PATH)")
+            return 1
+        },
+    }
+    let inbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    let eof = false
+    while !eof {
+        // Extract and forward every complete inbound line.
+        let line_ready = true
+        while line_ready {
+            line_ready = false
+            let view: [u8] = inbox.view_of()
+            for i in 0..view.len() {
+                if view[i] == '\n' {
+                    let line = (try inbox.to_str_range(0, i)).ok() ?? ""
+                    inbox.consume(i + 1)
+                    line_ready = true
+                    if line != "" {
+                        if !proxy_forward(mut client, line) {
+                            shutdown_client(move client)
+                            return 1
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n = try {
+            std.sys.Stdio.read_in(mut chunk)?
+        } catch {
+            _ => {
+                shutdown_client(move client)
+                return 1
+            },
+        }
+        if n == 0 {
+            eof = true
+            // Forward a trailing partial line, if any.
+            if inbox.len() > 0 {
+                let line = (try inbox.to_str_range(0, inbox.len())).ok() ?? ""
+                inbox.clear()
+                if line != "" && !proxy_forward(mut client, line) {
+                    shutdown_client(move client)
+                    return 1
+                }
+            }
+        } else {
+            inbox.push_bytes(chunk.view_of())
+        }
+    }
+    // Stdin EOF: close the child's stdin and drain its last output.
+    client.close_stdin()
+    let draining = true
+    while draining {
+        let line = try {
+            client.poll_raw_line_within(5_000_000_000)?
+        } catch {
+            _ => .None,
+        }
+        match move line {
+            .Some(text) => {
+                if !print_out("${text}\n") {
+                    draining = false
+                }
+            }
+            .None => draining = false,
+        }
+    }
+    shutdown_client(move client)
+    0
+}
+
+priv fn proxy_forward(mut client: McpClient, line: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    client.send_raw_line(line)
+    let flushed = try {
+        client.flush_tx()?
+    } catch {
+        _ => false,
+    }
+    if !flushed {
+        // Pipe full: drain one response, then retry the flush once.
+        if !proxy_drain(mut client, 5_000_000_000) { return false }
+        let retry = try {
+            client.flush_tx()?
+        } catch {
+            _ => false,
+        }
+        if !retry { return false }
+    }
+    if line.contains("\"id\"") {
+        // Request: wait for the response line (renders can take a
+        // while; the child's own timeout discipline applies).
+        if !proxy_drain(mut client, 120_000_000_000) { return false }
+    }
+    // Drain anything else already ready (notifications, extra lines).
+    let extra = true
+    while extra {
+        extra = proxy_drain(mut client, 0)
+    }
+    true
+}
+
+/// Write one child line to stdout. False = nothing arrived / EOF /
+/// write failed (caller decides whether that is fatal).
+priv fn proxy_drain(mut client: McpClient, timeout_ns: u64) -> bool needs { std.sys.Stdio } {
+    let line = try {
+        client.poll_raw_line_within(timeout_ns)?
+    } catch {
+        _ => .None,
+    }
+    match move line {
+        .Some(text) => print_out("${text}\n")
+        .None => false,
+    }
+}
+
+// --- --snap: re-exec as --headless-render with the scene preset ---
+// The native shell only honours --headless-render/--frames from argv,
+// so the Rune spelling is translated by re-execing this binary; the
+// PNG is the same real offscreen frame either way.
+
+priv fn run_snap(path: str, scene: str, frames: u64, win_w: u64, win_h: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let self_path = try {
+        std.sys.Process.self_path()?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("snap failed: could not resolve own executable path")
+            return 1
+        },
+    }
+    let cmd: std.sys.Command = std.sys.command(self_path)
+    std.sys.arg(mut cmd, "--headless-render")
+    std.sys.arg(mut cmd, path)
+    std.sys.arg(mut cmd, "--frames")
+    std.sys.arg(mut cmd, "${frames}")
+    std.sys.arg(mut cmd, "--scene")
+    std.sys.arg(mut cmd, scene)
+    std.sys.arg(mut cmd, "--size")
+    std.sys.arg(mut cmd, "${win_w}x${win_h}")
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("snap failed: could not re-exec ${self_path}")
+            return 1
+        },
+    }
+    child.close_stdin()
+    let output = try {
+        std.sys.IoChild.close(move child)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("snap failed: headless render child failed")
+            return 1
+        },
+    }
+    if output.stdout != "" {
+        let _ = print_out(output.stdout)
+    }
+    if output.stderr != "" {
+        std.sys.Stdio.eprintln(output.stderr)
+    }
+    match output.status {
+        .Code { code } => code
+        .Signal { number } => { let _ = number; 1 }
+        .Unknown => 1,
+    }
+}
+
+priv fn help_text() -> str {
+    "PrismForge IDE (Blood) ${VERSION} — native editor for PrismScript and the design library\n\nUsage: prismforge-ide-blood [--smoke | --version | --help | --mcp | --list-scenes |\n                             --snap <path> [--scene <name>] [--size WxH] [--settle] |\n                             --headless-render <path> [--frames N] [--scene <name>]]\n\nWith no arguments, opens the IDE window: PrismScript editor, multi-tab\nediting, live preview with parameter sliders, animation timeline, the\n100 generator-example browser with engine-rendered thumbnails,\nproblems/IR/profile/export panels and a command palette (Ctrl+P).\nThe engine is a `prismforge mcp` stdio subprocess (override the\nprogram with ${ENGINE_ENV}).\n\n  --smoke            headless check: spawn the engine, list generators\n                     and palettes, render a 640x360 preview, print a\n                     report, exit 0 (exit 1 when the engine is missing)\n  --mcp              headless MCP server over stdio (JSON-RPC 2.0),\n                     proxied to a spawned `prismforge mcp`\n  --list-scenes      list headless scene presets\n  --snap <path>      render a scene offscreen to PNG (Rune spelling)\n  --scene <name>     scene preset: script, generators, problems,\n                     animation, command, ir\n  --size WxH         window size (default 1600x1000)\n  --settle           longer headless frame budget for --snap\n  --scale 1          backing scale (only 1 in the Blood shell)\n  --headless-render <path>  render offscreen through the native GPU,\n                     write PNG to <path>, exit\n  --frames N         presented-frame budget (default 20); alone, quit\n                     the live window after N frames\n  --version          print version and exit\n  --help             print this help and exit\n"
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
     match parse_args(std.os.args()) {
-        .Version => if print_out("prismforge ide-blood ${VERSION}\n") { 0 } else { 1 }
-        .Help => if print_out("prismforge ide-blood ${VERSION} — PrismForge IDE (Blood)\n\nUsage: ide-blood [--version | --help | --smoke | --headless-render <path> [--frames N]]\n  (no args)              open the IDE window; engine = `${ENGINE_CMD}` stdio subprocess\n  --version              print version and exit\n  --help                 print this help and exit\n  --smoke                print a smoke line and exit (no window, for CI)\n  --headless-render <p>  render offscreen through the native GPU, write PNG to <p>, exit\n  --frames N             presented-frame budget for --headless-render (default 20);\n                         alone, quit the live window after N frames\n") { 0 } else { 1 }
-        .Smoke => if print_out("ide-blood smoke ok ${VERSION} engine=${ENGINE_CMD} transport=stdio\n") { 0 } else { 1 }
-        .Bad => { std.sys.Stdio.eprintln("ide-blood: unknown argument (try --help)"); 2 }
+        .Version => if print_out("prismforge-ide-blood ${VERSION}\n") { 0 } else { 1 }
+        .Help => if print_out(help_text()) { 0 } else { 1 }
+        .Smoke => run_smoke()
+        .Mcp => run_mcp_proxy()
+        .ListScenes => if print_out("script\ngenerators\nproblems\nanimation\ncommand\nir\n") { 0 } else { 1 }
+        .Bad => { std.sys.Stdio.eprintln("prismforge-ide-blood: unknown argument (try --help)"); 2 }
+        .Snap { path, scene, frames, win_w, win_h } => run_snap(path, scene, frames, win_w, win_h)
         // The native shell consumes --headless-render/--frames from
         // argv and turns this same window open into an offscreen
-        // render + PNG write + quit (see header). Exit 2 from ui.run
-        // means no renderer/window — reported, never masked.
-        .Headless { path, frames } => {
-            let _ = path
+        // render + PNG write + quit (see header). Exit 2 from the
+        // loop means no renderer/window — reported, never masked.
+        .Run { path, scene, frames, win_w, win_h } => {
             let _ = frames
-            run_window()
+            run_window(scene, win_w, win_h, path != "")
         }
-        .Run => run_window()
     }
 }
 
 // Root wiring (Blood `docs/blood-defaults.md`, "Using a dependency's
-// C service"; `pkg/ui/README.md` first app; `apps/bterm` main): the
-// root package may `provide` a direct dependency's C service in the
-// body of the root `main` when that Dep has `allow_ffi: true` — no
-// own `ffi` block, and `.Unsafe` is never granted in `package.blood`.
-// Declaring `needs { ui.WindowHost }` on `main` instead is refused
-// (`service_wiring`: cannot provide `ui.WindowHost`, package does not
-// declare `.Unsafe`), because an entry-point need is auto-provided
-// against this package's own caps, not through the dependency rule.
+// C service"; `pkg/ui/README.md` first app): the root package may
+// `provide` a direct dependency's C service in the body of the root
+// `main` when that Dep has `allow_ffi: true` — no own `ffi` block,
+// and `.Unsafe` is never granted in `package.blood`.
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemStdio, ui.WindowHost } {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, ui.WindowHost } {
         run_cli()
     }
 }
 
 test "parse_args: no args runs the window" {
-    assert parse_args([]) == .Run
+    assert parse_args([]) == .Run { path: "", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
 }
 
 test "parse_args: flags" {
     assert parse_args(["--version"]) == .Version
     assert parse_args(["-h"]) == .Help
     assert parse_args(["--smoke"]) == .Smoke
+    assert parse_args(["--mcp"]) == .Mcp
+    assert parse_args(["--list-scenes"]) == .ListScenes
     assert parse_args(["--nope"]) == .Bad
     assert parse_args(["--smoke", "--version"]) == .Bad
+    assert parse_args(["--mcp", "--smoke"]) == .Bad
 }
 
-test "parse_args: headless render" {
+test "parse_args: headless render and snap" {
     assert parse_args(["--headless-render", "out.png", "--frames", "20"])
-        == .Headless { path: "out.png", frames: 20 }
+        == .Run { path: "out.png", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
     assert parse_args(["--frames", "5", "--headless-render", "out.png"])
-        == .Headless { path: "out.png", frames: 5 }
+        == .Run { path: "out.png", scene: "script", frames: 5, win_w: 1600, win_h: 1000 }
     assert parse_args(["--headless-render", "out.png"])
-        == .Headless { path: "out.png", frames: 20 }
-    assert parse_args(["--frames", "20"]) == .Run
+        == .Run { path: "out.png", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
+    assert parse_args(["--frames", "20"])
+        == .Run { path: "", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
+    assert parse_args(["--snap", "ide.png", "--scene", "generators", "--size", "1600x1000", "--settle"])
+        == .Snap { path: "ide.png", scene: "generators", frames: 90, win_w: 1600, win_h: 1000 }
+    assert parse_args(["--snap", "ide.png", "--scene", "ir"])
+        == .Snap { path: "ide.png", scene: "ir", frames: 20, win_w: 1600, win_h: 1000 }
+    assert parse_args(["--scene", "animation"])
+        == .Run { path: "", scene: "animation", frames: 20, win_w: 1600, win_h: 1000 }
     assert parse_args(["--headless-render"]) == .Bad
+    assert parse_args(["--snap"]) == .Bad
+    assert parse_args(["--snap", "ide.png", "--scene", "nope"]) == .Bad
     assert parse_args(["--headless-render", "out.png", "--frames", "0"]) == .Bad
     assert parse_args(["--headless-render", "out.png", "--frames", "x"]) == .Bad
     assert parse_args(["--headless-render", "a.png", "--headless-render", "b.png"]) == .Bad
+    assert parse_args(["--size", "1600"]) == .Bad
+    assert parse_args(["--scale", "2"]) == .Bad
+}
+
+test "outline_of finds declarations with offsets" {
+    let source = "scene \"Warp\" {\n    layer main {\n    }\n}\nparam strength: float = 1.6;\n"
+    let outline = outline_of(source)
+    assert outline.len() == 3
+    assert outline[0].name == "Warp"
+    assert outline[1].name == "main"
+    assert outline[2].name == "strength"
+}
+
+test "word_at and hex_rgb" {
+    let (start, word) = word_at("let n = fbm(uv)", 11)
+    assert start == 8
+    assert word == "fbm"
+    assert hex_rgb("#7c5cff") == 0x7c5cff
+    assert hex_rgb("nope") == 0
 }

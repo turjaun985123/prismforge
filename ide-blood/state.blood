@@ -164,6 +164,8 @@ pub struct CompletionItem {
     pub label: str = ""
     pub detail: str = ""
     pub insert: str = ""
+    /// Rune completion row kind column (e.g. "fn"/"param"); "" hides it.
+    pub kind: str = ""
 }
 
 pub struct Completion {
@@ -204,6 +206,12 @@ pub struct Tab {
     /// Mirror of the document revision (see header gap note).
     pub rev: u64 = 0
     pub saved_rev: u64 = 0
+    /// Shadow copy of the document text for find/minimap/outline-count
+    /// logic `update` must do without a `SharedDocument` text accessor.
+    /// Main/doc layer MUST fill it: on tab open (initial source) and on
+    /// every edit via `EditedMsg.source`. Empty = not filled yet; find
+    /// then honestly reports 0 matches instead of guessing.
+    pub shadow_source: str = ""
     pub params: Vec<ParamState> = []
     pub diagnostics: Vec<Diag> = []
     pub lint: Vec<str> = []
@@ -489,6 +497,51 @@ pub struct McpChanged {
     pub status: str = ""
 }
 
+/// In-app file picker (Linux native dialogs are unsupported in pkg/ui;
+/// this is the parity workaround for Rune's native open/save dialogs).
+/// The view lives in sidebar.blood; Fs work stays with main, which
+/// drains `pending_file` and answers with TabMsg.Opened/Saved.
+@derive(Copy, Eq)
+pub enum FilePickerMode { Open, Save, SaveAs }
+
+pub struct FilePicker {
+    pub open: bool = false
+    pub mode: FilePickerMode = .Open
+    pub path: str = ""
+}
+
+/// One Fs action for main to perform (state never does I/O). Main
+/// clears it after acting; `Save` means write the active tab to its
+/// existing path, `SaveAs(path)` write + adopt `path`.
+pub enum FileAction {
+    New
+    Open(str)
+    Save
+    SaveAs(str)
+    OpenExample(str)
+}
+
+/// Global shortcuts (Rune `on_key`), sent by main's `v.key` bindings:
+/// Ctrl+P/S/Shift+S/O/N/F/E/1/2/Space/Enter, F5, Shift+Alt+F.
+/// Ctrl+Space is completion in Rune (play/pause is timeline-scoped,
+/// hence the separate `PlayPause` for the timeline/palette `play`).
+@derive(Copy, Eq)
+pub enum Shortcut {
+    Palette
+    Save
+    SaveAs
+    Open
+    New
+    Find
+    ExportPanel
+    Script
+    Generators
+    Completion
+    PlayPause
+    Render
+    Format
+}
+
 // ---------------------------------------------------------------------------
 // Root state
 // ---------------------------------------------------------------------------
@@ -518,6 +571,15 @@ pub struct IdeState {
     pub problems_rev: u64 = 0
     /// Doc-layer seams (see header): applied, then cleared, outside update.
     pub pending_edit: Option<PendingEdit> = .None
+    /// Batch edits (find replace-all), in application order (reverse
+    /// match order, so earlier offsets stay valid). Doc layer applies
+    /// all, then sends `EditorMsg.PendingApplied`.
+    pub pending_edits: Vec<PendingEdit> = []
+    pub file_picker: FilePicker = FilePicker {}
+    pub pending_file: Option<FileAction> = .None
+    /// Ctrl+Space pressed: main fills the caret offset and answers
+    /// with `EditorMsg.RequestCompletion`, then clears this.
+    pub pending_completion: bool = false
     pub pending_goto: Option<u64> = .None
     pub pending_mcp_source: Option<str> = .None
     /// Dirty-tab close / quit awaiting the user's confirm.
@@ -561,6 +623,8 @@ pub enum Msg {
     /// Engine pipe readable; the main loop drains it, results return as
     /// `Msg.Engine`. Present so the wake has a message to carry.
     EngineReadable
+    Shortcut(Shortcut)
+    File(FileMsg)
     CloseRequested
     ConfirmQuit(bool)
 }
@@ -603,6 +667,7 @@ pub enum EditorMsg {
     CaretMoved(CaretReq)
     RequestCompletion(CaretReq)
     CompletionMove(i64)
+    CompletionSelect(u64)
     CompletionAccept
     CompletionDismiss
     HoverAt(CaretReq)
@@ -614,7 +679,25 @@ pub enum EditorMsg {
     PendingApplied
 }
 
-pub struct EditedMsg { pub tab: u64 = 0, pub rev: u64 = 0 }
+pub struct EditedMsg {
+    pub tab: u64 = 0
+    pub rev: u64 = 0
+    /// Full new document text for the shadow copy; `.None` = unknown
+    /// (shadow left as-is, find/minimap may lag until main fills it).
+    pub source: Option<str> = .None
+}
+
+pub enum FileMsg {
+    New
+    Open
+    Save
+    SaveAs
+    PickerPath(str)
+    PickerConfirm
+    PickerClose
+    /// Main performed `pending_file`; clear the seam.
+    FileDone
+}
 
 pub enum PreviewMsg {
     RenderNow
@@ -655,6 +738,10 @@ pub enum PaletteMsg {
     Close
     SetQuery(str)
     Move(i64)
+    /// Absolute selection from the palette view, which owns the
+    /// filtered count and therefore the wrap arithmetic (Rune wraps
+    /// Down/Up modulo the filtered list; `Move` alone cannot).
+    Select(u64)
     /// Run a command by id (COMMANDS table lives in doc/commands.blood;
     /// update handles the state-only subset, the rest set status/seams).
     Run(str)
@@ -690,6 +777,8 @@ pub fn update(mut s: IdeState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .McpChanged(c) => on_mcp_changed(mut s, move c)
         .Tick => on_tick(mut s)
         .EngineReadable => {}
+        .Shortcut(k) => on_shortcut(mut s, k)
+        .File(m) => on_file(mut s, move m)
         .CloseRequested => on_close_requested(mut s, mut cmds)
         .ConfirmQuit(ok) => {
             s.confirm_quit = false
@@ -709,7 +798,7 @@ priv fn on_chrome(mut s: IdeState, move m: ChromeMsg) {
         .SetBottomTab(t) => { s.chrome.bottom_tab = t; s.chrome.bottom_open = true; queue_ui_sync(mut s) }
         .ToggleBottom => s.chrome.bottom_open = !s.chrome.bottom_open
         .SetAccent(a) => s.chrome.accent = a
-        .EditorFont(f) => s.chrome.editor_font = clamp_f32(f, 10.0, 24.0)
+        .EditorFont(f) => s.chrome.editor_font = clamp_f32(f, 12.0, 15.0)
         .ToggleSettings => s.chrome.settings_open = !s.chrome.settings_open
         .WindowChanged(info) => { s.chrome.window_w = info.w; s.chrome.window_h = info.h }
         // Status-bar MCP label click: surface the full label (Rune behaviour;
@@ -777,12 +866,62 @@ priv fn close_tab(mut s: IdeState, id: u64) {
 }
 
 priv fn push_recent(mut s: IdeState, path: str) {
+    s.project.recent = recent_with(s.project.recent, path)
+    s.explorer_rev += 1
+}
+
+/// Pure recent-list update: `path` first, duplicates dropped, cap
+/// `RECENT_CAP` (12, Rune invariant).
+pub fn recent_with(recent: Vec<str>, path: str) -> Vec<str> {
     let keep: Vec<str> = [path.clone()]
-    for p in s.project.recent {
+    for p in recent {
         if p != path && keep.len() < RECENT_CAP { keep.push(p.clone()) }
     }
-    s.project.recent = move keep
-    s.explorer_rev += 1
+    move keep
+}
+
+/// Wrap `cur + delta` into `0..n` (palette/completion/find cycling).
+/// `n == 0` yields 0; callers check emptiness for status text.
+pub fn wrap_index(cur: u64, delta: i64, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if delta < 0 {
+        if cur == 0 { n - 1 } else { cur - 1 }
+    } else if cur + 1 >= n { 0 } else { cur + 1 }
+}
+
+/// Byte offsets of every non-overlapping exact match of `query` in
+/// `source` (Rune `find_all`: case-sensitive). Empty query = no matches.
+pub fn find_all(source: str, query: str) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    if query == "" || source.len() < query.len() { return move hits }
+    let i: u64 = 0
+    while i + query.len() <= source.len() {
+        let hit = true
+        for k in 0..query.len() {
+            if source.byte(i + k) != query.byte(k) { hit = false; break }
+        }
+        if hit {
+            hits.push(i)
+            i += query.len()
+        } else {
+            i += 1
+        }
+    }
+    move hits
+}
+
+/// Completion capped at `COMPLETION_CAP` (14) with selection clamped
+/// (Rune cap; preserve, don't "fix").
+pub fn capped_completion(c: Completion) -> Completion {
+    let items: Vec<CompletionItem> = []
+    for item in c.items {
+        if items.len() >= COMPLETION_CAP { break }
+        items.push(item.clone())
+    }
+    let selected = if items.len() == 0 || c.selected < items.len() {
+        c.selected
+    } else { items.len() - 1 }
+    Completion { items: move items, selected, replace_start: c.replace_start, rev: c.rev }
 }
 
 priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
@@ -790,6 +929,8 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
         .Edited(e) => {
             if s.tab_ix(e.tab) is .Some(i) {
                 s.tabs[i].rev = e.rev
+                if e.source is .Some(src) { s.tabs[i].shadow_source = src }
+                if e.tab == s.active && s.find.open { recount_find(mut s) }
                 if e.tab == s.active {
                     // Debounce, don't queue: Tick fires the render. During a
                     // render this becomes pending_render at fire time.
@@ -807,9 +948,7 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
             if s.completion is .Some(c) {
                 let n = c.items.len()
                 if n > 0 {
-                    let next = if d < 0 {
-                        if c.selected == 0 { n - 1 } else { c.selected - 1 }
-                    } else if c.selected + 1 >= n { 0 } else { c.selected + 1 }
+                    let next = wrap_index(c.selected, d, n)
                     // Rebuild whole: `..c` spread writes through the
                     // borrowed pattern slot (BorrowedWrite). Clone the
                     // owned fields into a fresh value, then assign it.
@@ -819,6 +958,15 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
                     }
                     s.completion = .Some(move rebuilt)
                 }
+            }
+        }
+        .CompletionSelect(ix) => {
+            if s.completion is .Some(c) && ix < c.items.len() {
+                let rebuilt = Completion {
+                    items: c.items.clone(), selected: ix,
+                    replace_start: c.replace_start, rev: c.rev
+                }
+                s.completion = .Some(move rebuilt)
             }
         }
         .CompletionAccept => {
@@ -853,6 +1001,7 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
         .Format => if s.active != 0 { s.engine.outbox.push(.Format(s.active)) }
         .PendingApplied => {
             s.pending_edit = .None
+            s.pending_edits = []
             s.pending_goto = .None
             s.pending_mcp_source = .None
         }
@@ -980,6 +1129,7 @@ priv fn on_palette(mut s: IdeState, move m: PaletteMsg, mut cmds: ui.Cmds<Msg>) 
             if d < 0 && s.palette.selected > 0 { s.palette.selected -= 1 }
             if d > 0 { s.palette.selected += 1 }
         }
+        .Select(ix) => s.palette.selected = ix
         .Run(id) => {
             s.palette.open = false
             run_command(mut s, id, mut cmds)
@@ -987,21 +1137,31 @@ priv fn on_palette(mut s: IdeState, move m: PaletteMsg, mut cmds: ui.Cmds<Msg>) 
     }
 }
 
-/// State-only subset of the 22 Rune commands; file/dialog commands are seams
-/// for doc/commands.blood + persist.blood (status says so, nothing faked).
+/// The 22 Rune commands (`src/ide_rune/mod.rs` COMMANDS, ids exact;
+/// palette.blood owns titles/hints). File/example commands land on
+/// `pending_file`/`file_picker` for main's Fs layer — nothing faked.
+/// Legacy ids (`go-generators`, `go-script`, `export-image`,
+/// `play-pause`, `quit`) stay as aliases for existing main dispatch;
+/// they are NOT palette rows.
 priv fn run_command(mut s: IdeState, id: str, mut cmds: ui.Cmds<Msg>) {
     if id == "render" { request_render_now(mut s) }
-    else if id == "go-generators" { s.workspace = .Generators; queue_ui_sync(mut s) }
-    else if id == "go-script" { s.workspace = .Script; queue_ui_sync(mut s) }
+    else if id == "new" { on_file(mut s, .New) }
+    else if id == "open" { on_file(mut s, .Open) }
+    else if id == "save" { on_file(mut s, .Save) }
+    else if id == "save-as" { on_file(mut s, .SaveAs) }
+    else if id == "format" { if s.active != 0 { s.engine.outbox.push(.Format(s.active)) } }
+    else if id == "find" { s.find.open = true; recount_find(mut s) }
+    else if id == "generators" || id == "go-generators" {
+        s.workspace = .Generators; queue_ui_sync(mut s)
+    }
+    else if id == "script" || id == "go-script" {
+        s.workspace = .Script; queue_ui_sync(mut s)
+    }
     else if id == "problems" { s.chrome.bottom_tab = .Problems; s.chrome.bottom_open = true }
     else if id == "ir" { s.chrome.bottom_tab = .Ir; s.chrome.bottom_open = true }
     else if id == "profile" { s.chrome.bottom_tab = .Profile; s.chrome.bottom_open = true }
     else if id == "export-panel" { s.chrome.bottom_tab = .Export; s.chrome.bottom_open = true }
-    else if id == "find" { s.find.open = true }
-    else if id == "settings" { s.chrome.settings_open = true }
-    else if id == "format" { if s.active != 0 { s.engine.outbox.push(.Format(s.active)) } }
-    else if id == "play-pause" { s.preview.playing = !s.preview.playing; queue_ui_sync(mut s) }
-    else if id == "export-image" {
+    else if id == "export-png" || id == "export-image" {
         s.export.busy = true
         s.engine.outbox.push(.Export(ExportReq {
             tab: s.active, format: s.export.format, path: s.export.path.clone(),
@@ -1015,33 +1175,166 @@ priv fn run_command(mut s: IdeState, id: str, mut cmds: ui.Cmds<Msg>) {
             path: s.export.sequence_pattern.clone(), quality: s.export.quality, frame: 0
         }))
     }
+    else if id == "play" || id == "play-pause" {
+        s.preview.playing = !s.preview.playing; queue_ui_sync(mut s)
+    }
+    else if id == "settings" { s.chrome.settings_open = true }
+    else if id == "example-warp" { s.pending_file = .Some(.OpenExample("warp")) }
+    else if id == "example-animation" { s.pending_file = .Some(.OpenExample("animation")) }
+    else if id == "example-nebula" { s.pending_file = .Some(.OpenExample("nebula")) }
     else if id == "mcp-start" { s.engine.outbox.push(.McpStart(8765)) }
     else if id == "mcp-stop" { s.engine.outbox.push(.McpStop) }
     else if id == "quit" { on_close_requested(mut s, mut cmds) }
-    else { s.status = "command handled by doc/commands.blood: ${id}" }
+    else { s.status = "unknown command: ${id}" }
+}
+
+/// Rune `on_key` semantics. Main owns the actual `v.key` bindings
+/// (Ctrl arrives as `cmd` in pkg/ui on Linux) and focus moves
+/// (`command-palette-input`, `find-input`).
+priv fn on_shortcut(mut s: IdeState, k: Shortcut) {
+    match k {
+        .Palette => { s.palette.open = true; s.palette.query = ""; s.palette.selected = 0 }
+        .Save => on_file(mut s, .Save)
+        .SaveAs => on_file(mut s, .SaveAs)
+        .Open => on_file(mut s, .Open)
+        .New => on_file(mut s, .New)
+        .Find => {
+            s.find.open = !s.find.open
+            if s.find.open { recount_find(mut s) }
+        }
+        .ExportPanel => { s.chrome.bottom_tab = .Export; s.chrome.bottom_open = true }
+        .Script => { s.workspace = .Script; queue_ui_sync(mut s) }
+        .Generators => { s.workspace = .Generators; queue_ui_sync(mut s) }
+        .Completion => s.pending_completion = true
+        .PlayPause => { s.preview.playing = !s.preview.playing; queue_ui_sync(mut s) }
+        .Render => request_render_now(mut s)
+        .Format => if s.active != 0 { s.engine.outbox.push(.Format(s.active)) }
+    }
+}
+
+/// File intents: state opens the in-app picker or queues
+/// `pending_file`; main performs Fs and answers TabMsg.Opened/Saved
+/// plus `FileMsg.FileDone`.
+priv fn on_file(mut s: IdeState, move m: FileMsg) {
+    match move m {
+        .New => s.pending_file = .Some(.New)
+        .Open => {
+            s.file_picker = FilePicker { open: true, mode: .Open, path: "" }
+        }
+        .Save => {
+            let has_path = if s.active_ix() is .Some(i) {
+                s.tabs[i].path is .Some(_)
+            } else { false }
+            if has_path {
+                s.pending_file = .Some(.Save)
+            } else {
+                // Rune: save on an untitled tab opens the save dialog.
+                let title = if s.active_ix() is .Some(i) { s.tabs[i].title.clone() } else { "" }
+                s.file_picker = FilePicker { open: true, mode: .Save, path: title }
+            }
+        }
+        .SaveAs => {
+            let cur = if s.active_ix() is .Some(i) {
+                if s.tabs[i].path is .Some(path) { path.clone() } else { s.tabs[i].title.clone() }
+            } else { "" }
+            s.file_picker = FilePicker { open: true, mode: .SaveAs, path: cur }
+        }
+        .PickerPath(path) => s.file_picker.path = path
+        .PickerConfirm => {
+            if s.file_picker.path == "" {
+                s.status = "enter a file path"
+                return
+            }
+            let path = s.file_picker.path.clone()
+            s.pending_file = .Some(match s.file_picker.mode {
+                .Open => .Open(path.clone())
+                .Save => .SaveAs(path.clone())
+                .SaveAs => .SaveAs(path)
+            })
+            s.file_picker.open = false
+        }
+        .PickerClose => s.file_picker.open = false
+        .FileDone => s.pending_file = .None
+    }
+}
+
+/// Matches in the active tab's shadow source (empty shadow = main
+/// has not filled it; count stays honestly 0).
+priv fn find_matches(s: IdeState) -> Vec<u64> {
+    if s.active_ix() is .Some(i) {
+        find_all(s.tabs[i].shadow_source, s.find.query)
+    } else {
+        let empty: Vec<u64> = []
+        move empty
+    }
+}
+
+priv fn recount_find(mut s: IdeState) {
+    let n = find_matches(s).len()
+    s.find.match_count = n
+    if s.find.index >= n { s.find.index = 0 }
 }
 
 priv fn on_find(mut s: IdeState, move m: FindMsg) {
     match m {
-        .Open => s.find.open = true
+        .Open => { s.find.open = true; recount_find(mut s) }
         .Close => s.find.open = false
-        .SetQuery(q) => { s.find.query = q; s.find.index = 0 }
+        .SetQuery(q) => {
+            s.find.query = q
+            s.find.index = 0
+            recount_find(mut s)
+        }
         .SetReplace(r) => s.find.replace = r
+        // Compat seam: a doc layer that counts itself may report here;
+        // shadow-based recounts overwrite it on the next edit/query.
         .Counted(n) => {
             s.find.match_count = n
             if s.find.index >= n { s.find.index = 0 }
         }
-        .Next => if s.find.match_count > 0 {
-            s.find.index = if s.find.index + 1 >= s.find.match_count { 0 } else { s.find.index + 1 }
+        .Next => goto_match(mut s, 1)
+        .Prev => goto_match(mut s, -1)
+        .ReplaceCurrent => {
+            let matches = find_matches(s)
+            if matches.len() == 0 { s.status = "no matches"; return }
+            let ix = if s.find.index < matches.len() { s.find.index } else { matches.len() - 1 }
+            s.pending_edit = .Some(PendingEdit {
+                tab: s.active, start: matches[ix], len: s.find.query.len(),
+                text: s.find.replace.clone()
+            })
+            s.status = "replaced match ${ix + 1} of ${matches.len()}"
         }
-        .Prev => if s.find.match_count > 0 {
-            s.find.index = if s.find.index == 0 { s.find.match_count - 1 } else { s.find.index - 1 }
+        .ReplaceAll => {
+            let matches = find_matches(s)
+            if matches.len() == 0 { s.status = "no matches"; return }
+            // Reverse order: applying later edits first keeps every
+            // earlier offset valid in the doc layer.
+            let edits: Vec<PendingEdit> = []
+            let i = matches.len()
+            while i > 0 {
+                i -= 1
+                edits.push(PendingEdit {
+                    tab: s.active, start: matches[i], len: s.find.query.len(),
+                    text: s.find.replace.clone()
+                })
+            }
+            s.pending_edits = move edits
+            s.find.index = 0
+            s.status = "replaced ${matches.len()} occurrence(s)"
         }
-        // Replace needs document offsets: doc layer owns find_all, applies
-        // via pending_edit. Skeleton records intent in status only.
-        .ReplaceCurrent => s.status = "replace current: doc layer seam"
-        .ReplaceAll => s.status = "replace all: doc layer seam"
     }
+}
+
+priv fn goto_match(mut s: IdeState, delta: i64) {
+    let matches = find_matches(s)
+    s.find.match_count = matches.len()
+    if matches.len() == 0 {
+        s.find.index = 0
+        s.status = "no matches"
+        return
+    }
+    s.find.index = wrap_index(s.find.index, delta, matches.len())
+    s.pending_goto = .Some(matches[s.find.index])
+    s.status = "match ${s.find.index + 1} of ${matches.len()}"
 }
 
 priv fn on_tick(mut s: IdeState) {
@@ -1132,7 +1425,7 @@ priv fn on_engine(mut s: IdeState, move e: EngineEvent) {
         }
         .CompleteDone(c) => {
             if s.tab_ix(c.tab) is .Some(i) && s.tabs[i].rev == c.rev && c.tab == s.active {
-                s.completion = .Some(c.completion)
+                s.completion = .Some(capped_completion(c.completion))
             }
         }
         .HoverDone(h) => {
@@ -1144,8 +1437,10 @@ priv fn on_engine(mut s: IdeState, move e: EngineEvent) {
         .FormatDone(f) => {
             if s.tab_ix(f.tab) is .Some(i) && s.tabs[i].rev == f.rev {
                 s.pending_edit = .Some(PendingEdit {
-                    tab: f.tab, start: 0, len: 0, text: f.source
+                    tab: f.tab, start: 0, len: s.tabs[i].shadow_source.len(),
+                    text: f.source.clone()
                 })
+                s.tabs[i].shadow_source = f.source
                 s.status = "formatted"
             }
         }
@@ -1227,7 +1522,8 @@ priv fn on_mcp_changed(mut s: IdeState, move c: McpChanged) {
     if c.source is .Some(src) {
         // Applied as an undoable document edit by the doc layer; the rev
         // bump it causes must not echo back as ui.sync (revision guard).
-        s.pending_mcp_source = .Some(src)
+        s.pending_mcp_source = .Some(src.clone())
+        if s.active_ix() is .Some(i) { s.tabs[i].shadow_source = src }
     }
     if c.status != "" { s.status = c.status }
     s.engine.debounce_armed = true
@@ -1316,4 +1612,87 @@ test "mcp echo at known revision drops" {
     s.engine.mcp_revision = 3
     update(mut s, .McpChanged(McpChanged { revision: 3, workspace: .Some(.Generators) }), mut cmds)
     assert s.workspace is .Script
+}
+
+test "find_all: exact, non-overlapping, empty query" {
+    assert find_all("ababab", "ab").len() == 3
+    assert find_all("aaa", "aa").len() == 1
+    assert find_all("abc", "").len() == 0
+    assert find_all("abc", "abcd").len() == 0
+    let hits = find_all("x = fbm(p); y = fbm(q);", "fbm")
+    assert hits.len() == 2
+    assert hits[0] == 4
+    assert hits[1] == 16
+}
+
+test "wrap_index cycles both ways" {
+    assert wrap_index(0, -1, 22) == 21
+    assert wrap_index(21, 1, 22) == 0
+    assert wrap_index(3, 1, 22) == 4
+    assert wrap_index(0, 1, 0) == 0
+}
+
+test "recent_with dedupes and caps at 12" {
+    let r: Vec<str> = []
+    for i in 0..15u64 { r = recent_with(r, "f${i}.pf") }
+    assert r.len() == 12
+    assert r[0] == "f14.pf"
+    let r2 = recent_with(r, "f10.pf")
+    assert r2.len() == 12
+    assert r2[0] == "f10.pf"
+}
+
+test "capped_completion caps at 14 and clamps selection" {
+    let items: Vec<CompletionItem> = []
+    for i in 0..20u64 {
+        items.push(CompletionItem { label: "item${i}", insert: "item${i}" })
+    }
+    let capped = capped_completion(Completion {
+        items: move items, selected: 19, replace_start: 0, rev: 0
+    })
+    assert capped.items.len() == 14
+    assert capped.selected == 13
+}
+
+test "shortcut find toggles, palette opens, export panel shows" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Shortcut(.Find), mut cmds)
+    assert s.find.open
+    update(mut s, .Shortcut(.Find), mut cmds)
+    assert !s.find.open
+    update(mut s, .Shortcut(.Palette), mut cmds)
+    assert s.palette.open
+    update(mut s, .Shortcut(.ExportPanel), mut cmds)
+    assert s.chrome.bottom_tab is .Export
+    assert s.chrome.bottom_open
+}
+
+test "rune command ids: generators/play/example land on seams" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Palette(.Run("generators")), mut cmds)
+    assert s.workspace is .Generators
+    update(mut s, .Palette(.Run("script")), mut cmds)
+    assert s.workspace is .Script
+    update(mut s, .Palette(.Run("play")), mut cmds)
+    assert s.preview.playing
+    update(mut s, .Palette(.Run("example-nebula")), mut cmds)
+    assert s.pending_file is .Some(_)
+    update(mut s, .File(.FileDone), mut cmds)
+    assert s.pending_file is .None
+}
+
+test "file picker: open confirm queues pending_file, empty path refused" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .File(.Open), mut cmds)
+    assert s.file_picker.open
+    update(mut s, .File(.PickerConfirm), mut cmds)
+    assert s.file_picker.open
+    assert s.pending_file is .None
+    update(mut s, .File(.PickerPath("scenes/warp.pf")), mut cmds)
+    update(mut s, .File(.PickerConfirm), mut cmds)
+    assert !s.file_picker.open
+    assert s.pending_file is .Some(_)
 }
