@@ -555,7 +555,18 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
                     }
                     ide_blood.panels.bottom_panel(mut v, panels_vm(s), |move e| .Panels(move e))
                 }
-                ide_blood.preview.draw(preview_vm(s), s.ide.chrome.inspector_w, mut v, |move m| .Preview(move m))
+                // Scope like gallery/palette, not a lift literal:
+                // preview.draw scopes its param rows with a wrap
+                // capturing its generic `lift`, so its summary is
+                // "v borrows lift/view-model" — both temporaries
+                // inside this root col closure, held past it
+                // (view_escapes at the root col). Concrete
+                // PreviewMsg scope: wrap captures nothing, the
+                // identity lift and view-model stay inside it.
+                // Scope inserts no layout node (pkg/ui View.scope).
+                v.scope("preview",
+                    |move m: ide_blood.preview.PreviewMsg| -> RootMsg { .Preview(move m) },
+                    |mut pv| ide_blood.preview.draw(preview_vm(s), s.ide.chrome.inspector_w, mut pv, |move m| move m))
             }
         }
         confirm_bar(s, mut v)
