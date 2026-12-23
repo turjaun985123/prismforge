@@ -280,7 +280,7 @@ jobs:
                 fi
                 rm -rf "compare-work/blood-db-$round"
                 if time_cmd blood compile_cold_s "$round" s -- bash -c \
-                     "cd compare-work/blood-src-$round && BLOOD_DB=$PWD/compare-work/blood-db-$round blood --frozen build $BLOOD_ENTRY -o $PWD/compare-work/bin-blood"; then
+                     "cd compare-work/blood-src-$round && BLOOD_DB=$PWD/compare-work/blood-db-$round blood build $BLOOD_ENTRY -o $PWD/compare-work/bin-blood"; then
                   out=$(python3 -c "
                   import subprocess,os
                   t=0
@@ -329,7 +329,7 @@ jobs:
           EOS2
           cat > compare-work/build-blood <<EOS2
           #!/bin/sh
-          cd compare-work/blood-src-1 && BLOOD_DB="$PWD/compare-work/blood-db-1" exec blood --frozen build "$BLOOD_ENTRY" -o "$PWD/compare-work/bin-blood"
+          cd compare-work/blood-src-1 && BLOOD_DB="$PWD/compare-work/blood-db-1" exec blood build "$BLOOD_ENTRY" -o "$PWD/compare-work/bin-blood"
           EOS2
           chmod +x compare-work/build-rune compare-work/build-blood
           for round in $(seq 1 "$WARM_REPEATS"); do

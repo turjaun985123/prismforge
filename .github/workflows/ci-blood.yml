@@ -150,16 +150,16 @@ jobs:
         env:
           BLOOD_OFFLINE: "1"
         run: |
-          blood --frozen check
-          blood --frozen lint
-          blood --frozen test
+          blood check
+          blood lint
+          blood test
 
       - name: Build ide-blood (release; no --dev)
         working-directory: ide-blood
         env:
           BLOOD_OFFLINE: "1"
         run: |
-          blood --frozen build ide_blood.main -o ../dist/ide-blood
+          blood build ide_blood.main -o ../dist/ide-blood
           ls -lh ../dist/ide-blood
           stat -c%s ../dist/ide-blood
 
