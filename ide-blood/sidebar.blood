@@ -320,7 +320,7 @@ priv fn explorer_body<Msg>(
         section_head(mut v, st, "recent_head", "RECENT", "")
         let recent_shown = shown_count(s.recent.len(), MAX_RECENT_ROWS)
         for i in 0..recent_shown {
-            let e = s.recent[i]
+            let e = s.recent[i].clone()
             row_shell(mut v, st, "recent-${e.path}", "Open recent ${e.name}", false, sel_flags(false), send(move .OpenRecent(e.path.clone()))) { mut v =>
                 sidebar_chip(mut v, st, "pf", sb_faint())
                 v.text_box("name", e.name, .Fill, .Fixed(18.0), st.body)
@@ -341,7 +341,7 @@ priv fn examples_body<Msg>(
         v.text("empty", "No embedded examples.", st.faint)
     }
     for i in 0..s.examples.len() {
-        let ex = s.examples[i]
+        let ex = s.examples[i].clone()
         row_shell(mut v, st, "example-${ex.name}", "Open example ${ex.name}.pf", ex.active, sel_flags(ex.active), send(move .OpenExample(ex.name.clone()))) { mut v =>
             sidebar_chip(mut v, st, "pf", if ex.active { sb_cyan() } else { sb_faint() })
             v.text_box("name", "${ex.name}.pf", .Fill, .Fixed(18.0), if ex.active { st.body_active } else { st.body })
@@ -362,9 +362,9 @@ priv fn outline_section<Msg>(
     }
     let shown = shown_count(s.outline.len(), MAX_OUTLINE_ROWS)
     for i in 0..shown {
-        let sym = s.outline[i]
-        let (letters, color) = outline_chip(sym.kind)
+        let sym = s.outline[i].clone()
         row_shell(mut v, st, "outline-${sym.offset}", "Outline ${sym.name}, ${sym.kind} — jump to declaration", false, sel_flags(false), send(move .GotoOffset(sym.offset))) { mut v =>
+            let (letters, color) = outline_chip(sym.kind)
             sidebar_chip(mut v, st, letters, color)
             v.text_box("name", sym.name, .Fill, .Fixed(18.0), st.body)
             v.text("kind", sym.kind, st.small)

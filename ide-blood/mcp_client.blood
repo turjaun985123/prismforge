@@ -457,6 +457,7 @@ test "response_result skips foreign ids and surfaces protocol errors" {
         0
     } catch {
         McpError { code, .. } => code,
+        _ => ?,
     }
     assert code == -32602
 }

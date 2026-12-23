@@ -777,7 +777,7 @@ priv fn close_tab(mut s: IdeState, id: u64) {
 }
 
 priv fn push_recent(mut s: IdeState, path: str) {
-    let keep: Vec<str> = [path]
+    let keep: Vec<str> = [path.clone()]
     for p in s.project.recent {
         if p != path && keep.len() < RECENT_CAP { keep.push(p.clone()) }
     }
@@ -919,7 +919,7 @@ priv fn on_gallery(mut s: IdeState, move m: GalleryMsg) {
             s.engine.outbox.push(.CatalogRender(id))
         }
         .OpenSelected => {
-            if s.gallery.selected is .Some(id) { s.engine.outbox.push(.EntrySource(id)) }
+            if s.gallery.selected is .Some(id) { s.engine.outbox.push(.EntrySource(id.clone())) }
         }
         .SetSeed(seed) => { s.gallery.seed = seed; queue_detail(mut s) }
         .SetPalette(p) => { s.gallery.palette = p; queue_detail(mut s) }
@@ -947,7 +947,7 @@ priv fn on_gallery(mut s: IdeState, move m: GalleryMsg) {
 }
 
 priv fn queue_detail(mut s: IdeState) {
-    if s.gallery.selected is .Some(id) { s.engine.outbox.push(.CatalogRender(id)) }
+    if s.gallery.selected is .Some(id) { s.engine.outbox.push(.CatalogRender(id.clone())) }
 }
 
 /// Bounded thumb queue: request the first batch for the current generation;

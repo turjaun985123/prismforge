@@ -336,7 +336,7 @@ priv fn details(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
         radius: 8.0, corners: .Squircle, clip_children: true
         gradient: .Some(ui.Gradient { from: gallery_col(VIOLET_DEEP), to: gallery_col(CYAN), vertical: false })
         pad: ui.Insets.xy(16.0, 9.0)
-        hover_opacity: 0.9
+        hover_opacity: .Some(0.9)
     })
     let secondary = v.style(ui.Style {
         radius: 8.0, corners: .Squircle, clip_children: true

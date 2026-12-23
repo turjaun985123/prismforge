@@ -6,8 +6,8 @@
 // `gallery`, `panels`, `palette`) are pure views over view-models built
 // here each frame. Their messages arrive as `RootMsg` variants and are
 // translated onto `state.Msg` in `on`, so `state.update` stays the single
-// transition function; effects it emits are mapped back through
-// `ui.Cmds.scope`, never dropped.
+// transition function; effects it emits are mapped back in `dispatch`,
+// never dropped.
 //
 // Engine link (v1 decision): the existing `prismforge mcp` stdio
 // subprocess (`mcp_client.blood`), no FFI, no sidecar protocol. NOT
@@ -93,12 +93,23 @@ priv fn root_new() -> RootState {
 }
 
 /// Run one `state.Msg` through `state.update`, mapping its effects
-/// (quit/focus/timers) back into the root command sink.
+/// (quit/focus/timers) back into the root command sink. Not
+/// `cmds.scope(...)`: its body callback carries a `from { body }`
+/// escape ceiling, so a body that mutates the caller's `s` and moves
+/// `m` is refused (`block_expand`). Drain a child sink by hand
+/// instead — same FIFO order and `Send`/`After` mapping `scope`
+/// would do, via `Effect.map`.
 priv fn dispatch(mut s: RootState, move m: ide_blood.state.Msg, mut cmds: ui.Cmds<RootMsg>) {
-    let _: () = cmds.scope(
-        |move x: ide_blood.state.Msg| -> RootMsg { .Ide(move x) },
-        |mut inner| ide_blood.state.update(mut s.ide, move m, mut inner),
-    )
+    let inner = ui.Cmds.new<ide_blood.state.Msg>()
+    ide_blood.state.update(mut s.ide, move m, mut inner)
+    let rev: Vec<ui.Effect<ide_blood.state.Msg>> = []
+    while inner.pop() is .Some(e) {
+        rev.push(move e)
+    }
+    rev.reverse()
+    for e in move rev {
+        cmds.push(e.map(|move x: ide_blood.state.Msg| -> RootMsg { RootMsg.Ide(move x) }))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -538,7 +549,7 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
                     let owner: Option<ui.authority.Owner> = if active_ix(s) is .Some(i) {
                         .Some(s.ide.tabs[i].pane.clone())
                     } else { .None }
-                    editor_pane(editor_vm(s), |m| .Editor(m), doc, owner, mut v)
+                    editor_pane(editor_vm(s), |m: EditorPaneMsg| -> RootMsg { RootMsg.Editor(m) }, doc, owner, mut v)
                     if timeline_vm(s) is .Some(timeline) {
                         ide_blood.panels.timeline(mut v, timeline, |move e| .Panels(move e))
                     }
@@ -653,7 +664,7 @@ priv fn on_preview(mut s: RootState, move m: ide_blood.preview.PreviewMsg, mut c
             }
         }
         .ProfilePicked(ix) => {
-            let profile = if ix == 0 { .None } else { .Some(ide_blood.preview.profile_name(ix)) }
+            let profile: Option<str> = if ix == 0 { Option<str>.None } else { Option<str>.Some(ide_blood.preview.profile_name(ix)) }
             dispatch(mut s, .Gallery(.SetProfile(profile)), mut cmds)
         }
         .ExportPng => dispatch(mut s, .Palette(.Run("export-image")), mut cmds)
@@ -715,11 +726,11 @@ priv fn on_panels(mut s: RootState, move e: ide_blood.panels.PanelsEvent, mut cm
             s.ide.export.quality = std.f32.round(clamped).to_u64()
         }
         .ExportPath(change) => {
-            let _ = s.export_path.apply_change(move change)
+            let _ = s.export_path.apply_change(change)
             s.ide.export.path = s.export_path.value.clone()
         }
         .SequencePattern(change) => {
-            let _ = s.export_pattern.apply_change(move change)
+            let _ = s.export_pattern.apply_change(change)
             s.ide.export.sequence_pattern = s.export_pattern.value.clone()
         }
         .ExportImage => dispatch(mut s, .Palette(.Run("export-image")), mut cmds)
@@ -808,14 +819,18 @@ priv fn print_out(text: str) -> bool needs { std.sys.Stdio } {
     (try std.sys.Stdio.write_out(text)).is_ok()
 }
 
-priv fn run_window() -> u8 {
-    provide { ui.WindowHost } {
-        ui.run("PrismForge", ide_blood.theme.WINDOW_START_W, ide_blood.theme.WINDOW_START_H,
-            root_new(), draw, on)
-    }
+// `needs`, not `provide { ui.WindowHost }`: WindowHost is an extern
+// service, and providing it from this package is refused
+// (`service_wiring` — it would need caps `.Ffi`/`.Unsafe`, and
+// `.Unsafe` cannot be granted in `package.blood`). Declaring the need
+// up to the eligible top-level `main` lets the default native-host
+// layer wire it (the `ui.examples` checklist shape).
+priv fn run_window() -> u8 needs { ui.WindowHost } {
+    ui.run("PrismForge", ide_blood.theme.WINDOW_START_W, ide_blood.theme.WINDOW_START_H,
+        root_new(), draw, on)
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, ui.WindowHost } {
     match parse_args(std.os.args()) {
         .Version => if print_out("prismforge ide-blood ${VERSION}\n") { 0 } else { 1 }
         .Help => if print_out("prismforge ide-blood ${VERSION} — PrismForge IDE (Blood)\n\nUsage: ide-blood [--version | --help | --smoke | --headless-render <path> [--frames N]]\n  (no args)              open the IDE window; engine = `${ENGINE_CMD}` stdio subprocess\n  --version              print version and exit\n  --help                 print this help and exit\n  --smoke                print a smoke line and exit (no window, for CI)\n  --headless-render <p>  render offscreen through the native GPU, write PNG to <p>, exit\n  --frames N             presented-frame budget for --headless-render (default 20);\n                         alone, quit the live window after N frames\n") { 0 } else { 1 }
