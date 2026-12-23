@@ -1242,7 +1242,7 @@ pub fn replace_all_outcome(
         let at = matches[i]
         let spliced: str = ""
         spliced.push(source_range(next, 0, at))
-        spliced.push(replacement.clone())
+        spliced.push(replacement)
         spliced.push(source_range(next, at + query.len(), next.len()))
         next = move spliced
         edits.push(AppliedEdit {

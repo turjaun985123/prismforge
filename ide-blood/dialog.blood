@@ -206,7 +206,7 @@ pub fn kdialog_args(req: DialogRequest) -> Vec<str> {
     } else if req.start_dir != "" {
         normalize_dir(req.start_dir)
     } else {
-        ".".clone()
+        "."
     }
     if req.mode is .SaveAs {
         args.push("--getsavefilename")

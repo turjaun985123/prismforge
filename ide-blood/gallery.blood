@@ -62,7 +62,7 @@ priv const CYAN: u32 = 0x39c8fdu32
 /// Engine tone mapping, mirrored from state.
 @derive(Copy, Eq) pub enum Tone { Neutral, Reinhard, Aces, None }
 
-pub fn quality_samples(q: Quality) -> u64 {
+priv fn quality_samples(q: Quality) -> u64 {
     match q {
         .Preview => 1
         .Standard => 4

@@ -108,7 +108,7 @@ priv fn trim_ascii(s: str) -> str {
 priv fn lower_ascii(s: str) -> str {
     let out: str = ""
     for i in 0..s.len() {
-        out.push_byte(std.text.ascii_lower(s.byte(i)))
+        out.push_byte(std.text.ascii_lower(s.byte(i)) & 127u8)
     }
     move out
 }
@@ -220,7 +220,7 @@ priv fn json_escape(s: str) -> str {
         else if b == '\n' { out.push("\\n") }
         else if b == '\r' { out.push("\\r") }
         else if b == '\t' { out.push("\\t") }
-        else if b < 0x20u8 { out.push("\\u00") ; out.push_byte(hex_digit(b / 16)) ; out.push_byte(hex_digit(b % 16)) }
+        else if b < 0x20u8 { out.push("\\u00") ; out.push_byte(hex_digit(b / 16) & 127u8) ; out.push_byte(hex_digit(b % 16) & 127u8) }
         else { out.push(str_range(s, i, i + 1)) }
     }
     move out
@@ -419,8 +419,8 @@ pub fn generate_token() -> str needs { std.sys.Random } fails { std.os.Errno } {
     let bytes: Vec<u8> = std.sys.Random.bytes(24)?
     let out: str = ""
     for b in bytes {
-        out.push_byte(hex_digit(b / 16u8))
-        out.push_byte(hex_digit(b % 16u8))
+        out.push_byte(hex_digit(b / 16u8) & 127u8)
+        out.push_byte(hex_digit(b % 16u8) & 127u8)
     }
     move out
 }

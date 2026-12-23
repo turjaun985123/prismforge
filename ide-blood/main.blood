@@ -2670,14 +2670,16 @@ priv fn start_http(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
         send_log(mut runner, mut s, "MCP HTTP already running")
         return
     }
-    let token = ide_blood.http_mcp.token_from_env() ?? (try {
-        ide_blood.http_mcp.generate_token()?
-    } catch {
-        std.os.Errno { .. } => ""
-    })
-    if token == "" {
-        send_log(mut runner, mut s, "MCP HTTP failed: no session token")
-        return
+    let token = match ide_blood.http_mcp.token_from_env() {
+        .Some(t) => t
+        .None => try {
+            ide_blood.http_mcp.generate_token()?
+        } catch {
+            std.os.Errno { .. } => {
+                send_log(mut runner, mut s, "MCP HTTP failed: no session token")
+                return
+            },
+        },
     }
     let server = try {
         ide_blood.http_mcp.HttpMcpServer.start(port.to_u16(), token.clone())?
@@ -3481,7 +3483,8 @@ priv fn parse_script_events(text: str) -> Vec<ScriptEvent> {
     let decoded = try {
         std.json.decode_value_bytes(text, std.json.MAX_DEPTH)?
     } catch {
-        _ => return events,
+        std.json.Bad { .. } => return events,
+        std.Malformed { .. } => return events,
     }
     for i in 0..json_len(decoded) {
         let item = json_at(decoded, i) ?? empty_obj()
@@ -3565,7 +3568,8 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool, script_ev
         let text = try {
             std.sys.Fs.read_text(script_events.clone())?
         } catch {
-            _ => "",
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
         }
         events = parse_script_events(text)
     }
@@ -4135,7 +4139,13 @@ priv fn run_mcp_port_headless(port: u64) -> u8
         let _ = client.call_tool("open_example", obj1("name", str_value("warp")))?
         true
     } catch {
-        _ => false,
+        std.sys.IoError { .. } => false,
+        McpError { .. } => false,
+        McpToolError { .. } => false,
+        McpEof {} => false,
+        McpProtocol { .. } => false,
+        std.json.Bad { .. } => false,
+        std.Malformed { .. } => false,
     }
     if !ready {
         std.sys.Stdio.eprintln("mcp-port failed: engine handshake failed")
@@ -4147,7 +4157,7 @@ priv fn run_mcp_port_headless(port: u64) -> u8
         .None => try {
             ide_blood.http_mcp.generate_token()?
         } catch {
-            _ => {
+            std.os.Errno { .. } => {
                 std.sys.Stdio.eprintln("mcp-port failed: could not generate a token")
                 shutdown_client(move client)
                 return 1
@@ -4157,7 +4167,12 @@ priv fn run_mcp_port_headless(port: u64) -> u8
     let server = try {
         ide_blood.http_mcp.HttpMcpServer.start(port.to_u16(), token.clone())?
     } catch {
-        _ => {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("mcp-port failed: could not bind 127.0.0.1:${port}")
+            shutdown_client(move client)
+            return 1
+        },
+        ide_blood.http_mcp.BadToken {} => {
             std.sys.Stdio.eprintln("mcp-port failed: could not bind 127.0.0.1:${port}")
             shutdown_client(move client)
             return 1
@@ -4281,7 +4296,13 @@ priv fn tree_tool(mut client: McpClient, name: str, args: std.json.Value) -> std
     try {
         client.call_tool(name, args)?
     } catch {
-        _ => empty_obj(),
+        std.sys.IoError { .. } => empty_obj(),
+        McpError { .. } => empty_obj(),
+        McpToolError { .. } => empty_obj(),
+        McpEof {} => empty_obj(),
+        McpProtocol { .. } => empty_obj(),
+        std.json.Bad { .. } => empty_obj(),
+        std.Malformed { .. } => empty_obj(),
     }
 }
 
@@ -4314,7 +4335,13 @@ priv fn run_tree(path: str, scene: str, win_w: u64, win_h: u64) -> u8
         let _ = client.call_tool("open_example", obj1("name", str_value("warp")))?
         true
     } catch {
-        _ => false,
+        std.sys.IoError { .. } => false,
+        McpError { .. } => false,
+        McpToolError { .. } => false,
+        McpEof {} => false,
+        McpProtocol { .. } => false,
+        std.json.Bad { .. } => false,
+        std.Malformed { .. } => false,
     }
     if ready {
         let inspect = tree_tool(mut client, "inspect_ir", empty_obj())

@@ -583,7 +583,7 @@ pub fn custom_offset_at_point(s: CustomEditorState, x: f32, y: f32) -> u64 {
 
 /// Caret anchor point (x, y) in surface coordinates: where a popup
 /// for the caret belongs. y is the top of the caret line.
-pub fn custom_caret_point(s: CustomEditorState) -> (f32, f32) {
+priv fn custom_caret_point(s: CustomEditorState) -> (f32, f32) {
     let (line, _) = custom_offset_to_line_col(s.source, s.caret)
     let starts = custom_line_starts(s.source)
     let col = custom_display_col(s.source, starts[line], s.caret)
