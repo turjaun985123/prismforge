@@ -225,24 +225,21 @@ priv fn sidebar_chip<Msg>(mut v: ui.View<Msg>, st: SidebarStyles, letters: str, 
 
 /// One clickable row: invisible `button_box` hit layer (hover,
 /// pressed, keyboard focus, a11y label) under a decorative visual
-/// row — the motion-lab disclosure pattern. `flags` is the a11y
-/// state (selected / expanded) described on the button.
-priv fn row_shell<Msg>(
-    mut v: ui.View<Msg>, st: SidebarStyles, key: str, label: str,
-    active: bool, flags: u8, move msg: Msg, body: |mut ui.View<Msg>| -> (),
-) {
-    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        v.button_box("action", label, .Fill, .Fill, if active { st.row_active } else { st.row }, move msg)
-        v.describe(flags, "")
-        v.row("vis", ui.Box {
-            w: .Fill, h: .Hug, gap: 8.0, align: .Center
-            style: v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0) })
-        }) { mut v =>
-            v.decorative()
-            body(mut v)
-        }
-    }
-}
+/// row — the motion-lab disclosure pattern, written out in each
+/// row fn below (as `library_cell` already was) instead of a
+/// shared `row_shell(..., body: |mut ui.View<Msg>| -> ())`
+/// helper. That helper was the `view_escapes` root: a capturing
+/// body literal passed through a plain user fn makes the checker
+/// summarise the row fns as "`v` borrows the closure captures"
+/// (first refused inside explorer/examples/outline with loop
+/// locals captured, then, after extracting row fns taking the
+/// entry as a parameter, at the `explorer_body` call in
+/// `sidebar_list`, where the entry is a view of `s`). Direct
+/// `ui.View` container closures capturing the same parameters
+/// are the proven-clean shape (panels `tab_button`, gallery
+/// `gallery_card`, `library_cell` below; upstream, capturing
+/// bodies only go through `@inline` kit helpers such as
+/// `ui.kit.card`, whose trailing closure is spliced).
 
 priv fn sel_flags(selected: bool) -> u8 {
     if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
@@ -270,22 +267,30 @@ priv fn explorer_row<Msg>(
         sel_flags(e.active)
     }
     let msg = if e.is_dir { send(move .ToggleDir(e.path.clone())) } else { send(move .OpenFile(e.path.clone())) }
-    row_shell(mut v, st, "file-${e.path}", label, e.active, flags, move msg) { mut v =>
-        if e.depth > 0 { v.spacer("indent", .Fixed(e.depth.to_f32() * 14.0), .Fixed(1.0)) }
-        if e.is_dir {
-            sidebar_chip(mut v, st, if e.expanded { "v" } else { ">" }, sb_faint())
-            sidebar_chip(mut v, st, "dir", sb_violet())
-        } else {
-            sidebar_chip(mut v, st, "pf", if e.active { sb_cyan() } else { sb_faint() })
+    v.stack("file-${e.path}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, if e.active { st.row_active } else { st.row }, move msg)
+        v.describe(flags, "")
+        v.row("vis", ui.Box {
+            w: .Fill, h: .Hug, gap: 8.0, align: .Center
+            style: v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0) })
+        }) { mut v =>
+            v.decorative()
+            if e.depth > 0 { v.spacer("indent", .Fixed(e.depth.to_f32() * 14.0), .Fixed(1.0)) }
+            if e.is_dir {
+                sidebar_chip(mut v, st, if e.expanded { "v" } else { ">" }, sb_faint())
+                sidebar_chip(mut v, st, "dir", sb_violet())
+            } else {
+                sidebar_chip(mut v, st, "pf", if e.active { sb_cyan() } else { sb_faint() })
+            }
+            v.text_box("name", e.name, .Fill, .Fixed(18.0), if e.active { st.body_active } else { st.body })
+            if e.dirty {
+                v.rect("dirty", ui.Box {
+                    w: .Fixed(6.0), h: .Fixed(6.0)
+                    style: v.style(ui.Style { bg: .Some(sb_amber()), radius: 3.0 })
+                })
+            }
+            if e.detail.len() > 0 { v.text("detail", e.detail, st.small) }
         }
-        v.text_box("name", e.name, .Fill, .Fixed(18.0), if e.active { st.body_active } else { st.body })
-        if e.dirty {
-            v.rect("dirty", ui.Box {
-                w: .Fixed(6.0), h: .Fixed(6.0)
-                style: v.style(ui.Style { bg: .Some(sb_amber()), radius: 3.0 })
-            })
-        }
-        if e.detail.len() > 0 { v.text("detail", e.detail, st.small) }
     }
 }
 
@@ -296,10 +301,19 @@ priv fn recent_row<Msg>(
     mut v: ui.View<Msg>, st: SidebarStyles, e: SidebarEntry,
     send: |move SidebarMsg| -> Msg,
 ) {
-    row_shell(mut v, st, "recent-${e.path}", "Open recent ${e.name}", false, sel_flags(false), send(move .OpenRecent(e.path.clone()))) { mut v =>
-        sidebar_chip(mut v, st, "pf", sb_faint())
-        v.text_box("name", e.name, .Fill, .Fixed(18.0), st.body)
-        if e.detail.len() > 0 { v.text("detail", e.detail, st.small) }
+    let msg = send(move .OpenRecent(e.path.clone()))
+    v.stack("recent-${e.path}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("action", "Open recent ${e.name}", .Fill, .Fill, st.row, move msg)
+        v.describe(sel_flags(false), "")
+        v.row("vis", ui.Box {
+            w: .Fill, h: .Hug, gap: 8.0, align: .Center
+            style: v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0) })
+        }) { mut v =>
+            v.decorative()
+            sidebar_chip(mut v, st, "pf", sb_faint())
+            v.text_box("name", e.name, .Fill, .Fixed(18.0), st.body)
+            if e.detail.len() > 0 { v.text("detail", e.detail, st.small) }
+        }
     }
 }
 
@@ -346,9 +360,18 @@ priv fn example_row<Msg>(
     mut v: ui.View<Msg>, st: SidebarStyles, ex: SidebarExample,
     send: |move SidebarMsg| -> Msg,
 ) {
-    row_shell(mut v, st, "example-${ex.name}", "Open example ${ex.name}.pf", ex.active, sel_flags(ex.active), send(move .OpenExample(ex.name.clone()))) { mut v =>
-        sidebar_chip(mut v, st, "pf", if ex.active { sb_cyan() } else { sb_faint() })
-        v.text_box("name", "${ex.name}.pf", .Fill, .Fixed(18.0), if ex.active { st.body_active } else { st.body })
+    let msg = send(move .OpenExample(ex.name.clone()))
+    v.stack("example-${ex.name}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("action", "Open example ${ex.name}.pf", .Fill, .Fill, if ex.active { st.row_active } else { st.row }, move msg)
+        v.describe(sel_flags(ex.active), "")
+        v.row("vis", ui.Box {
+            w: .Fill, h: .Hug, gap: 8.0, align: .Center
+            style: v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0) })
+        }) { mut v =>
+            v.decorative()
+            sidebar_chip(mut v, st, "pf", if ex.active { sb_cyan() } else { sb_faint() })
+            v.text_box("name", "${ex.name}.pf", .Fill, .Fixed(18.0), if ex.active { st.body_active } else { st.body })
+        }
     }
 }
 
@@ -372,11 +395,20 @@ priv fn outline_row<Msg>(
     mut v: ui.View<Msg>, st: SidebarStyles, sym: ide_blood.state.OutlineSymbol,
     send: |move SidebarMsg| -> Msg,
 ) {
-    row_shell(mut v, st, "outline-${sym.offset}", "Outline ${sym.name}, ${sym.kind} — jump to declaration", false, sel_flags(false), send(move .GotoOffset(sym.offset))) { mut v =>
-        let (letters, color) = outline_chip(sym.kind)
-        sidebar_chip(mut v, st, letters, color)
-        v.text_box("name", sym.name, .Fill, .Fixed(18.0), st.body)
-        v.text("kind", sym.kind, st.small)
+    let msg = send(move .GotoOffset(sym.offset))
+    v.stack("outline-${sym.offset}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("action", "Outline ${sym.name}, ${sym.kind} — jump to declaration", .Fill, .Fill, st.row, move msg)
+        v.describe(sel_flags(false), "")
+        v.row("vis", ui.Box {
+            w: .Fill, h: .Hug, gap: 8.0, align: .Center
+            style: v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0) })
+        }) { mut v =>
+            v.decorative()
+            let (letters, color) = outline_chip(sym.kind)
+            sidebar_chip(mut v, st, letters, color)
+            v.text_box("name", sym.name, .Fill, .Fixed(18.0), st.body)
+            v.text("kind", sym.kind, st.small)
+        }
     }
 }
 
