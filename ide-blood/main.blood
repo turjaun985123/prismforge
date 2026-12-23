@@ -1958,7 +1958,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                 let generation = s.ide.gallery.generation
                 for id in ids {
                     route_job(mut eng, mut s, mut runner, .CatalogThumb(ide_blood.state.ThumbReq {
-                        entry_id: id
+                        entry_id: id.clone()
                         generation: generation
                     }))
                 }
