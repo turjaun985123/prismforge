@@ -153,7 +153,7 @@ priv fn root_new() -> RootState {
 /// every token class (keyword/type/builtin-var/number/string/hex/
 /// call/comment) is on screen at once. The extra palette is unused,
 /// so the preview render is warp's own.
-priv const HIGHLIGHT_SOURCE: str = "// PrismForge highlight scene: keywords, strings, numbers\n// palette stops paint as themselves: #2EE6A8 #FF77CC #38E1FF\npalette prism { #2EE6A8, #FF77CC, #38E1FF, #FFCE62 }\nparam strength: float = 1.6 range(0.0, 4.0);\nfn marble(p: vec2) -> float {\n    let q = domain_warp(p, strength);\n    let n = fbm(q * 2.0, octaves: 6);\n    return exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 5.0);\n}\nscene \"Warped Marble\" {\n    resolution 1280 x 720;\n    seed 777;\n    background #0A0603;\n    palette gold { #160D03, #8A5A1E, #FFCE62, #FFF3D6 }\n    layer veins {\n        color = gradient(gold, marble(centered_uv * 2.0));\n    }\n    effects { vignette(0.25); }\n    export \"warp.png\";\n}\n"
+priv const HIGHLIGHT_SOURCE: str = "// PrismForge highlight scene: keywords, strings, numbers\n// palette stops paint as themselves: #2EE6A8 #FF77CC #38E1FF\nparam strength: float = 1.6 range(0.0, 4.0);\nfn marble(p: vec2) -> float {\n    let q = domain_warp(p, strength);\n    let n = fbm(q * 2.0, octaves: 6);\n    return exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 5.0);\n}\nscene \"Warped Marble\" {\n    resolution 1280 x 720;\n    seed 777;\n    background #0A0603;\n    palette gold { #160D03, #8A5A1E, #FFCE62, #FFF3D6 }\n    palette prism { #2EE6A8, #FF77CC, #38E1FF, #FFCE62 }\n    layer veins {\n        color = gradient(gold, marble(centered_uv * 2.0));\n    }\n    effects { vignette(0.25); }\n    export \"warp.png\";\n}\n"
 
 priv fn apply_scene(mut s: RootState, scene: str) {
     if scene == "generators" || scene == "gallery-grade" {
@@ -886,7 +886,20 @@ priv fn confirm_bar(s: RootState, mut v: ui.View<RootMsg>) {
 priv fn status_bar(s: RootState, mut v: ui.View<RootMsg>) {
     let bar = bar_style(mut v)
     let muted = muted_style(mut v)
-    let status = if s.ide.status == "" { "ready" } else { s.ide.status.clone() }
+    let status_full = if s.ide.status == "" { "ready" } else { s.ide.status.clone() }
+    // One line, bounded: engine diagnostics can be multi-line JSON
+    // and must never blow up the status bar layout.
+    let status_end = status_full.len()
+    for i in 0..status_full.len() {
+        if status_full.byte(i) == '\n' { status_end = i; break }
+    }
+    if status_end > 140 { status_end = 140 }
+    while status_end > 0 && status_end < status_full.len()
+        && status_full.byte(status_end) >= 128u8
+        && status_full.byte(status_end) < 192u8 {
+        status_end -= 1
+    }
+    let status = str_range(status_full, 0, status_end)
     let ws = if s.ide.workspace is .Script { "Script" } else { "Generators" }
     v.row("status_bar", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
         v.text("status", status, muted)
