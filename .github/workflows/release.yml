@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.1.0)"
+        description: "Release tag (e.g. v2.2.0)"
         required: true
-        default: "v2.1.0"
+        default: "v2.2.0"
 
 permissions:
   contents: write
@@ -62,8 +62,8 @@ jobs:
           ./dist/prismforge-ide-linux-x86_64 --smoke | tee /tmp/ide-smoke.txt
           grep -q "smoke ok: preview 640x360" /tmp/ide-smoke.txt
           grep -q "100 generator examples" /tmp/ide-smoke.txt
-          ./dist/prismforge-linux-x86_64 --version | grep -q "2.1.0"
-          ./dist/prismforge-ide-linux-x86_64 --version | grep -q "2.1.0"
+          ./dist/prismforge-linux-x86_64 --version | grep -q "2.2.0"
+          ./dist/prismforge-ide-linux-x86_64 --version | grep -q "2.2.0"
           python3 .github/scripts/mcp-smoke.py ./dist/prismforge-linux-x86_64 mcp
           python3 .github/scripts/mcp-smoke.py ./dist/prismforge-ide-linux-x86_64 --mcp
           ./dist/prismforge-linux-x86_64 generate obsidian-gold \
@@ -122,7 +122,7 @@ jobs:
           ldd stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood | tee /tmp/blood-ldd.txt
           grep -q 'libwgpu_native.so => .*/prismforge-ide-blood-linux-x86_64/lib/' /tmp/blood-ldd.txt
           ! grep -q 'not found' /tmp/blood-ldd.txt
-          ./stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood --version | grep -qx "prismforge-ide-blood 2.1.0"
+          ./stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood --version | grep -qx "prismforge-ide-blood 2.2.0"
           ./stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood --smoke | tee /tmp/blood-smoke.txt
           grep -q "smoke ok: preview 640x360" /tmp/blood-smoke.txt
           grep -q "100 generator examples" /tmp/blood-smoke.txt
@@ -158,8 +158,8 @@ jobs:
           ls -lh
           sha256sum -c SHA256SUMS
           chmod +x prismforge-linux-x86_64 prismforge-ide-linux-x86_64
-          ./prismforge-linux-x86_64 --version | grep -q "2.1.0"
-          ./prismforge-ide-linux-x86_64 --version | grep -q "2.1.0"
+          ./prismforge-linux-x86_64 --version | grep -q "2.2.0"
+          ./prismforge-ide-linux-x86_64 --version | grep -q "2.2.0"
           ./prismforge-ide-linux-x86_64 --smoke | tee /tmp/ide-download-smoke.txt
           grep -q "smoke ok: preview 640x360" /tmp/ide-download-smoke.txt
           python3 "$GITHUB_WORKSPACE/.github/scripts/mcp-smoke.py" ./prismforge-linux-x86_64 mcp
@@ -178,7 +178,7 @@ jobs:
           ldd "$BLOOD" | tee /tmp/blood-download-ldd.txt
           grep -q 'libwgpu_native.so => .*/prismforge-ide-blood-linux-x86_64/lib/' /tmp/blood-download-ldd.txt
           ! grep -q 'not found' /tmp/blood-download-ldd.txt
-          "$BLOOD" --version | grep -qx "prismforge-ide-blood 2.1.0"
+          "$BLOOD" --version | grep -qx "prismforge-ide-blood 2.2.0"
           PRISMFORGE_ENGINE="$PWD/prismforge-linux-x86_64" "$BLOOD" --smoke | tee /tmp/blood-download-smoke.txt
           grep -q "smoke ok: preview 640x360" /tmp/blood-download-smoke.txt
           grep -q "100 generator examples" /tmp/blood-download-smoke.txt
@@ -186,4 +186,16 @@ jobs:
           PRISMFORGE_ENGINE="$PWD/prismforge-linux-x86_64" python3 "$GITHUB_WORKSPACE/.github/scripts/mcp-smoke.py" "$BLOOD" --mcp
           PRISMFORGE_ENGINE="$PWD/prismforge-linux-x86_64" "$BLOOD" --headless-render /tmp/ide-blood-download.png --frames 20
           ls -lh /tmp/ide-blood-download.png
+          # Gap-close surface must be in the shipped Blood binary,
+          # not just the CI build: new scenes listed, zenity-path
+          # probe answers cancelled via a shim (no real dialog).
+          for scene in highlight hover picker gallery-grade; do
+            "$BLOOD" --list-scenes | grep -qx "$scene"
+          done
+          mkdir -p /tmp/pf-fakebin
+          printf '#!/bin/sh\nexit 1\n' > /tmp/pf-fakebin/zenity
+          chmod +x /tmp/pf-fakebin/zenity
+          PATH="/tmp/pf-fakebin:$PATH" "$BLOOD" --file-dialog-probe open \
+            | grep -qx "cancelled"
+          echo "fresh-download gap-close smoke ok (scenes + zenity probe)"
           echo "fresh-download smoke ok (Rune + Blood)"

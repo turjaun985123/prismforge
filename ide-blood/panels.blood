@@ -71,6 +71,16 @@ pub struct Kv {
 /// Rune `ProgramInfo`). `frame_hash` arrives pre-truncated to 16 chars;
 /// `profile_rows` carries backend-capability / metadata / effects /
 /// palette rows the state adapter formats.
+///
+/// IR/inspect/optimize/bytecode text is real engine data, never
+/// invented here: `ir_text`/`inspect_text`/`optimize_text` come from
+/// the MCP `inspect_ir` tool (`ir_text`, `inspect_text`, `optimize`),
+/// `hir_text` from its `hir.text`, `bytecode_text` from the MCP
+/// `bytecode_info` tool's `text`, and the counts from either tool.
+/// Empty text means "not loaded yet" and renders an honest
+/// placeholder, not a blank block. `hir_text`/`bytecode_text`/
+/// `opt_level` carry defaults so adapters that predate them still
+/// construct this struct unchanged.
 pub struct ProgramInfo {
     pub name: str
     pub width: u64
@@ -89,6 +99,9 @@ pub struct ProgramInfo {
     pub inspect_text: str
     pub optimize_text: str
     pub profile_rows: Vec<Kv>
+    pub hir_text: str = ""
+    pub bytecode_text: str = ""
+    pub opt_level: u64 = 2
 }
 
 pub struct ExportState {
@@ -243,6 +256,41 @@ priv fn pad3(n: u64) -> str {
     if n < 10u64 { "00${n}" } else if n < 100u64 { "0${n}" } else { "${n}" }
 }
 
+// -- IR / inspect / optimize / bytecode text (pure formatting) ------------
+
+/// Lines in a mono block: newline count, plus one for a final line
+/// without a trailing newline. Empty text is 0 lines.
+priv fn line_count(text: str) -> u64 {
+    if text.len() == 0 { return 0 }
+    let lines: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { lines += 1 }
+    }
+    if text.byte(text.len() - 1) == '\n' { lines } else { lines + 1 }
+}
+
+/// Section caption with the real size of its block, e.g.
+/// `REGISTER IR (O2) · 142 lines`. Empty blocks say so instead of
+/// claiming a size.
+priv fn section_caption(title: str, text: str) -> str {
+    let lines = line_count(text)
+    if lines == 0 { "${title} · not loaded" }
+    else if lines == 1 { "${title} · 1 line" }
+    else { "${title} · ${lines} lines" }
+}
+
+/// Optimizer caption for the level the report actually ran at
+/// (engine `opt_level`, Rune's panel level is O2).
+priv fn optimizer_caption(opt_level: u64) -> str {
+    "OPTIMIZER (O${opt_level})"
+}
+
+/// Mono content, or an honest placeholder when the engine data has
+/// not arrived yet — a blank card would read as "empty program".
+priv fn mono_or_placeholder(text: str, placeholder: str) -> str {
+    if text.len() == 0 { placeholder.clone() } else { text.clone() }
+}
+
 // -- bottom panel ---------------------------------------------------------
 
 priv fn tab_button<Msg>(
@@ -384,7 +432,18 @@ priv fn ir_body<Msg>(mut v: ui.View<Msg>, s: Panels) {
             kv_row(mut v, "kv-registers", "REGISTERS", "${info.registers}")
             kv_row(mut v, "kv-bytecode", "BYTECODE", "${info.bytecode_bytes} B (.pfc v4)")
             kv_row(mut v, "kv-hash", "FRAME HASH", info.frame_hash)
-            mono_block(mut v, "ir-text", info.ir_text)
+            panels_caption(mut v, "cap-ir",
+                section_caption("REGISTER IR (O${info.opt_level})", info.ir_text))
+            mono_block(mut v, "ir-text", mono_or_placeholder(info.ir_text,
+                "IR not loaded yet — it arrives with the next successful compile/render."))
+            panels_caption(mut v, "cap-hir",
+                section_caption("TYPED HIR & CFG", info.hir_text))
+            mono_block(mut v, "hir-text", mono_or_placeholder(info.hir_text,
+                "HIR/CFG not loaded yet — it arrives with the next successful compile/render."))
+            panels_caption(mut v, "cap-bytecode",
+                section_caption("BYTECODE (.pfc v4)", info.bytecode_text))
+            mono_block(mut v, "bytecode-text", mono_or_placeholder(info.bytecode_text,
+                "Bytecode sections/opcodes not loaded yet — they arrive with the next successful compile/render."))
         } else {
             mono_block(mut v, "ir-empty", "Compile the scene to inspect its IR.")
         }
@@ -407,10 +466,14 @@ priv fn profile_body<Msg>(mut v: ui.View<Msg>, s: Panels) {
                 kv_row(mut v, "kv-extra-${i}", info.profile_rows[i].label,
                     info.profile_rows[i].value)
             }
-            panels_caption(mut v, "cap-optimizer", "OPTIMIZER (O2)")
-            mono_block(mut v, "optimize-text", info.optimize_text)
-            panels_caption(mut v, "cap-program", "PROGRAM")
-            mono_block(mut v, "inspect-text", info.inspect_text)
+            panels_caption(mut v, "cap-optimizer",
+                section_caption(optimizer_caption(info.opt_level), info.optimize_text))
+            mono_block(mut v, "optimize-text", mono_or_placeholder(info.optimize_text,
+                "Optimizer report not loaded yet — it arrives with the next successful compile/render."))
+            panels_caption(mut v, "cap-program",
+                section_caption("PROGRAM", info.inspect_text))
+            mono_block(mut v, "inspect-text", mono_or_placeholder(info.inspect_text,
+                "Program inspect not loaded yet — it arrives with the next successful compile/render."))
         } else {
             mono_block(mut v, "profile-empty", "Compile the scene to see timings.")
         }
@@ -580,4 +643,30 @@ pub fn timeline<Msg>(mut v: ui.View<Msg>, t: Timeline, emit: |move PanelsEvent| 
             }
         })
     })
+}
+
+// -- pure formatting tests --------------------------------------------------
+
+test "line_count counts mono block lines honestly" {
+    assert line_count("") == 0
+    assert line_count("layer main") == 1
+    assert line_count("layer main\n") == 1
+    assert line_count("a\nb\nc") == 3
+    assert line_count("a\nb\nc\n") == 3
+    assert line_count("\n") == 1
+}
+
+test "section captions carry real sizes, empty says not loaded" {
+    assert section_caption("REGISTER IR (O2)", "") == "REGISTER IR (O2) · not loaded"
+    assert section_caption("PROGRAM", "scene: Warp\n") == "PROGRAM · 1 line"
+    assert section_caption("TYPED HIR & CFG", "hir: ok\nbb0 [0..3) -> exit\n")
+        == "TYPED HIR & CFG · 2 lines"
+    assert optimizer_caption(2) == "OPTIMIZER (O2)"
+    assert optimizer_caption(0) == "OPTIMIZER (O0)"
+    assert optimizer_caption(3) == "OPTIMIZER (O3)"
+}
+
+test "empty engine text renders a placeholder, real text passes through" {
+    assert mono_or_placeholder("", "not loaded yet") == "not loaded yet"
+    assert mono_or_placeholder("layer main\n", "not loaded yet") == "layer main\n"
 }

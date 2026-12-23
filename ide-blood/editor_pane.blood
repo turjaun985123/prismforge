@@ -6,15 +6,17 @@
 // app `Msg` enum via the `send` mapper (the `ui.kit.tabs` pattern:
 // generic over the caller's `Msg`); `update` is the only state mutator.
 //
-// Interim editor: `v.editor_in` over `ui.SharedDocument` is a plain-text
-// editor. Blood `pkg/ui` has no syntax-highlight spans, no diagnostic
-// decorations/squiggles, no hover-by-byte-offset and no gutter API
-// (docs 02 §4/§10, 10 editor rows) — so highlighting, squiggles and
-// hover info from the Rune IDE do not port here yet. Line numbers are a
-// hand-built gutter column beside the editor; it cannot scroll-sync
-// with the editor (no scroll-offset API), so numbers desync once the
-// editor scrolls. Treat the gutter as a placeholder until upstream
-// grows a gutter or a scroll readout.
+// Two editor surfaces: the custom-drawn surface in editor_custom.blood
+// (syntax spans, diagnostic squiggles, hover-by-byte-offset, caret
+// anchor, scroll readout, typing that syncs by construction) when
+// `EditorPaneState.use_custom` is set, and the interim plain-text
+// `v.editor_in` over `ui.SharedDocument` otherwise. Blood `pkg/ui`
+// itself still has no spans/decorations/hover-offset/gutter API
+// (docs 02 §4/§10, 10 editor rows) — the custom surface is ours,
+// built from text/rect/canvas primitives. The legacy gutter beside
+// `v.editor_in` cannot scroll-sync (no scroll readout); the custom
+// gutter paints only the visible window, so it cannot desync.
+// Integrator contract: editor_custom.blood header.
 namespace ide_blood
 
 /// One open tab as the strip needs to see it. `id` is the stable tab id
@@ -36,6 +38,10 @@ pub struct EditorPaneDiag {
     pub col: u64
     pub message: str
     pub has_fix: bool = false
+    /// Byte range [start, end) for the custom surface's squiggle.
+    /// 0/0 = derive from line/col + word at that offset.
+    pub start: u64 = 0
+    pub end: u64 = 0
 }
 
 /// Everything the pane renders from. `doc`/`owner` for the active tab are
@@ -74,6 +80,23 @@ pub struct EditorPaneState {
     pub hover: str = ""
     pub completion: Vec<EditorCompletion> = []
     pub completion_selected: u64 = 0
+    // Custom editor surface (editor_custom.blood). Integrator fills
+    // these from the active tab's CustomEditorState each frame and
+    // sets use_custom; defaults keep the legacy v.editor_in surface.
+    pub use_custom: bool = false
+    pub custom_source: str = ""
+    pub custom_caret: u64 = 0
+    pub custom_anchor: u64 = 0
+    pub custom_scroll_line: u64 = 0
+    pub custom_viewport_lines: u64 = 40
+    pub custom_dragging: bool = false
+    pub custom_goal_col: u64 = 0
+    pub custom_has_goal: bool = false
+    pub custom_scroll_frac: f32 = 0.0
+    /// Find-match byte ranges for highlight (custom_find_ranges).
+    pub custom_find: Vec<CustomRange> = []
+    /// Last hover byte offset; anchors the hover popup to its line.
+    pub custom_hover_offset: Option<u64> = .None
 }
 
 pub enum EditorPaneMsg {
@@ -96,6 +119,10 @@ pub enum EditorPaneMsg {
     CompletionSelect(u64)
     CompletionAccept
     CompletionDismiss
+    /// Raw custom-surface input (editor_custom.blood): integrator
+    /// runs custom_apply on the active tab's CustomEditorState and
+    /// stores the result (text_changed => sync engine/dirty/find).
+    Custom(CustomEditorMsg)
 }
 
 // Palette ported from ide_rune/theme.rs (doc 04 §4.3).
@@ -181,10 +208,12 @@ priv fn gutter<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
     }
 }
 
-/// Editor area: gutter + plain `v.editor_in` (selection, undo/redo,
-/// clipboard and IME come from `ui.doc`; no highlighting/decorations).
-/// Keyed by tab id so per-tab editor state survives tab switches,
-/// matching the Rune `editor-{id}` key (doc 04 §6).
+/// Editor area: custom surface (editor_custom.blood) when
+/// `use_custom`, else gutter + plain `v.editor_in` (selection,
+/// undo/redo, clipboard and IME come from `ui.doc`; no
+/// highlighting/decorations). Keyed by tab id so per-tab editor
+/// state survives tab switches, matching the Rune `editor-{id}`
+/// key (doc 04 §6).
 priv fn editor_area<Msg>(
     s: EditorPaneState,
     send: |move EditorPaneMsg| -> Msg,
@@ -195,7 +224,13 @@ priv fn editor_area<Msg>(
     let bg_st = v.style(ui.Style { bg: .Some(c_editor_bg()), clip_children: true })
     let empty_st = text_style(mut v, c_muted(), 13.0)
     v.row("editor-area", ui.Box { style: bg_st, h: .Fill }) { mut v =>
-        match doc {
+        if s.use_custom && s.active_id != 0 {
+            // Custom surface: doc/owner handles are not needed; the
+            // tab text lives in custom_source (typing syncs via
+            // EditorPaneMsg.Custom + custom_apply).
+            custom_editor_view(s, send, mut v)
+            minimap(s, send, mut v)
+        } else match doc {
             .Some(document) => {
                 match owner {
                     .Some(pane) => {
@@ -293,9 +328,11 @@ pub fn editor_pane<Msg>(
         }
         if s.find_open { find_bar(s, send, mut v) }
         editor_area(s, send, doc, owner, mut v)
-        if s.completion.len() > 0 { completion_popup(s, send, mut v) }
+        // Custom surface anchors completion/hover in-flow under the
+        // caret/hover line; only the legacy surface stacks them here.
+        if !s.use_custom && s.completion.len() > 0 { completion_popup(s, send, mut v) }
         if s.signature != "" { signature_bar(s, mut v) }
-        if s.hover != "" { hover_section(s, mut v) }
+        if !s.use_custom && s.hover != "" { hover_section(s, mut v) }
         diagnostics_list(s, send, mut v)
     }
 }
@@ -349,8 +386,9 @@ priv fn find_bar<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut
 // Minimap (Rune `minimap`): one bar per source line, width from line
 // length, colour from line kind, caret line cyan, click/drag jumps.
 // Rect bars (not canvas strokes): no 256-stroke cap, keys stable.
-// Shown cap 220 lines from the top; Rune windows by caret — pkg/ui
-// has no editor scroll readout to window against (honest gap).
+// Shown cap 220 lines; with the custom surface the window follows
+// custom_scroll_line (the scroll readout pkg/ui lacked), legacy
+// shows from the top.
 // ---------------------------------------------------------------------------
 
 priv const MINIMAP_MAX_LINES: u64 = 220
@@ -385,6 +423,10 @@ pub fn minimap_line_color(line: str) -> (u32, f32) {
 priv fn minimap<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
     let total = s.source_lines.len()
     let shown = if total < MINIMAP_MAX_LINES { total } else { MINIMAP_MAX_LINES }
+    let first = if s.use_custom && total > shown {
+        if s.custom_scroll_line < total - shown { s.custom_scroll_line }
+        else { total - shown }
+    } else { 0 }
     let map_st = v.style(ui.Style {
         bg: .Some(c_alpha(0x0c0f1eu32, 0.65)), border_w: 1.0, border: .Some(c_line())
         pad: ui.Insets.all(8.0), clip_children: true
@@ -400,7 +442,7 @@ priv fn minimap<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut 
         })
         v.col("minimap-lines", ui.Box { gap: 1.0 }) { mut v =>
             v.decorative()
-            for i in 0..shown {
+            for i in first..first + shown {
                 let line = s.source_lines[i]
                 let indent = minimap_indent(line)
                 if indent >= line.len() {
@@ -430,9 +472,9 @@ priv fn minimap<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut 
 }
 
 // ---------------------------------------------------------------------------
-// Signature help bar + hover section + completion popup (Rune shapes;
-// popup is an in-flow panel under the editor, not caret-anchored —
-// pkg/ui has no caret anchor API, honest gap).
+// Signature help bar + hover section + completion popup (Rune shapes).
+// Legacy surface: in-flow panels under the editor. Custom surface:
+// editor_custom.blood anchors hover/completion under their line.
 // ---------------------------------------------------------------------------
 
 priv fn signature_bar<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
@@ -449,7 +491,8 @@ priv fn signature_bar<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn hover_section<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
+/// Pub for editor_custom.blood (caret/hover-anchored rendering).
+pub fn hover_section<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
     let panel_st = v.style(ui.Style {
         bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_line())
         pad: ui.Insets.all(10.0), clip_children: true
@@ -490,7 +533,8 @@ priv fn completion_row<Msg>(
         "Complete ${item.label}")
 }
 
-priv fn completion_popup<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+/// Pub for editor_custom.blood (caret-anchored rendering).
+pub fn completion_popup<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
     let shown = if s.completion.len() < 14 { s.completion.len() } else { 14 }
     let panel_st = v.style(ui.Style {
         bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_alpha(0x8b5cf6u32, 0.45))

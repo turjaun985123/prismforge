@@ -77,3 +77,81 @@ jobs:
           grep -q '"name":"render_preview"' mcp-smoke.jsonl
           grep -q '"name":"screenshot_ide"' mcp-smoke.jsonl
           wc -l mcp-smoke.jsonl
+
+      # Gap-close proof (seat 5/5): IR panel data + gallery grade
+      # pipeline at the engine MCP layer. Assumed integrator
+      # surface: tools inspect_ir / optimize_report /
+      # bytecode_info -> structuredContent with non-empty
+      # ir_text / inspect_text / optimize.text / text /
+      # disassembly_text and bytecode_bytes/bytes, instructions,
+      # registers (ints > 0). NOTE: these make 35 tools (with set_grade), so
+      # .github/scripts/mcp-smoke.py EXPECTED_TOOLS must go
+      # 31 -> 34 in the same integrator change (that file is
+      # outside this seat). Grade uses the existing set_profile
+      # tool: a profile grade must change render_preview pixels,
+      # and clearing it must change the pixels back.
+      - name: IR inspect + grade profile probe (stdio MCP)
+        run: |
+          python3 - <<'PY'
+          import base64, json, subprocess
+          proc = subprocess.Popen(["./target/release/prismforge", "mcp"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+          def request(req_id, method, params):
+              proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id,
+                                           "method": method, "params": params}) + "\n")
+              proc.stdin.flush()
+              line = proc.stdout.readline()
+              assert line, f"no response to {method}"
+              msg = json.loads(line)
+              assert "result" in msg, f"{method}: {msg}"
+              return msg["result"]
+          def call(req_id, tool, args):
+              out = request(req_id, "tools/call", {"name": tool, "arguments": args})
+              assert out.get("isError") is not True, f"{tool}: {out}"
+              return out
+          def render_png(req_id):
+              content = call(req_id, "render_preview",
+                             {"width": 320, "height": 180})["content"][0]
+              assert content["type"] == "image" and content["mimeType"] == "image/png"
+              png = base64.b64decode(content["data"])
+              assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 1000
+              return png
+          try:
+              request(1, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                        "clientInfo": {"name": "ci", "version": "0"}})
+              proc.stdin.write(json.dumps(
+                  {"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+              proc.stdin.flush()
+              names = [t["name"] for t in request(2, "tools/list", {})["tools"]]
+              for tool in ("inspect_ir", "optimize_report", "bytecode_info"):
+                  assert tool in names, f"{tool} missing from tools: {names}"
+              call(3, "open_example", {"name": "warp"})
+              info = call(4, "inspect_ir", {}).get("structuredContent") or {}
+              assert len(info.get("ir_text", "")) > 100, "ir_text empty"
+              assert len((info.get("optimize") or {}).get("text", "")) > 20, "optimize text empty"
+              assert len(info.get("inspect_text", "")) > 20, "inspect_text empty"
+              assert info.get("bytecode_bytes", 0) > 0, "bytecode_bytes not > 0"
+              assert info.get("instructions", 0) > 0 and info.get("registers", 0) > 0, info
+              print(f"inspect_ir ok: bytecode={info['bytecode_bytes']}B "
+                    f"instr={info['instructions']} regs={info['registers']}")
+              opt = call(11, "optimize_report", {}).get("structuredContent") or {}
+              assert len(opt.get("text", "")) > 20 and opt.get("levels"), "optimize_report empty"
+              bc = call(12, "bytecode_info", {}).get("structuredContent") or {}
+              assert bc.get("bytes", 0) > 0 and bc.get("sections"), "bytecode_info empty"
+              assert len(bc.get("disassembly_text", "")) > 20, "disassembly empty"
+              print(f"optimize_report/bytecode_info ok: {bc['bytes']}B, "
+                    f"{len(bc['sections'])} sections")
+              plain = render_png(5)
+              profiles = call(6, "list_profiles", {}).get("structuredContent") or {}
+              offered = profiles.get("profiles") or []
+              assert offered, "list_profiles empty"
+              call(7, "set_profile", {"profile": offered[0]})
+              graded = render_png(8)
+              assert graded != plain, f"profile grade {offered[0]!r} did not change pixels"
+              call(9, "set_profile", {"profile": None})
+              assert render_png(10) != graded, "clearing profile left graded pixels in place"
+              print(f"grade profile probe ok ({offered[0]!r} changes pixels, clear reverts)")
+          finally:
+              proc.stdin.close(); proc.wait(timeout=30)
+          PY

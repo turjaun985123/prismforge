@@ -1,0 +1,801 @@
+// PrismForge IDE (Blood) — MCP over loopback HTTP, live control of
+// the running IDE (gap-close seat 2/5). Rune parity target:
+// `prismforge-ide --mcp-port <p>` (src/mcp.rs `handle_http_connection`
+// + `ControlHandle::start_http`): POST /mcp JSON-RPC 2.0, GET /health,
+// 127.0.0.1 only, per-session `Authorization: Bearer <token>`,
+// non-loopback Host/Origin rejected (DNS-rebinding defence), 16 KiB
+// header cap, 4 MiB payload cap, no SSE stream, no batching.
+//
+// Design (honest, and why not the alternatives):
+// - The Blood IDE already owns the document through its main
+//   `prismforge mcp` stdio engine client (mcp_client.blood): UI edits
+//   sync into it (`ui.sync`), external edits are polled back via
+//   `ide_status` revision -> `McpChanged`/`pending_mcp_source`.
+//   So this module is a thin HTTP front door to THAT client: it
+//   parses/authenticates/routes HTTP, hands the JSON-RPC body to the
+//   integrator as an `HttpEvent.Forward`, and writes back the exact
+//   response line the engine returns. Full tool surface for free
+//   (get_source/set_source, set_param, render_preview, diagnostics
+//   via analyze/ide_status, ide_status, ...), one shared document,
+//   UI edits visible to MCP and MCP edits live in the editor —
+//   exactly Rune's contract. No tool is reimplemented here.
+// - Not pkg/http: it drags caps [.Clock, .Fs, .Net, .Process,
+//   .Random, .Scheduler] plus pkg/tls (Blood crypto/TLS are early
+//   pre-alpha and UNAUDITED per pkg/http's own manifest) and a
+//   blocking `http.serve` that does not fit the Runner turn loop.
+//   This module needs only std `std.sys.Net` non-blocking sockets,
+//   polled between turns like the engine pipe. Plain HTTP on
+//   loopback only; NO TLS is claimed or offered — the bearer token
+//   is the credential, same as Rune.
+// - Not a spawned `prismforge mcp --http-port` bridge: that process
+//   would hold a SECOND document; external edits would not appear in
+//   the IDE and UI edits would not be visible to the client.
+// - One connection at a time: the engine is sequential anyway (one
+//   request in flight per mcp_client), so concurrent HTTP clients
+//   queue in the listen backlog instead of racing the document.
+//
+// INTEGRATION (integrator owns main.blood/state.blood):
+// - Start (palette `mcp-start` / `--mcp-port <p>` arg, default
+//   DEFAULT_PORT): token = `token_from_env()` (PRISMFORGE_MCP_TOKEN)
+//   or `generate_token()?`; `let server = HttpMcpServer.start(port,
+//   token)?` needs { std.sys.Net }; show `server.url()` + token in
+//   the status bar / print at startup, never return it from a tool.
+//   Root `provide` must add the Net + Random live layers and
+//   package.blood caps gain .Net/.Random (done in this seat).
+// - Each Runner turn: `match server.poll() {` needs { std.sys.Net }
+//     .Some(.Forward(id, body)) => queue on the MAIN engine client
+//         ahead of preview jobs: `client.send_raw_line(body)` +
+//         `flush_tx`, remember `id`; when `poll_raw_line_within(0)`
+//         yields the response line: `server.respond(id, line)`.
+//         Engine dead / timeout: `server.fail_request(id, msg)`.
+//         NOTE: raw-line forwarding bypasses mcp_client's pending_id
+//         bookkeeping — the integrator must serialise it with the
+//         existing Job queue (one request in flight on that client),
+//         e.g. as a Job kind whose answer routes to `respond`.
+//     .Some(.Notify(body)) => `client.send_raw_line(body)`; the 202
+//         is already queued by this module, no reply expected.
+//     .None => nothing this turn. `}`
+// - Stop (palette `mcp-stop` / quit): `server.stop()` consumes it.
+// - After a Forward that may have mutated the document, the existing
+//   ide_status revision poll already surfaces it via McpChanged; no
+//   new sync path is needed.
+namespace ide_blood.http_mcp
+
+/// Rune's palette default (`Start MCP Server (127.0.0.1:8765)`).
+pub const DEFAULT_PORT: u16 = 8765
+/// Header cap, mirroring Rune's 16 KiB.
+pub const MAX_HEAD_BYTES: u64 = 16384
+/// Payload cap, mirroring Rune/engine `MAX_PAYLOAD_BYTES` (4 MiB).
+pub const MAX_BODY_BYTES: u64 = 4194304
+/// Env override for the session token (tests / scripted launches).
+pub const TOKEN_ENV: str = "PRISMFORGE_MCP_TOKEN"
+/// Polls a half-sent request may idle before the connection is
+/// dropped (slow-loris bound; the Awaiting phase has no cap because
+/// a render_preview legitimately takes a while).
+priv const MAX_IDLE_POLLS: u64 = 10000
+
+// ---------------------------------------------------------------------------
+// Small string helpers (byte loops, same discipline as main.blood)
+// ---------------------------------------------------------------------------
+
+priv fn starts_with(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if s.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn str_range(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    let end = if to < s.len() { to } else { s.len() }
+    if from < end {
+        let run: view str = s[from..end]
+        out.push(run)
+    }
+    move out
+}
+
+priv fn trim_ascii(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && (s.byte(from) == ' ' || s.byte(from) == '\t') { from += 1 }
+    while to > from && (s.byte(to - 1) == ' ' || s.byte(to - 1) == '\t'
+        || s.byte(to - 1) == '\r' || s.byte(to - 1) == '\n') { to -= 1 }
+    str_range(s, from, to)
+}
+
+priv fn lower_ascii(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        out.push_byte(std.text.ascii_lower(s.byte(i)))
+    }
+    move out
+}
+
+/// Index of `needle` in `s` at or after `from`, or s.len() if absent.
+priv fn find_from(s: str, needle: str, from: u64) -> u64 {
+    if needle.len() == 0 || s.len() < needle.len() { return s.len() }
+    let last = s.len() - needle.len()
+    let i = from
+    while i <= last {
+        let hit = true
+        for k in 0..needle.len() {
+            if s.byte(i + k) != needle.byte(k) { hit = false; break }
+        }
+        if hit { return i }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn parse_u64(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+        if n > MAX_BODY_BYTES * 4 { return .Some(n) }
+    }
+    .Some(n)
+}
+
+// ---------------------------------------------------------------------------
+// Auth + Host checks (pure; mirror src/mcp.rs)
+// ---------------------------------------------------------------------------
+
+/// Constant-ish token compare: every byte position up to the longer
+/// length is examined and differences are accumulated, so timing does
+/// not reveal the matching prefix. (Length itself is not secret; an
+/// empty expected token never matches — `start` refuses one anyway.)
+pub fn token_matches(expected: str, presented: str) -> bool {
+    if expected.len() == 0 { return false }
+    let n = if expected.len() > presented.len() { expected.len() } else { presented.len() }
+    let diff: u64 = if expected.len() == presented.len() { 0 } else { 1 }
+    for i in 0..n {
+        let a: u64 = if i < expected.len() { expected.byte(i).to_u64() } else { 0 }
+        let b: u64 = if i < presented.len() { presented.byte(i).to_u64() } else { 0 }
+        diff += if a == b { 0 } else { 1 }
+    }
+    diff == 0
+}
+
+/// Host part of a Host/Origin value, without scheme/port/brackets
+/// (port of Rune's `header_host`).
+pub fn header_host(value: str) -> str {
+    let rest = value.clone()
+    let scheme = find_from(rest, "://", 0)
+    if scheme < rest.len() { rest = str_range(rest, scheme + 3, rest.len()) }
+    let slash = find_from(rest, "/", 0)
+    if slash < rest.len() { rest = str_range(rest, 0, slash) }
+    if starts_with(rest, "[") {
+        let close = find_from(rest, "]", 0)
+        if close < rest.len() { return str_range(rest, 1, close) }
+    }
+    let colon = find_from(rest, ":", 0)
+    if colon < rest.len() { rest = str_range(rest, 0, colon) }
+    lower_ascii(rest)
+}
+
+pub fn is_loopback_host(host: str) -> bool {
+    host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// ---------------------------------------------------------------------------
+// Response rendering (pure)
+// ---------------------------------------------------------------------------
+
+priv fn reason(status: u64) -> str {
+    match status {
+        200 => "OK"
+        202 => "Accepted"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        413 => "Payload Too Large"
+        431 => "Request Header Fields Too Large"
+        501 => "Not Implemented"
+        503 => "Service Unavailable"
+        _ => "Error"
+    }
+}
+
+/// One complete HTTP/1.1 response; `Connection: close` because the
+/// server serves one request per connection (MCP clients reconnect
+/// per call or tolerate close; Rune likewise answers one JSON body
+/// per POST with no SSE stream).
+pub fn render_response(status: u64, body: str) -> str {
+    "HTTP/1.1 ${status} ${reason(status)}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+}
+
+priv fn json_escape(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else if b < 0x20u8 { out.push("\\u00") ; out.push_byte(hex_digit(b / 16)) ; out.push_byte(hex_digit(b % 16)) }
+        else { out.push(str_range(s, i, i + 1)) }
+    }
+    move out
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+/// JSON-RPC error envelope with null id (Rune's `http_json_error` /
+/// parse-error shape).
+pub fn rpc_error_body(code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":${code},\"message\":\"${json_escape(message)}\"}}"
+}
+
+// ---------------------------------------------------------------------------
+// Request parsing + routing (pure)
+// ---------------------------------------------------------------------------
+
+pub enum Parsed {
+    /// Incomplete head or body. The flag asks the server to emit
+    /// `100 Continue` once (client sent `Expect: 100-continue`).
+    NeedMore(bool)
+    /// Answer immediately with this status + JSON body (health,
+    /// auth/route/cap rejections, JSON-RPC parse/batch errors).
+    Respond(u64, str)
+    /// Authenticated JSON-RPC request: forward to the engine and
+    /// answer with its response line.
+    Forward(str)
+    /// Authenticated JSON-RPC notification (no id): forward, answer
+    /// 202 with no body, expect no engine reply.
+    Notify(str)
+}
+
+priv struct Head {
+    method: str = ""
+    path: str = ""
+    host: str = ""
+    origin: str = ""
+    authorization: str = ""
+    content_length: u64 = 0
+    expect_continue: bool = false
+    chunked: bool = false
+}
+
+/// Parse + route one buffered request. `buf` may hold a partial
+/// request (returns NeedMore) — the server re-calls as bytes arrive.
+pub fn parse_request(buf: str, token: str) -> Parsed {
+    // Head terminator: CRLF per RFC, bare LF tolerated (Rune's
+    // BufReader line reading accepts both).
+    let crlf = find_from(buf, "\r\n\r\n", 0)
+    let lf = find_from(buf, "\n\n", 0)
+    let head_end: u64 = 0
+    let body_at: u64 = 0
+    if crlf < buf.len() && (lf >= buf.len() || crlf <= lf) {
+        head_end = crlf
+        body_at = crlf + 4
+    } else if lf < buf.len() {
+        head_end = lf
+        body_at = lf + 2
+    } else {
+        if buf.len() > MAX_HEAD_BYTES {
+            return .Respond(431, rpc_error_body(-32000, "headers too large"))
+        }
+        return .NeedMore(false)
+    }
+    if head_end > MAX_HEAD_BYTES {
+        return .Respond(431, rpc_error_body(-32000, "headers too large"))
+    }
+    let head = parse_head(str_range(buf, 0, head_end))
+    // DNS-rebinding defence, before routing or auth (Rune order).
+    if head.host != "" && !is_loopback_host(header_host(head.host)) {
+        return .Respond(403, rpc_error_body(-32000, "non-loopback host header rejected"))
+    }
+    if head.origin != "" && !is_loopback_host(header_host(head.origin)) {
+        return .Respond(403, rpc_error_body(-32000, "non-loopback origin header rejected"))
+    }
+    let route = str_range(head.path, 0, find_from(head.path, "?", 0))
+    if route == "/health" && head.method == "GET" {
+        return .Respond(200, "{\"ok\":true,\"service\":\"prismforge-mcp\"}")
+    }
+    if route != "/mcp" {
+        return .Respond(404, rpc_error_body(-32000,
+            "only POST /mcp (and GET /health) exist on this server"))
+    }
+    if head.method != "POST" {
+        return .Respond(405, rpc_error_body(-32000,
+            "this server implements POST /mcp only; there is no SSE GET stream"))
+    }
+    let presented = if starts_with(head.authorization, "Bearer ") {
+        str_range(head.authorization, 7, head.authorization.len())
+    } else {
+        ""
+    }
+    if !token_matches(token, presented) {
+        return .Respond(401, rpc_error_body(-32000,
+            "missing or wrong session token: send Authorization: Bearer <token> (shown in the IDE status bar / printed at startup)"))
+    }
+    if head.chunked {
+        return .Respond(501, rpc_error_body(-32000,
+            "chunked transfer-encoding is not supported; send Content-Length"))
+    }
+    if head.content_length > MAX_BODY_BYTES {
+        return .Respond(413, rpc_error_body(-32000,
+            "payload exceeds ${MAX_BODY_BYTES} bytes"))
+    }
+    if buf.len() - body_at < head.content_length {
+        return .NeedMore(head.expect_continue)
+    }
+    let body = str_range(buf, body_at, body_at + head.content_length)
+    classify_body(body)
+}
+
+/// JSON-RPC envelope classification: parse error / batch / invalid
+/// are answered here (Rune shapes); a well-formed request or
+/// notification is forwarded verbatim so ids, params and any future
+/// fields reach the engine untouched.
+priv fn classify_body(body: str) -> Parsed {
+    let msg = try {
+        std.json.decode_value_bytes(body, std.json.MAX_DEPTH)?
+    } catch {
+        std.json.Bad { .. } => return .Respond(200,
+            rpc_error_body(-32700, "parse error: invalid JSON")),
+    }
+    match msg {
+        .List { .. } => return .Respond(200,
+            rpc_error_body(-32600, "batch requests are not supported")),
+        _ => {}
+    }
+    let has_method = match (try msg.get("method")).ok() {
+        .Some(std.json.Value.Str { .. }) => true,
+        _ => false,
+    }
+    if !has_method {
+        return .Respond(200, rpc_error_body(-32600, "invalid request: no method"))
+    }
+    let has_id = match (try msg.get("id")).ok() {
+        .Some(_) => true,
+        .None => false,
+    }
+    if has_id { .Forward(body) } else { .Notify(body) }
+}
+
+priv fn parse_head(head: str) -> Head {
+    let h = Head {}
+    let first = true
+    let start: u64 = 0
+    for i in 0..head.len() + 1 {
+        if i < head.len() && head.byte(i) != '\n' { continue }
+        let line = trim_ascii(str_range(head, start, i))
+        start = i + 1
+        if line == "" { continue }
+        if first {
+            first = false
+            let sp1 = find_from(line, " ", 0)
+            h.method = str_range(line, 0, sp1)
+            let rest = trim_ascii(str_range(line, sp1, line.len()))
+            let sp2 = find_from(rest, " ", 0)
+            h.path = str_range(rest, 0, sp2)
+            continue
+        }
+        let colon = find_from(line, ":", 0)
+        if colon >= line.len() { continue }
+        let name = lower_ascii(trim_ascii(str_range(line, 0, colon)))
+        let value = trim_ascii(str_range(line, colon + 1, line.len()))
+        if name == "host" { h.host = value }
+        else if name == "origin" { h.origin = value }
+        else if name == "authorization" { h.authorization = value }
+        else if name == "content-length" { h.content_length = parse_u64(value) ?? 0 }
+        else if name == "expect" {
+            h.expect_continue = lower_ascii(value) == "100-continue"
+        } else if name == "transfer-encoding" {
+            h.chunked = find_from(lower_ascii(value), "chunked", 0) < value.len()
+        }
+    }
+    move h
+}
+
+// ---------------------------------------------------------------------------
+// Token source
+// ---------------------------------------------------------------------------
+
+/// Session token from the environment, if set and non-empty.
+pub fn token_from_env() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(TOKEN_ENV) is .Some(t) && t != "" {
+        .Some(t)
+    } else {
+        .None
+    }
+}
+
+/// Fresh 192-bit session token (hex) from OS randomness. Blood's
+/// crypto is unaudited, but this is raw OS entropy hex-encoded, no
+/// cipher involved; the token only ever travels over loopback.
+pub fn generate_token() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(24)?
+    let out: str = ""
+    for b in bytes {
+        out.push_byte(hex_digit(b / 16u8))
+        out.push_byte(hex_digit(b % 16u8))
+    }
+    move out
+}
+
+// ---------------------------------------------------------------------------
+// Server: non-blocking, one connection at a time, polled per turn
+// ---------------------------------------------------------------------------
+
+pub struct BadToken {}
+
+pub enum HttpEvent {
+    /// Forward this JSON-RPC body to the engine; answer with
+    /// `respond(id, response_line)` or `fail_request(id, message)`.
+    Forward(u64, str)
+    /// Forward this notification; no reply is expected or wanted.
+    Notify(str)
+}
+
+@derive(Copy, Eq)
+priv enum Phase { Reading, Awaiting, Writing }
+
+priv struct Conn {
+    id: u64
+    fd: std.os.Fd
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    tx_off: u64
+    phase: Phase
+    idle_polls: u64
+    sent_continue: bool
+    event_sent: bool
+}
+
+pub struct HttpMcpServer {
+    priv listener: std.os.Fd
+    pub port: u16
+    priv token: str
+    priv conn: Option<Conn>
+    priv next_id: u64
+    /// Last accept/recv/send failure, for the status bar. The server
+    /// keeps listening through transient connection errors.
+    pub last_error: str
+}
+
+/// Bind 127.0.0.1:`port` (0 = OS-assigned; read `server.port`).
+/// Refuses an empty token — an unauthenticated control port is never
+/// the right default, even on loopback.
+pub fn HttpMcpServer.start(port: u16, token: str) -> HttpMcpServer
+    needs { std.sys.Net } fails { std.sys.IoError, BadToken }
+{
+    if token == "" { fail BadToken {} }
+    let listener: std.os.Fd = std.sys.Net.listen(
+        std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+    let bound = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Net.close_quiet(move listener)
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    HttpMcpServer {
+        listener
+        port: bound
+        token: token.clone()
+        conn: .None
+        next_id: 1
+        last_error: ""
+    }
+}
+
+pub fn HttpMcpServer.url(s: HttpMcpServer) -> str {
+    "http://127.0.0.1:${s.port}/mcp"
+}
+
+/// True while a client request is being read, awaited or answered.
+pub fn HttpMcpServer.busy(s: HttpMcpServer) -> bool {
+    s.conn is .Some(_)
+}
+
+/// Answer a forwarded request with the engine's response line.
+pub fn HttpMcpServer.respond(mut s: HttpMcpServer, id: u64, body: str)
+    needs { std.sys.Net }
+{
+    queue_response(mut s, id, 200, body)
+}
+
+/// Answer a forwarded request when the engine cannot (dead, timed
+/// out): JSON-RPC server error over HTTP 503, Rune's shape.
+pub fn HttpMcpServer.fail_request(mut s: HttpMcpServer, id: u64, message: str)
+    needs { std.sys.Net }
+{
+    queue_response(mut s, id, 503, rpc_error_body(-32000, message))
+}
+
+priv fn queue_response(mut s: HttpMcpServer, id: u64, status: u64, body: str)
+    needs { std.sys.Net }
+{
+    let taken = std.mem.replace<Option<Conn>>(mut s.conn, .None)
+    if taken is .Some(mut c) {
+        if c.id == id && c.phase is .Awaiting {
+            c.tx.clear()
+            c.tx.push_str(render_response(status, body))
+            c.tx_off = 0
+            c.phase = .Writing
+        }
+        // Swap, never assign over a linear slot (main.blood rule);
+        // the swapped-out value is .None by construction.
+        let old = std.mem.replace<Option<Conn>>(mut s.conn, .Some(move c))
+        if old is .Some(old_c) { close_conn(move old_c) }
+    }
+}
+
+/// Stop listening and drop any live connection.
+pub fn HttpMcpServer.stop(move s: HttpMcpServer) needs { std.sys.Net } {
+    let HttpMcpServer { listener, conn, .. } = move s
+    if conn is .Some(c) { close_conn(move c) }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn close_conn(move c: Conn) needs { std.sys.Net } {
+    let Conn { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Flush queued tx; true when fully written. WouldBlock is not an
+/// error (retry next turn); a dead peer reports false with
+/// `c.phase` left Writing and `idle_polls` maxed so poll drops it.
+priv fn flush_conn(mut c: Conn) -> bool needs { std.sys.Net } {
+    while c.tx_off < c.tx.len() {
+        let n = try {
+            std.sys.Net.send_from(c.fd, c.tx, c.tx_off)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock { return false }
+                c.idle_polls = MAX_IDLE_POLLS + 1
+                return false
+            },
+        }
+        if n == 0 { return false }
+        c.tx_off += n
+    }
+    true
+}
+
+/// Drive the server one turn: accept, read, route, write. Returns
+/// at most one event per call; call every Runner turn while running.
+pub fn HttpMcpServer.poll(mut s: HttpMcpServer) -> Option<HttpEvent>
+    needs { std.sys.Net }
+{
+    // Accept when idle.
+    if s.conn is .None {
+        let accepted = try {
+            std.sys.Net.accept_nonblocking(s.listener)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) {
+                    s.last_error = "MCP HTTP accept failed"
+                }
+                return .None
+            },
+        }
+        let id = s.next_id
+        s.next_id += 1
+        let fresh = Conn {
+            id
+            fd: accepted
+            rx: std.bytes.Bytes.new()
+            tx: std.bytes.Bytes.new()
+            tx_off: 0
+            phase: .Reading
+            idle_polls: 0
+            sent_continue: false
+            event_sent: false
+        }
+        let old = std.mem.replace<Option<Conn>>(mut s.conn, .Some(move fresh))
+        if old is .Some(old_c) { close_conn(move old_c) }
+    }
+    let taken = std.mem.replace<Option<Conn>>(mut s.conn, .None)
+    let .Some(mut c) = taken else { return .None }
+    let event: Option<HttpEvent> = .None
+    let drop_conn = false
+
+    if c.phase is .Writing {
+        if flush_conn(mut c) || c.idle_polls > MAX_IDLE_POLLS {
+            drop_conn = true
+        }
+    } else if c.phase is .Reading {
+        // A queued 100-continue goes out before more reading.
+        if c.tx_off < c.tx.len() { let _ = flush_conn(mut c) }
+        // recv_upto: WouldBlock = nothing ready yet; 0 = peer closed.
+        // They must not be conflated or an idle-but-open connection
+        // would be dropped on its first poll.
+        let n = try {
+            std.sys.Net.recv_upto(c.fd, mut c.rx, 65536)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock { 0 } else { drop_conn = true; 0 }
+            },
+        }
+        if !drop_conn && n == 0 && c.rx.len() > 0 {
+            // Either WouldBlock with a partial request buffered, or
+            // EOF mid-request: the parse below decides — a complete
+            // request still routes, NeedMore + idle cap drops it.
+            c.idle_polls += 1
+            if c.idle_polls > MAX_IDLE_POLLS { drop_conn = true }
+        } else if !drop_conn && n > 0 {
+            c.idle_polls = 0
+        }
+        if !drop_conn && n == 0 && c.rx.len() == 0 {
+            c.idle_polls += 1
+            if c.idle_polls > MAX_IDLE_POLLS { drop_conn = true }
+        }
+        if !drop_conn && c.rx.len() > 0 {
+            let buf = try {
+                c.rx.to_str()?
+            } catch {
+                std.Malformed { .. } => {
+                    c.tx.clear()
+                    c.tx.push_str(render_response(400,
+                        rpc_error_body(-32700, "parse error: body is not UTF-8")))
+                    c.tx_off = 0
+                    c.phase = .Writing
+                    ""
+                },
+            }
+            if buf != "" {
+                match parse_request(buf, s.token) {
+                    .NeedMore(want_continue) => {
+                        if want_continue && !c.sent_continue {
+                            c.sent_continue = true
+                            c.tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+                            let _ = flush_conn(mut c)
+                        }
+                        if c.rx.len() > MAX_HEAD_BYTES + MAX_BODY_BYTES {
+                            drop_conn = true
+                        }
+                    }
+                    .Respond(status, body) => {
+                        c.tx.clear()
+                        c.tx.push_str(render_response(status, body))
+                        c.tx_off = 0
+                        c.phase = .Writing
+                    }
+                    .Forward(body) => {
+                        c.phase = .Awaiting
+                        if !c.event_sent {
+                            c.event_sent = true
+                            event = .Some(.Forward(c.id, body))
+                        }
+                    }
+                    .Notify(body) => {
+                        c.tx.clear()
+                        c.tx.push_str(render_response(202, ""))
+                        c.tx_off = 0
+                        c.phase = .Writing
+                        if !c.event_sent {
+                            c.event_sent = true
+                            event = .Some(.Notify(body))
+                        }
+                    }
+                }
+            }
+        }
+        // Writing phase entered this turn: try to flush at once so a
+        // health/auth answer does not wait a whole extra turn.
+        if !drop_conn && c.phase is .Writing {
+            if flush_conn(mut c) { drop_conn = true }
+        }
+    }
+    // .Awaiting: nothing to drive until respond/fail_request.
+
+    if drop_conn {
+        close_conn(move c)
+    } else {
+        let old = std.mem.replace<Option<Conn>>(mut s.conn, .Some(move c))
+        if old is .Some(old_c) { close_conn(move old_c) }
+    }
+    move event
+}
+
+// ---------------------------------------------------------------------------
+// Tests (pure logic only; test_caps stay [.Stdio])
+// ---------------------------------------------------------------------------
+
+priv fn req(method: str, path: str, headers: str, body: str) -> str {
+    "${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:8765\r\n${headers}Content-Length: ${body.len()}\r\n\r\n${body}"
+}
+
+test "http_mcp: token compare" {
+    assert token_matches("abc123", "abc123")
+    assert !token_matches("abc123", "abc124")
+    assert !token_matches("abc123", "abc12")
+    assert !token_matches("abc123", "abc1234")
+    assert !token_matches("", "")
+    assert !token_matches("", "x")
+}
+
+test "http_mcp: host parsing" {
+    assert header_host("127.0.0.1:8765") == "127.0.0.1"
+    assert header_host("localhost:8765") == "localhost"
+    assert header_host("[::1]:8765") == "::1"
+    assert header_host("http://127.0.0.1:8765") == "127.0.0.1"
+    assert is_loopback_host(header_host("evil.example.com"))
+        == false
+    assert is_loopback_host("::1")
+}
+
+test "http_mcp: health, routing, auth" {
+    assert parse_request(req("GET", "/health", "", ""), "tok")
+        is .Respond(200, _)
+    assert parse_request(req("GET", "/nope", "", ""), "tok")
+        is .Respond(404, _)
+    assert parse_request(req("GET", "/mcp", "", ""), "tok")
+        is .Respond(405, _)
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"
+    assert parse_request(req("POST", "/mcp", "", body), "tok")
+        is .Respond(401, _)
+    assert parse_request(
+        req("POST", "/mcp", "Authorization: Bearer wrong\r\n", body), "tok")
+        is .Respond(401, _)
+    assert parse_request(
+        req("POST", "/mcp", "Authorization: Bearer tok\r\n", body), "tok")
+        is .Forward(_)
+    // DNS-rebinding: non-loopback Host rejected before auth.
+    let evil = "POST /mcp HTTP/1.1\r\nHost: evil.example.com\r\nAuthorization: Bearer tok\r\nContent-Length: ${body.len()}\r\n\r\n${body}"
+    assert parse_request(evil, "tok") is .Respond(403, _)
+    let evil_origin = req("POST", "/mcp",
+        "Origin: https://evil.example.com\r\nAuthorization: Bearer tok\r\n", body)
+    assert parse_request(evil_origin, "tok") is .Respond(403, _)
+}
+
+test "http_mcp: envelope classification" {
+    let auth = "Authorization: Bearer tok\r\n"
+    assert parse_request(req("POST", "/mcp", auth,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"), "tok")
+        is .Notify(_)
+    assert parse_request(req("POST", "/mcp", auth, "not json"), "tok")
+        is .Respond(200, _)
+    assert parse_request(req("POST", "/mcp", auth,
+        "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}]"), "tok")
+        is .Respond(200, _)
+    assert parse_request(req("POST", "/mcp", auth,
+        "{\"jsonrpc\":\"2.0\",\"id\":1}"), "tok")
+        is .Respond(200, _)
+    // String ids (legal JSON-RPC) forward untouched.
+    assert parse_request(req("POST", "/mcp", auth,
+        "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"tools/call\",\"params\":{\"name\":\"ide_status\",\"arguments\":{}}}"), "tok")
+        is .Forward(_)
+}
+
+test "http_mcp: partial, caps, chunked, continue" {
+    let auth = "Authorization: Bearer tok\r\n"
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"
+    let full = req("POST", "/mcp", auth, body)
+    assert parse_request(str_range(full, 0, 20), "tok") is .NeedMore(false)
+    assert parse_request(str_range(full, 0, full.len() - 3), "tok")
+        is .NeedMore(false)
+    let cont = req("POST", "/mcp", "${auth}Expect: 100-continue\r\n", body)
+    assert parse_request(str_range(cont, 0, cont.len() - 3), "tok")
+        is .NeedMore(true)
+    let chunked = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    assert parse_request(chunked, "tok") is .Respond(501, _)
+    let huge = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok\r\nContent-Length: ${MAX_BODY_BYTES + 1}\r\n\r\n"
+    assert parse_request(huge, "tok") is .Respond(413, _)
+}
+
+test "http_mcp: response rendering" {
+    let r = render_response(200, "{\"ok\":true}")
+    assert r.contains("HTTP/1.1 200 OK\r\n")
+    assert r.contains("Content-Length: 11\r\n")
+    assert r.contains("Connection: close\r\n")
+    let e = rpc_error_body(-32000, "say \"hi\"\\bye")
+    assert e.contains("\\\"hi\\\"")
+    assert e.contains("\\\\bye")
+    assert render_response(202, "").contains("Content-Length: 0\r\n")
+}

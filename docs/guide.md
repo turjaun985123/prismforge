@@ -842,6 +842,13 @@ Transports:
   HTTP; prints URL + session token (`--http-port 0` picks a free
   port).
 - `prismforge-ide --mcp` — same stdio server from the IDE binary.
+- `prismforge-ide-blood --mcp` — Blood IDE stdio proxy to a spawned
+  `prismforge mcp`.
+- `prismforge-ide-blood --mcp-port <port>` — Blood IDE headless
+  loopback HTTP server (no window; prints `url:` / `token:` lines,
+  `POST /mcp` + `GET /health`, Bearer required; port 0 =
+  OS-assigned). The Blood palette `mcp-start`/`mcp-stop` runs the
+  same server against the live window document.
 - `prismforge-ide --mcp-port <port>` — the IDE window hosts MCP over
   loopback HTTP sharing the window's document: MCP edits land in the
   editor/preview on the next frame, UI edits are visible to MCP
@@ -875,7 +882,7 @@ Connect to the live IDE window (HTTP):
 }
 ```
 
-Tools (31): `ide_status`, `list_examples`, `list_generators`
+Tools (35): `ide_status`, `list_examples`, `list_generators`
 (categories + counts), `list_palettes`, `list_profiles`,
 `open_example` (embedded example, generator id, or
 `examples/<name>.pf`), `open_file`, `new_scene`, `get_source`,
@@ -884,7 +891,11 @@ or ambiguous), `insert_text` (offset or line/column), `save_file`,
 `list_params`, `set_param` (clamped to the declared range like the
 IDE sliders; `null` clears), `set_seed`, `set_palette` (palette id
 or custom stops; replaces the scene's `main` palette, else first
-declared), `set_profile` (art-director grade after render),
+declared), `set_profile` (art-director grade after render), `set_grade`
+(exposure/contrast/saturation/vignette/bloom/tone/quality/samples;
+partial merge, `clear`/`grade: null` resets), `inspect_ir` (IR +
+HIR + optimize report), `optimize_report` (per-level pass stats),
+`bytecode_info` (sections + disassembly),
 `set_resolution`, `set_backend` (cpu/gpu/jit/auto, honest
 availability), `render_preview` (PNG image content + timings, frame
 hash, luminance stddev, diagnostics), `get_diagnostics`,

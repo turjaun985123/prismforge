@@ -25,7 +25,10 @@ End-to-end documentation — how it works, how to code PrismScript
 
 ## Status
 
-**v2.1.0 — dual IDE (Rune + Blood), live MCP control, IDE design round** (on the v2.0.0 V3
+**v2.2.0 — Blood IDE 1:1 gap-close** (custom editor with highlight/
+squiggles/hover, native dialogs + picker fallback, HTTP MCP, gallery
+grade, IR/bytecode panels; on the v2.1.0 dual IDE + live MCP control
+and the v2.0.0 V3
 PrismScript compiler, flagship Rune IDE, and generators-as-examples): write `.pf`
 programs, compile to `.pfc` bytecode v4, render on CPU VM, Cranelift JIT
 or GPU (WGSL) with full 2D parity. The 100 designs are editable
@@ -280,8 +283,9 @@ headlessly (`ci-ide.yml`) and uploads them as artifacts.
 PrismForge speaks the [Model Context Protocol](https://modelcontextprotocol.io)
 (JSON-RPC 2.0, protocol 2025-03-26) so an agent can drive the document
 live: open examples/generators/files, edit source, read diagnostics,
-tune params/seed/palette/profile/resolution/backend, render previews
-(PNG image content), and export images/sequences — 31 tools plus
+tune params/seed/palette/profile/grade/resolution/backend, inspect
+IR/bytecode, render previews (PNG image content), and export
+images/sequences — 35 tools plus
 `prismforge://source|diagnostics|preview|status` resources.
 
 ```sh
@@ -289,13 +293,18 @@ prismforge mcp                        # headless core over stdio
 prismforge mcp --http-port 8765       # headless core, loopback HTTP + token
 prismforge-ide --mcp                  # same stdio server from the IDE binary
 prismforge-ide --mcp-port 8765        # IDE window hosting live MCP control
+prismforge-ide-blood --mcp            # Blood IDE: stdio proxy to the engine
+prismforge-ide-blood --mcp-port 8765  # Blood IDE: headless HTTP MCP server
 ```
 
-With `--mcp-port` the window and the agent share one document: MCP
-edits appear in the editor/preview on the next frame, UI edits are
+With Rune `--mcp-port` the window and the agent share one document:
+MCP edits appear in the editor/preview on the next frame, UI edits are
 visible to MCP `get_source`/`ide_status`. The command palette
 (Ctrl+P → "Start MCP Server", default port 8765) does the same from a
 running window; the status bar shows `MCP 127.0.0.1:<port> · token …`.
+Blood `--mcp-port` is a dedicated headless HTTP loop (prints `url:` /
+`token:` lines); its palette `mcp-start`/`mcp-stop` runs the same
+server against the live window document. See `docs/blood-ide.md`.
 
 Agent config (stdio):
 

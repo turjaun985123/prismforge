@@ -15,6 +15,8 @@ MCP (Model Context Protocol) server, JSON-RPC 2.0, protocol
 | `prismforge-ide --mcp` | Same stdio server from the IDE binary. |
 | `prismforge-ide --mcp-port 8765` | **Live window**: IDE hosts MCP on `http://127.0.0.1:8765/mcp`, token printed + in status bar. MCP edits appear in editor/preview next frame; UI edits visible to MCP. |
 | Ctrl+P → Start MCP Server | Same live hosting from a running window (default 8765); Stop MCP Server ends it. |
+| `prismforge-ide-blood --mcp` | Blood IDE stdio proxy to a spawned `prismforge mcp`. |
+| `prismforge-ide-blood --mcp-port 8765` | Blood IDE **headless** loopback HTTP (no window); prints `url:` / `token:` lines, `POST /mcp` + `GET /health`, Bearer required, port 0 = OS-assigned. Palette `mcp-start`/`mcp-stop` = live-window equivalent. |
 
 Agent config:
 
@@ -31,7 +33,7 @@ Agent config:
 }
 ```
 
-## Tools (31)
+## Tools (35)
 
 Document: `ide_status`, `list_examples`, `list_generators`
 (categories+counts, optional `category`), `list_palettes`,
@@ -47,7 +49,11 @@ declared range; `value: null` clears), `set_seed {seed|null}`,
 `set_palette {palette|null}` (id or `"#111111,#222222"`; replaces
 `main` palette else first declared), `set_profile {profile|null}`
 (grade after render), `set_resolution {width,height|clear}`,
-`set_backend {cpu|gpu|jit|auto}` (honest availability).
+`set_backend {cpu|gpu|jit|auto}` (honest availability),
+`set_grade {exposure?, contrast?, saturation?, vignette?, bloom?,
+tone?, quality?, samples?, clear?}` (partial merge over current
+grade; `grade: null`/`clear: true` resets; samples supersample on
+CPU frame 0).
 
 Render/export: `render_preview {width?,height?,frame?}` → PNG image
 content + text/structured metadata (timings, frame_hash,
@@ -57,6 +63,10 @@ luminance_stddev, non_uniform, diagnostics). Default size:
 overwrite=true}` (default size: resolution or scene declared),
 `export_sequence {pattern|dir+prefix, frames?, fps?, width?,
 height?}`.
+
+Inspect: `inspect_ir` (IR + HIR + inspect text + optimize report +
+counts), `optimize_report` (per-level O0-O3 pass stats),
+`bytecode_info` (sections + disassembly).
 
 Animation/commands: `animation_seek {frame|fraction}`,
 `animation_play`, `animation_pause`, `list_commands`,

@@ -118,6 +118,20 @@ Example: `examples/halftone-sunrise.pf` (seamless halftone
 sunrise loop). Loop authoring + halftone technique:
 `docs/guide.md`, `references/language.md`.
 
+## IDE binaries (Rune + Blood, 1:1)
+
+Both IDEs ship in the release: `prismforge-ide` (Rune) and
+`prismforge-ide-blood` (Blood). Shared CLI: `--version`, `--help`,
+`--smoke`, `--mcp` (stdio, 35 tools), `--list-scenes`, `--snap
+<path> --scene <name> --size 1600x1000 --scale 1 --settle`,
+`--tree <path> --scene <name>`, `--script <events.json> --frames N
+--every M --strip <png> --dump-source <path>`. Scenes: `script
+generators problems animation command ir highlight hover picker
+gallery-grade`. Blood extras: `--mcp-port <port>` headless HTTP
+(prints `url:`/`token:`; Rune `--mcp-port` opens the window),
+`--file-dialog-probe open|save` (zenity contract). Parity matrix:
+`docs/blood-ide.md`.
+
 ## Exit behaviour
 
 Errors are explicit and non-zero: unknown design/palette/function,

@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.2.0 — Blood IDE 1:1 gap-close
+
+- **Custom Blood editor** (`editor_custom.blood`): PrismScript
+  syntax highlighting, diagnostic squiggles, hover by byte offset,
+  caret/selection, find highlights, minimap/goto/completion at the
+  real caret. `Tab.source` is the document truth (typing sync
+  proven by the `--script --dump-source` CI probe against live
+  engine `get_source`).
+- **Native file dialogs**: zenity (`--file-selection`, `--save`)
+  then kdialog, spawn-polled per UI turn, in-app picker fallback
+  overlay. `--file-dialog-probe open|save` headless contract.
+- **Blood MCP HTTP**: `--mcp-port <port>` headless loopback server
+  (`url:`/`token:` lines, `POST /mcp`, `GET /health`, Bearer;
+  port 0 = OS-assigned) plus palette `mcp-start`/`mcp-stop` in the
+  live window. Forwards serialised through the engine job queue.
+- **Gallery grade**: exposure/contrast/saturation/vignette/bloom/
+  tone/quality/resolution applied to catalog thumbnails + detail
+  via the new MCP `set_grade` tool.
+- **IR/bytecode panels**: new MCP tools `inspect_ir`,
+  `optimize_report`, `bytecode_info` (35 tools total); panels show
+  IR/HIR/inspect/optimize/disassembly from real engine results.
+- **Headless parity**: scenes `highlight hover picker
+  gallery-grade` join the existing six; `--tree` JSON element
+  tree; `--script` tap/type/key replay with strip PNG.
+- Honest limits: custom-editor monospace-cell geometry + no IME
+  composition; Blood `--mcp-port` is headless (palette is the
+  live-window path); thumbnail supersampling capped at 4 samples;
+  real-window/real-GPU verdicts remain the user's.
+
 ## v2.1.0 — dual IDE (Rune + Blood), live MCP, halftone/video, icons/objects
 
 - **Blood IDE 1:1 port** (`ide-blood/`, Blood 0.0.19 + `pkg/ui`): engine

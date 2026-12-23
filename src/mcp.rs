@@ -57,7 +57,9 @@ use serde_json::{Value, json};
 use crate::catalog::{find_design, generator_infos};
 use crate::color::{PALETTES, resolve_palette};
 use crate::compiler::analyze;
-use crate::engine::{Framebuffer, Profile, RenderSettings, apply_bloom, apply_grade};
+use crate::engine::{
+    Framebuffer, Profile, Quality, RenderSettings, ToneMapping, apply_bloom, apply_grade,
+};
 use crate::export::{ImageFormat, encode_bytes, save_image};
 use crate::noise::derive_seed;
 use crate::script::{self, ParamInfo, Program};
@@ -263,6 +265,68 @@ impl PreviewMeta {
     }
 }
 
+/// Gallery grade applied after rendering (the IDE generator-browser
+/// grade sliders): exposure/contrast/saturation/vignette/bloom,
+/// tone mapping and quality samples. `None` in the core means no
+/// grade pass at all (plain script render, profile aside); a set
+/// grade merges over a set profile's params, field by field, so
+/// both IDEs grade generator and plain example entries alike.
+/// Samples supersample on the CPU backend at frame 0 (the catalog
+/// pipeline shape); other backends/frames render scaled and the
+/// grade pass still applies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct McpGrade {
+    pub exposure: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub vignette: f32,
+    pub bloom: f32,
+    pub tone: ToneMapping,
+    pub quality: Quality,
+    pub samples: u32,
+}
+
+impl Default for McpGrade {
+    /// Rune/Blood gallery defaults.
+    fn default() -> Self {
+        Self {
+            exposure: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            vignette: 0.12,
+            bloom: 0.10,
+            tone: ToneMapping::Neutral,
+            quality: Quality::Standard,
+            samples: Quality::Standard.samples(),
+        }
+    }
+}
+
+impl McpGrade {
+    fn to_json(&self) -> Value {
+        json!({
+            "exposure": self.exposure,
+            "contrast": self.contrast,
+            "saturation": self.saturation,
+            "vignette": self.vignette,
+            "bloom": self.bloom,
+            "tone": match self.tone {
+                ToneMapping::Neutral => "neutral",
+                ToneMapping::Reinhard => "reinhard",
+                ToneMapping::Aces => "aces",
+                ToneMapping::None => "none",
+            },
+            "quality": match self.quality {
+                Quality::Preview => "preview",
+                Quality::Standard => "standard",
+                Quality::High => "high",
+                Quality::Ultra => "ultra",
+            },
+            "samples": self.samples,
+        })
+    }
+}
+
 /// The shared document/control state. See the module docs for the
 /// threading model; never compile or render while holding it.
 pub struct ControlCore {
@@ -280,6 +344,7 @@ pub struct ControlCore {
     pub seed: Option<u64>,
     pub palette: Option<String>,
     pub profile: Option<String>,
+    pub grade: Option<McpGrade>,
     pub resolution: Option<(u32, u32)>,
     pub backend: Backend,
     pub frame: u32,
@@ -321,6 +386,7 @@ pub struct Snapshot {
     pub seed: Option<u64>,
     pub palette: Option<String>,
     pub profile: Option<String>,
+    pub grade: Option<McpGrade>,
     pub resolution: Option<(u32, u32)>,
     pub backend: Backend,
     pub frame: u32,
@@ -388,6 +454,7 @@ impl ControlHandle {
                 seed: None,
                 palette: None,
                 profile: None,
+                grade: None,
                 resolution: None,
                 backend: Backend::Cpu,
                 frame: 0,
@@ -436,6 +503,7 @@ impl ControlHandle {
             seed: core.seed,
             palette: core.palette.clone(),
             profile: core.profile.clone(),
+            grade: core.grade,
             resolution: core.resolution,
             backend: core.backend,
             frame: core.frame,
@@ -527,6 +595,7 @@ impl ControlHandle {
                 seed: None,
                 palette: None,
                 profile: None,
+                grade: None,
                 resolution: None,
                 backend: Backend::Cpu,
                 frame: 0,
@@ -623,6 +692,7 @@ impl ControlHandle {
                 "seed": core.seed,
                 "palette": core.palette,
                 "profile": core.profile,
+                "grade": core.grade.map(|g| g.to_json()),
                 "resolution": core.resolution.map(|(w, h)| json!({"width": w, "height": h})),
                 "backend": core.backend.label(),
                 "backend_availability": core.backend.availability(),
@@ -894,10 +964,57 @@ fn render_program(
     }
 }
 
+/// Grade pass settings for a snapshot: a set profile fills the
+/// art-director params first, a set grade then overrides every
+/// field (tone/quality/samples included). `None` = no grade pass.
+fn grade_settings(snap: &Snapshot, fb: &Framebuffer) -> std::result::Result<Option<RenderSettings>, String> {
+    if snap.profile.is_none() && snap.grade.is_none() {
+        return Ok(None);
+    }
+    let mut settings = RenderSettings {
+        width: fb.width,
+        height: fb.height,
+        quiet: true,
+        ..RenderSettings::default()
+    };
+    if let Some(spec) = &snap.profile {
+        let profile = Profile::from_str(spec).map_err(|e| format!("profile '{spec}': {e:#}"))?;
+        let params = profile.params();
+        settings.profile = Some(profile);
+        settings.saturation = params.saturation;
+        settings.contrast = params.contrast;
+        settings.exposure = params.exposure;
+        settings.bloom_strength = params.bloom_strength;
+        settings.vignette = params.vignette;
+    }
+    if let Some(grade) = &snap.grade {
+        settings.exposure = grade.exposure;
+        settings.contrast = grade.contrast;
+        settings.saturation = grade.saturation;
+        settings.vignette = grade.vignette;
+        settings.bloom_strength = grade.bloom;
+        settings.tone_mapping = grade.tone;
+        settings.quality = grade.quality;
+        settings.samples = grade.samples;
+    }
+    Ok(Some(settings))
+}
+
+fn apply_grade_pass(snap: &Snapshot, fb: &mut Framebuffer) -> std::result::Result<(), String> {
+    if let Some(settings) = grade_settings(snap, fb)? {
+        if settings.bloom_strength > 0.0 {
+            apply_bloom(fb, settings.bloom_strength);
+        }
+        apply_grade(fb, &settings);
+    }
+    Ok(())
+}
+
 /// Full render of a snapshot at `width`x`height`. A set profile
-/// applies its art-director grade (bloom + exposure/contrast/
-/// saturation/vignette) after the script render, exactly like the
-/// CLI fills `RenderSettings` from `Profile::params`.
+/// and/or grade applies bloom + exposure/contrast/saturation/
+/// vignette/tone after the script render, exactly like the CLI
+/// fills `RenderSettings` from `Profile::params`; grade quality
+/// samples supersample the CPU render at frame 0.
 fn render_snapshot(
     snap: &Snapshot,
     width: u32,
@@ -911,27 +1028,27 @@ fn render_snapshot(
     let summary = ProgramSummary::of(&program);
     let params = program.params.clone();
     let render_started = Instant::now();
-    let (mut fb, backend_used) = render_program(&program, snap.backend, width, height, frame)?;
-    if let Some(spec) = &snap.profile {
-        let profile = Profile::from_str(spec).map_err(|e| format!("profile '{spec}': {e:#}"))?;
-        let params = profile.params();
-        let settings = RenderSettings {
-            width: fb.width,
-            height: fb.height,
-            profile: Some(profile),
-            saturation: params.saturation,
-            contrast: params.contrast,
-            exposure: params.exposure,
-            bloom_strength: params.bloom_strength,
-            vignette: params.vignette,
-            quiet: true,
-            ..RenderSettings::default()
-        };
-        if settings.bloom_strength > 0.0 {
-            apply_bloom(&mut fb, settings.bloom_strength);
-        }
-        apply_grade(&mut fb, &settings);
-    }
+    let samples = snap.grade.map(|g| g.samples).unwrap_or(1);
+    let (mut fb, backend_used) = if samples > 1
+        && frame == 0
+        && matches!(snap.backend, Backend::Cpu | Backend::Auto)
+    {
+        let seed = snap.seed.unwrap_or(program.seed);
+        (
+            script::render_supersampled(
+                &program,
+                width,
+                height,
+                samples,
+                derive_seed(seed, "geometry"),
+                derive_seed(seed, "material"),
+            ),
+            format!("cpu (supersampled {samples}x)"),
+        )
+    } else {
+        render_program(&program, snap.backend, width, height, frame)?
+    };
+    apply_grade_pass(snap, &mut fb)?;
     Ok(Rendered {
         fb,
         backend_used,
@@ -1272,6 +1389,25 @@ pub fn tool_definitions() -> Vec<Value> {
             ),
         ),
         tool(
+            "set_grade",
+            "Apply the gallery grade after rendering: exposure (-2..2), contrast (0.4..1.8), saturation (0..2), vignette (0..0.8), bloom (0..0.8), tone (neutral|reinhard|aces|none), quality (preview|standard|high|ultra) and samples (1..16, CPU supersampling at frame 0). Partial updates merge over the current grade (gallery defaults first); values clamp to the IDE slider ranges. Overrides a set profile field by field. clear:true (or grade:null) removes the grade pass.",
+            schema(
+                json!({
+                    "exposure": {"type": "number"},
+                    "contrast": {"type": "number"},
+                    "saturation": {"type": "number"},
+                    "vignette": {"type": "number"},
+                    "bloom": {"type": "number"},
+                    "tone": {"type": "string", "enum": ["neutral", "reinhard", "aces", "none"]},
+                    "quality": {"type": "string", "enum": ["preview", "standard", "high", "ultra"]},
+                    "samples": {"type": "integer", "minimum": 1, "maximum": 16},
+                    "grade": {"type": ["object", "null"]},
+                    "clear": {"type": "boolean"}
+                }),
+                &[],
+            ),
+        ),
+        tool(
             "set_resolution",
             "Set the default preview/export resolution. width+height, or clear:true to return to scene/preview defaults.",
             schema(
@@ -1309,6 +1445,37 @@ pub fn tool_definitions() -> Vec<Value> {
             "get_diagnostics",
             "Compiler diagnostics (code, message, 0-based line/column, span, quick fix), lint notes and compile error for the current source.",
             no_args(),
+        ),
+        tool(
+            "inspect_ir",
+            "Compile the current document and return real IR data for the IR & Bytecode / Profile panels: optimized register IR text (content block), typed HIR streams with CFG blocks and register types, verifier verdict, program inspect text, instruction/register/bytecode counts and the optimizer report. opt_level 0-3, default 2 (the IDE panel level).",
+            schema(
+                json!({
+                    "opt_level": {"type": "integer", "minimum": 0, "maximum": 3}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "optimize_report",
+            "Per-pass optimizer statistics (name, before, after, changed) plus HIR summary/verifier. With opt_level: that level only. Without: all levels O0, O1, O2, O3, each from a fresh compile of the current document.",
+            schema(
+                json!({
+                    "opt_level": {"type": "integer", "minimum": 0, "maximum": 3}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "bytecode_info",
+            "Encode the optimized program as .pfc bytecode and report its real structure: byte size, v4 header (features, target, compiler/language versions, payload), section table (id, name, offset, bytes), typed constant table, string table, opcode and builtin histograms, and disassembly text. format v4 (default) or v3; opt_level 0-3, default 2.",
+            schema(
+                json!({
+                    "opt_level": {"type": "integer", "minimum": 0, "maximum": 3},
+                    "format": {"type": "string", "enum": ["v3", "v4"]}
+                }),
+                &[],
+            ),
         ),
         tool(
             "format_source",
@@ -1718,27 +1885,7 @@ impl ControlHandle {
         for (frame, path) in paths.iter().enumerate() {
             let (mut fb, _backend) =
                 render_program(&program, snap.backend, width, height, frame as u32)?;
-            if let Some(spec) = &snap.profile {
-                let profile =
-                    Profile::from_str(spec).map_err(|e| format!("profile '{spec}': {e:#}"))?;
-                let params = profile.params();
-                let settings = RenderSettings {
-                    width: fb.width,
-                    height: fb.height,
-                    profile: Some(profile),
-                    saturation: params.saturation,
-                    contrast: params.contrast,
-                    exposure: params.exposure,
-                    bloom_strength: params.bloom_strength,
-                    vignette: params.vignette,
-                    quiet: true,
-                    ..RenderSettings::default()
-                };
-                if settings.bloom_strength > 0.0 {
-                    apply_bloom(&mut fb, settings.bloom_strength);
-                }
-                apply_grade(&mut fb, &settings);
-            }
+            apply_grade_pass(&snap, &mut fb)?;
             let bytes = save_image(&fb, path, format, 90, overwrite)
                 .map_err(|e| format!("export frame {frame} failed: {e:#}"))?;
             written.push(json!({
@@ -1833,6 +1980,656 @@ impl ControlHandle {
             "example-nebula" => self.open_example_impl("nebula"),
             _ => Err(format!("command '{id}' is not implemented")),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IR / optimizer / bytecode inspection (inspect_ir, optimize_report,
+// bytecode_info). These compile the current snapshot outside the lock
+// exactly like render_preview, and mirror the Rune IDE panels: IR and
+// bytecode counts come from the O2-optimized program, inspect text
+// from the unoptimized program (src/ide_rune/mod.rs run_render_job).
+// ---------------------------------------------------------------------------
+
+/// `opt_level` argument: absent -> `default`, present must be 0..=3.
+fn opt_level_arg(args: &Value, default: u8) -> std::result::Result<u8, String> {
+    match opt_u64(args, "opt_level")? {
+        None => Ok(default),
+        Some(level) if level <= 3 => Ok(level as u8),
+        Some(level) => Err(format!("opt_level must be 0..=3 (got {level})")),
+    }
+}
+
+fn optimize_report_json(report: &script::OptimizeReport) -> Value {
+    json!({
+        "level": report.level,
+        "before": report.before,
+        "after": report.after,
+        "removed": report.before.saturating_sub(report.after),
+        "passes": report.passes.iter().map(|pass| json!({
+            "name": pass.name,
+            "before": pass.before,
+            "after": pass.after,
+            "changed": pass.changed,
+        })).collect::<Vec<_>>(),
+        "hir_summary": report.hir_summary,
+        "hir_verify": report.hir_verify,
+        "text": report.to_text(),
+    })
+}
+
+fn hir_stream_json(kind: &str, stream: &crate::compiler::hir::HirStream) -> Value {
+    json!({
+        "name": stream.name,
+        "kind": kind,
+        "instructions": stream.instructions,
+        "registers": stream.registers,
+        "blocks": stream.cfg.blocks.iter().map(|block| json!({
+            "id": block.id,
+            "start": block.start,
+            "end": block.end,
+            "successors": block.successors,
+            "predecessors": block.predecessors,
+        })).collect::<Vec<_>>(),
+        "values": stream.values.iter().map(|value| json!({
+            "register": value.register,
+            "type": value.ty.name(),
+            "def": value.def,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Panel-ready HIR/CFG text: summary, verifier verdict, then one
+/// section per stream with its CFG blocks and typed registers.
+fn hir_text(
+    hir: &crate::compiler::hir::HirProgram,
+    verify: &crate::compiler::VerifyReport,
+) -> String {
+    let mut out = format!("{}\n{}\n", hir.summary(), verify.summary());
+    for error in &verify.errors {
+        out.push_str(&format!("  error: {error}\n"));
+    }
+    let streams = hir
+        .layers
+        .iter()
+        .map(|stream| ("layer", stream))
+        .chain(hir.textures.iter().map(|stream| ("texture", stream)));
+    for (kind, stream) in streams {
+        out.push_str(&format!(
+            "\n{kind} {}: {} instructions, {} registers, {} cfg block(s)\n",
+            stream.name,
+            stream.instructions,
+            stream.registers,
+            stream.cfg.blocks.len()
+        ));
+        for block in &stream.cfg.blocks {
+            let successors = block
+                .successors
+                .iter()
+                .map(|id| format!("bb{id}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "  bb{} [{}..{}) -> {}\n",
+                block.id,
+                block.start,
+                block.end,
+                if successors.is_empty() {
+                    "exit".to_string()
+                } else {
+                    successors
+                }
+            ));
+        }
+        for value in &stream.values {
+            let def = value
+                .def
+                .map(|index| format!("def @{index}"))
+                .unwrap_or_else(|| "no def".to_string());
+            out.push_str(&format!(
+                "  r{}: {} ({def})\n",
+                value.register,
+                value.ty.name()
+            ));
+        }
+    }
+    out
+}
+
+/// Stable .pfc opcode id + name for one instruction
+/// (docs/bytecode-specification.md, never reused).
+fn opcode_of(instr: script::Instr) -> (u8, &'static str) {
+    use script::Instr::*;
+    match instr {
+        ConstFloat(..) => (1, "ConstFloat"),
+        ConstColor(..) => (2, "ConstColor"),
+        LoadUv(_) => (3, "LoadUv"),
+        LoadCenteredUv(_) => (4, "LoadCenteredUv"),
+        Move(..) => (5, "Move"),
+        Neg(..) => (6, "Neg"),
+        Add(..) => (7, "Add"),
+        Sub(..) => (8, "Sub"),
+        Mul(..) => (9, "Mul"),
+        Div(..) => (10, "Div"),
+        Mod(..) => (11, "Mod"),
+        Member(..) => (12, "Member"),
+        CallBuiltin(..) => (14, "CallBuiltin"),
+        StoreColor(_) => (15, "StoreColor"),
+        LoadSeed(_) => (16, "LoadSeed"),
+        Not(..) => (17, "Not"),
+        Cmp(..) => (18, "Cmp"),
+        And(..) => (19, "And"),
+        Or(..) => (20, "Or"),
+        PaletteSample(..) => (21, "PaletteSample"),
+        SampleField(..) => (22, "SampleField"),
+        Jump(_) => (23, "Jump"),
+        JumpIfFalse(..) => (24, "JumpIfFalse"),
+        StoreAlpha(_) => (25, "StoreAlpha"),
+        StoreOutput(..) => (26, "StoreOutput"),
+        LoadSurfacePos(_) => (27, "LoadSurfacePos"),
+        LoadSurfaceNormal(_) => (28, "LoadSurfaceNormal"),
+        LoadTime(..) => (29, "LoadTime"),
+        SampleTexture(..) => (30, "SampleTexture"),
+        SampleTarget(..) => (31, "SampleTarget"),
+        Splat(..) => (32, "Splat"),
+        SampleNamedField(..) => (33, "SampleNamedField"),
+    }
+}
+
+/// Every instruction stream the bytecode encoder writes: layers,
+/// density fields and material texture programs.
+fn program_instrs(program: &Program) -> Vec<script::Instr> {
+    let mut instrs: Vec<script::Instr> = Vec::new();
+    for layer in &program.layers {
+        instrs.extend_from_slice(&layer.instrs);
+    }
+    for field in &program.fields {
+        instrs.extend_from_slice(&field.instrs);
+    }
+    if let Some(scene) = &program.scene3d {
+        for material in &scene.materials {
+            if let Some(texture) = &material.texture {
+                instrs.extend_from_slice(&texture.instrs);
+            }
+        }
+    }
+    instrs
+}
+
+fn section_name(id: u32) -> &'static str {
+    match id {
+        1 => "meta",
+        2 => "constants",
+        3 => "strings",
+        4 => "palettes",
+        5 => "params",
+        6 => "effects",
+        7 => "metadata",
+        8 => "resources",
+        9 => "scene3d",
+        10 => "layers",
+        11 => "functions",
+        12 => "modules",
+        13 => "debug",
+        14 => "limits",
+        15 => "animation",
+        16 => "textures",
+        17 => "render targets",
+        18 => "pass info",
+        19 => "fields",
+        _ => "unknown",
+    }
+}
+
+fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes
+        .get(at..at + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    bytes.get(at..at + 8).map(|slice| {
+        u64::from_le_bytes([
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ])
+    })
+}
+
+fn read_f32(bytes: &[u8], at: usize) -> Option<f32> {
+    read_u32(bytes, at).map(f32::from_bits)
+}
+
+/// One parsed v4 section: (id, offset of its header, body range).
+struct BytecodeSection {
+    id: u32,
+    offset: usize,
+    body_start: usize,
+    body_len: usize,
+}
+
+/// Parse the v4 header + section table of bytes our own encoder
+/// produced. Bounds-checked throughout; malformed input is an
+/// error string, never a panic.
+fn parse_bytecode_v4(bytes: &[u8]) -> std::result::Result<(Value, Vec<BytecodeSection>), String> {
+    if bytes.len() < 64 || &bytes[..4] != b"PFBC" {
+        return Err("encoded bytecode is not a .pfc v4 file".to_string());
+    }
+    let version = read_u16(bytes, 4).unwrap_or(0);
+    let header_bytes = read_u16(bytes, 6).unwrap_or(0);
+    if version != script::BYTECODE_V4 || header_bytes != 32 {
+        return Err(format!(
+            "encoded bytecode header is v{version}/{header_bytes} bytes, expected v4/32"
+        ));
+    }
+    let features = read_u32(bytes, 8).unwrap_or(0);
+    let feature_names: Vec<&str> = [
+        (script::FEATURE_ANIMATION, "animation"),
+        (script::FEATURE_TEXTURES, "textures"),
+        (script::FEATURE_RENDER_GRAPH, "render_graph"),
+        (script::FEATURE_GEOMETRY, "geometry"),
+        (script::FEATURE_FIELDS, "fields"),
+    ]
+    .iter()
+    .filter(|(bit, _)| features & bit != 0)
+    .map(|(_, name)| *name)
+    .collect();
+    let payload_bytes = read_u64(bytes, 24).unwrap_or(0);
+    let payload_end = 32usize
+        .checked_add(payload_bytes as usize)
+        .filter(|end| end.checked_add(32) == Some(bytes.len()))
+        .ok_or_else(|| "encoded bytecode payload length does not match its size".to_string())?;
+    let mut sections = Vec::new();
+    let mut pos = 32usize;
+    while pos < payload_end {
+        if pos + 8 > payload_end {
+            return Err("truncated bytecode section header".to_string());
+        }
+        let id = read_u32(bytes, pos).unwrap_or(0);
+        let body_len = read_u32(bytes, pos + 4).unwrap_or(0) as usize;
+        let body_start = pos + 8;
+        if body_len > payload_end - body_start {
+            return Err(format!("bytecode section {id} runs past the payload"));
+        }
+        sections.push(BytecodeSection {
+            id,
+            offset: pos,
+            body_start,
+            body_len,
+        });
+        pos = body_start + body_len;
+    }
+    let header = json!({
+        "magic": "PFBC",
+        "version": version,
+        "header_bytes": header_bytes,
+        "features": features,
+        "feature_names": feature_names,
+        "target_requirements": read_u32(bytes, 12).unwrap_or(0),
+        "compiler_version": read_u32(bytes, 16).unwrap_or(0),
+        "language_version": read_u32(bytes, 20).unwrap_or(0),
+        "payload_bytes": payload_bytes,
+        "checksum": "blake3 (32-byte trailer)",
+    });
+    Ok((header, sections))
+}
+
+/// Typed constant table (v4 section 2). Values are capped for the
+/// wire; `count` and `truncated` always tell the whole truth.
+fn constants_json(bytes: &[u8], section: &BytecodeSection) -> Value {
+    const MAX_VALUES: usize = 256;
+    let body = &bytes[section.body_start..section.body_start + section.body_len];
+    let count = read_u32(body, 0).unwrap_or(0) as usize;
+    let mut values: Vec<Value> = Vec::new();
+    let mut floats = 0usize;
+    let mut colors = 0usize;
+    let mut pos = 4usize;
+    for index in 0..count {
+        match body.get(pos) {
+            Some(1) => {
+                let value = read_f32(body, pos + 1).unwrap_or(f32::NAN);
+                floats += 1;
+                if values.len() < MAX_VALUES {
+                    values.push(json!({"index": index, "type": "float", "value": value}));
+                }
+                pos += 5;
+            }
+            Some(2) => {
+                let rgb = [
+                    read_f32(body, pos + 1).unwrap_or(f32::NAN),
+                    read_f32(body, pos + 5).unwrap_or(f32::NAN),
+                    read_f32(body, pos + 9).unwrap_or(f32::NAN),
+                ];
+                colors += 1;
+                if values.len() < MAX_VALUES {
+                    values.push(json!({"index": index, "type": "color", "value": rgb}));
+                }
+                pos += 13;
+            }
+            _ => break,
+        }
+    }
+    json!({
+        "count": count,
+        "floats": floats,
+        "colors": colors,
+        "values": values,
+        "truncated": count > values.len(),
+    })
+}
+
+/// String table (v4 section 3), values capped like constants.
+fn strings_json(bytes: &[u8], section: &BytecodeSection) -> Value {
+    const MAX_VALUES: usize = 128;
+    let body = &bytes[section.body_start..section.body_start + section.body_len];
+    let count = read_u32(body, 0).unwrap_or(0) as usize;
+    let mut values: Vec<Value> = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut pos = 4usize;
+    for index in 0..count {
+        let Some(len) = read_u32(body, pos).map(|len| len as usize) else {
+            break;
+        };
+        let Some(slice) = body.get(pos + 4..pos + 4 + len) else {
+            break;
+        };
+        total_bytes += len;
+        if values.len() < MAX_VALUES {
+            values.push(json!({
+                "index": index,
+                "value": String::from_utf8_lossy(slice),
+            }));
+        }
+        pos += 4 + len;
+    }
+    json!({
+        "count": count,
+        "total_bytes": total_bytes,
+        "values": values,
+        "truncated": count > values.len(),
+    })
+}
+
+impl ControlHandle {
+    /// Compile the snapshot for an inspection tool, surfacing
+    /// diagnostics alongside a compile failure like render_preview.
+    fn compile_for_inspect(&self) -> std::result::Result<(Snapshot, Program), String> {
+        let snap = self.snapshot();
+        let (program, _palette_applied) = compile_snapshot(&snap).map_err(|error| {
+            let diagnostics = self.diagnostics_json();
+            format!(
+                "{error}\ndiagnostics: {}",
+                serde_json::to_string_pretty(&diagnostics).unwrap_or_default()
+            )
+        })?;
+        Ok((snap, program))
+    }
+
+    fn inspect_ir_impl(&self, args: &Value) -> ToolResult {
+        let level = opt_level_arg(args, 2)?;
+        let (snap, program) = self.compile_for_inspect()?;
+        let inspect_text = script::inspect(&program);
+        let mut optimized = program.clone();
+        let report = script::optimize_with_report(&mut optimized, level);
+        let ir_text = script::print_ir(&optimized);
+        let hir = crate::compiler::hir::lower(&optimized);
+        let verify = crate::compiler::hir::verify(&optimized);
+        let bytecode_bytes = script::encode_checked(&optimized)
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        let streams: Vec<Value> = hir
+            .layers
+            .iter()
+            .map(|stream| hir_stream_json("layer", stream))
+            .chain(
+                hir.textures
+                    .iter()
+                    .map(|stream| hir_stream_json("texture", stream)),
+            )
+            .collect();
+        let value = json!({
+            "title": snap.title,
+            "revision": snap.revision,
+            "opt_level": level,
+            "program": {
+                "name": program.name,
+                "width": program.width,
+                "height": program.height,
+                "seed": program.seed,
+            },
+            "instructions": script::instruction_count(&optimized),
+            "registers": script::max_registers(&optimized),
+            "bytecode_bytes": bytecode_bytes,
+            "layers": optimized.layers.iter().map(|layer| json!({
+                "name": layer.name,
+                "blend": layer.blend,
+                "opacity": layer.opacity,
+                "instructions": layer.instrs.len(),
+                "registers": layer.registers,
+            })).collect::<Vec<_>>(),
+            "ir": ir_text.clone(),
+            "ir_text": ir_text,
+            "hir": {
+                "summary": hir.summary(),
+                "verify": verify.summary(),
+                "verify_ok": verify.is_ok(),
+                "verify_errors": verify.errors,
+                "possibly_undefined": verify.possibly_undefined,
+                "unreachable_blocks": verify.unreachable_blocks,
+                "layer_streams": hir.layers.len(),
+                "texture_streams": hir.textures.len(),
+                "cfg_blocks": hir.block_count(),
+                "typed_values": hir.typed_value_count(),
+                "streams": streams,
+                "text": hir_text(&hir, &verify),
+            },
+            "inspect_text": inspect_text,
+            "optimize": { "text": report.to_text(), "level": level },
+            "optimize_report": optimize_report_json(&report),
+        });
+        // Text block is the IR itself, like get_source returns the
+        // document; structuredContent carries everything.
+        Ok(json!({
+            "content": [{ "type": "text", "text": value["ir_text"] }],
+            "structuredContent": value,
+            "isError": false,
+        }))
+    }
+
+    fn optimize_report_impl(&self, args: &Value) -> ToolResult {
+        let levels: Vec<u8> = match opt_u64(args, "opt_level")? {
+            Some(_) => vec![opt_level_arg(args, 2)?],
+            None => vec![0, 1, 2, 3],
+        };
+        let (snap, program) = self.compile_for_inspect()?;
+        let mut reports: Vec<Value> = Vec::new();
+        let mut text = String::new();
+        for level in levels {
+            let mut optimized = program.clone();
+            let report = script::optimize_with_report(&mut optimized, level);
+            text.push_str(&report.to_text());
+            reports.push(optimize_report_json(&report));
+        }
+        Ok(structured(json!({
+            "title": snap.title,
+            "revision": snap.revision,
+            "program": program.name,
+            "levels": reports,
+            "text": text,
+        })))
+    }
+
+    fn bytecode_info_impl(&self, args: &Value) -> ToolResult {
+        let level = opt_level_arg(args, 2)?;
+        let format = match opt_str(args, "format")?.as_deref() {
+            None | Some("v4") | Some("4") => script::BYTECODE_V4,
+            Some("v3") | Some("3") => script::BYTECODE_V3,
+            Some(other) => {
+                return Err(format!("unknown bytecode format '{other}' (v3|v4)"));
+            }
+        };
+        let (snap, program) = self.compile_for_inspect()?;
+        let mut optimized = program.clone();
+        let report = script::optimize_with_report(&mut optimized, level);
+        let bytes = script::encode_format(&optimized, format)
+            .map_err(|error| format!("encoding .pfc v{format}: {error:#}"))?;
+
+        // Opcode + builtin histograms over the encoded program.
+        let instrs = program_instrs(&optimized);
+        let mut opcode_counts: BTreeMap<u8, (&'static str, usize)> = BTreeMap::new();
+        let mut builtin_counts: BTreeMap<u8, usize> = BTreeMap::new();
+        for instr in &instrs {
+            let (opcode, name) = opcode_of(*instr);
+            opcode_counts.entry(opcode).or_insert((name, 0)).1 += 1;
+            if let script::Instr::CallBuiltin(_, builtin, _, _) = instr {
+                *builtin_counts.entry(*builtin).or_default() += 1;
+            }
+        }
+        let mut opcodes: Vec<Value> = opcode_counts
+            .iter()
+            .map(|(opcode, (name, count))| {
+                json!({"opcode": opcode, "name": name, "count": count})
+            })
+            .collect();
+        opcodes.sort_by(|a, b| {
+            b["count"]
+                .as_u64()
+                .cmp(&a["count"].as_u64())
+                .then_with(|| a["opcode"].as_u64().cmp(&b["opcode"].as_u64()))
+        });
+        let signatures = script::builtin_signature_table();
+        let mut builtins: Vec<Value> = builtin_counts
+            .iter()
+            .map(|(id, count)| {
+                json!({
+                    "id": id,
+                    "name": signatures.get(*id as usize).map(|sig| sig.name),
+                    "count": count,
+                })
+            })
+            .collect();
+        builtins.sort_by(|a, b| {
+            b["count"]
+                .as_u64()
+                .cmp(&a["count"].as_u64())
+                .then_with(|| a["id"].as_u64().cmp(&b["id"].as_u64()))
+        });
+
+        // v4 carries a section table; v3 is a flat legacy layout
+        // with no sections/constants/strings tables to report.
+        let (header, sections, constants, strings) = if format == script::BYTECODE_V4 {
+            let (header, parsed) = parse_bytecode_v4(&bytes)?;
+            let sections: Vec<Value> = parsed
+                .iter()
+                .map(|section| {
+                    json!({
+                        "id": section.id,
+                        "name": section_name(section.id),
+                        "offset": section.offset,
+                        "bytes": section.body_len,
+                    })
+                })
+                .collect();
+            let constants = parsed
+                .iter()
+                .find(|section| section.id == 2)
+                .map(|section| constants_json(&bytes, section));
+            let strings = parsed
+                .iter()
+                .find(|section| section.id == 3)
+                .map(|section| strings_json(&bytes, section));
+            (header, sections, constants, strings)
+        } else {
+            (Value::Null, Vec::new(), None, None)
+        };
+
+        // Panel-ready text: header, section table, tables, histograms.
+        let mut text = format!(
+            ".pfc v{format}: {} bytes (optimized -O{level}: {} -> {} instructions)\n",
+            bytes.len(),
+            report.before,
+            report.after
+        );
+        if format == script::BYTECODE_V4 {
+            text.push_str(&format!(
+                "header 32 B, payload {} B, blake3 checksum 32 B, features [{}]\n",
+                header["payload_bytes"],
+                header["feature_names"]
+                    .as_array()
+                    .map(|names| names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "))
+                    .unwrap_or_default()
+            ));
+            text.push_str("\nsections:\n");
+            for section in &sections {
+                text.push_str(&format!(
+                    "  {:>2} {:<15} offset {:>6}  {} B\n",
+                    section["id"], section["name"].as_str().unwrap_or(""),
+                    section["offset"], section["bytes"]
+                ));
+            }
+        } else {
+            text.push_str("legacy flat layout: no section, constant or string tables\n");
+        }
+        if let Some(constants) = &constants {
+            text.push_str(&format!(
+                "\nconstants: {} ({} float, {} color)\n",
+                constants["count"], constants["floats"], constants["colors"]
+            ));
+        }
+        if let Some(strings) = &strings {
+            text.push_str(&format!(
+                "strings: {} ({} bytes)\n",
+                strings["count"], strings["total_bytes"]
+            ));
+        }
+        text.push_str("\nopcodes:\n");
+        for opcode in &opcodes {
+            text.push_str(&format!(
+                "  {:>2} {:<16} {}\n",
+                opcode["opcode"],
+                opcode["name"].as_str().unwrap_or(""),
+                opcode["count"]
+            ));
+        }
+        if !builtins.is_empty() {
+            text.push_str("\nbuiltins:\n");
+            for builtin in &builtins {
+                text.push_str(&format!(
+                    "  {:>3} {:<24} {}\n",
+                    builtin["id"],
+                    builtin["name"].as_str().unwrap_or("?"),
+                    builtin["count"]
+                ));
+            }
+        }
+
+        Ok(structured(json!({
+            "title": snap.title,
+            "revision": snap.revision,
+            "opt_level": level,
+            "format": format!("v{format}"),
+            "version": format,
+            "bytes": bytes.len(),
+            "program": program.name,
+            "instructions": script::instruction_count(&optimized),
+            "instructions_before_optimize": report.before,
+            "registers": script::max_registers(&optimized),
+            "header": header,
+            "sections": sections,
+            "constants": constants,
+            "strings": strings,
+            "opcodes": opcodes,
+            "builtins": builtins,
+            "disassembly_text": script::disassemble(&optimized),
+            "text": text,
+        })))
     }
 }
 
@@ -2192,6 +2989,40 @@ impl ControlHandle {
                 });
                 Ok(structured(json!({ "profile": profile })))
             }
+            "set_grade" => {
+                if opt_bool(args, "clear")?.unwrap_or(false)
+                    || matches!(args.get("grade"), Some(Value::Null))
+                {
+                    self.mutate("grade cleared via MCP", |core| core.grade = None);
+                    return Ok(structured(json!({ "grade": null })));
+                }
+                let mut grade = self.lock().grade.unwrap_or_default();
+                let clamp = |name: &str, lo: f32, hi: f32| -> std::result::Result<Option<f32>, String> {
+                    Ok(opt_f64(args, name)?.map(|v| (v as f32).clamp(lo, hi)))
+                };
+                if let Some(v) = clamp("exposure", -2.0, 2.0)? { grade.exposure = v; }
+                if let Some(v) = clamp("contrast", 0.4, 1.8)? { grade.contrast = v; }
+                if let Some(v) = clamp("saturation", 0.0, 2.0)? { grade.saturation = v; }
+                if let Some(v) = clamp("vignette", 0.0, 0.8)? { grade.vignette = v; }
+                if let Some(v) = clamp("bloom", 0.0, 0.8)? { grade.bloom = v; }
+                if let Some(tone) = opt_str(args, "tone")? {
+                    grade.tone = ToneMapping::from_str(&tone)
+                        .map_err(|e| format!("tone '{tone}': {e:#}"))?;
+                }
+                if let Some(quality) = opt_str(args, "quality")? {
+                    grade.quality = Quality::from_str(&quality)
+                        .map_err(|e| format!("quality '{quality}': {e:#}"))?;
+                    grade.samples = grade.quality.samples();
+                }
+                if let Some(samples) = opt_u32(args, "samples")? {
+                    if !(1..=16).contains(&samples) {
+                        return Err(format!("samples must be 1..=16 (got {samples})"));
+                    }
+                    grade.samples = samples;
+                }
+                self.mutate("grade updated via MCP", |core| core.grade = Some(grade));
+                Ok(structured(json!({ "grade": grade.to_json() })))
+            }
             "set_resolution" => {
                 if opt_bool(args, "clear")?.unwrap_or(false) {
                     self.mutate("resolution cleared via MCP", |core| {
@@ -2262,6 +3093,9 @@ impl ControlHandle {
                 }))
             }
             "get_diagnostics" => Ok(structured(self.diagnostics_json())),
+            "inspect_ir" => self.inspect_ir_impl(args),
+            "optimize_report" => self.optimize_report_impl(args),
+            "bytecode_info" => self.bytecode_info_impl(args),
             "format_source" => {
                 let snap = self.snapshot();
                 let formatted = script::format_source(&snap.source)
@@ -3083,10 +3917,14 @@ mod tests {
             "set_seed",
             "set_palette",
             "set_profile",
+            "set_grade",
             "set_resolution",
             "set_backend",
             "render_preview",
             "get_diagnostics",
+            "inspect_ir",
+            "optimize_report",
+            "bytecode_info",
             "format_source",
             "list_params",
             "export_image",
@@ -3119,6 +3957,292 @@ mod tests {
             prompts["result"]["prompts"].as_array().map(Vec::len),
             Some(0)
         );
+    }
+
+    const INSPECT_SCENE: &str = "scene \"Inspect\" {\n    resolution 64 x 36;\n    seed 7;\n    palette ocean { #041122, #00DDEE }\n    layer main {\n        var t = fbm(uv);\n        if t > 0.5 {\n            t = t * 0.5;\n        } else {\n            t = t + 0.25;\n        }\n        for i in 0..3 {\n            t += sin(float(i));\n        }\n        color = gradient(ocean, t);\n    }\n}\n";
+
+    fn inspect_handle() -> ControlHandle {
+        let handle = ControlHandle::new(&[]);
+        let set = call(&handle, "set_source", json!({ "source": INSPECT_SCENE }));
+        assert_eq!(set["isError"], false, "{set}");
+        handle
+    }
+
+    #[test]
+    fn inspect_ir_returns_real_ir_hir_and_counts() {
+        let handle = inspect_handle();
+        let result = call(&handle, "inspect_ir", json!({}));
+        assert_eq!(result["isError"], false, "{result}");
+        let data = &result["structuredContent"];
+        assert_eq!(data["opt_level"], 2);
+        assert_eq!(data["program"]["name"], "Inspect");
+        assert!(data["instructions"].as_u64().unwrap_or(0) > 0, "{data}");
+        assert!(data["registers"].as_u64().unwrap_or(0) > 0, "{data}");
+        assert!(data["bytecode_bytes"].as_u64().unwrap_or(0) > 64, "{data}");
+        let ir_text = data["ir_text"].as_str().expect("ir_text");
+        assert!(ir_text.contains("layer main"), "{ir_text}");
+        assert!(ir_text.contains("hir:"), "{ir_text}");
+        // Text content block is the IR itself.
+        assert_eq!(result["content"][0]["text"], ir_text);
+        assert!(
+            data["inspect_text"]
+                .as_str()
+                .is_some_and(|text| text.contains("scene: Inspect")),
+            "{data}"
+        );
+        let hir = &data["hir"];
+        assert_eq!(hir["verify_ok"], true, "{hir}");
+        assert_eq!(hir["layer_streams"], 1, "{hir}");
+        // if/for in the scene must produce several CFG blocks.
+        assert!(hir["cfg_blocks"].as_u64().unwrap_or(0) >= 3, "{hir}");
+        assert!(hir["typed_values"].as_u64().unwrap_or(0) > 0, "{hir}");
+        let stream = &hir["streams"][0];
+        assert_eq!(stream["kind"], "layer");
+        assert_eq!(stream["name"], "main");
+        assert!(
+            stream["blocks"].as_array().is_some_and(|b| b.len() >= 3),
+            "{stream}"
+        );
+        assert!(
+            stream["values"].as_array().is_some_and(|v| !v.is_empty()),
+            "{stream}"
+        );
+        assert!(
+            hir["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("bb0") && text.contains("hir-verify: ok")),
+            "{hir}"
+        );
+        assert_eq!(data["ir"], ir_text);
+        assert!(
+            data["optimize"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("optimize-report -O2")),
+            "{data}"
+        );
+        assert_eq!(data["optimize_report"]["level"], 2);
+        // Explicit level is honoured; a bad level is a tool error.
+        let o0 = call(&handle, "inspect_ir", json!({ "opt_level": 0 }));
+        assert_eq!(o0["structuredContent"]["opt_level"], 0, "{o0}");
+        let bad = call(&handle, "inspect_ir", json!({ "opt_level": 9 }));
+        assert_eq!(bad["isError"], true, "{bad}");
+    }
+
+    #[test]
+    fn optimize_report_covers_o0_to_o3_and_single_level() {
+        let handle = inspect_handle();
+        let result = call(&handle, "optimize_report", json!({}));
+        assert_eq!(result["isError"], false, "{result}");
+        let levels = result["structuredContent"]["levels"]
+            .as_array()
+            .expect("levels");
+        assert_eq!(levels.len(), 4, "{result}");
+        for (index, level) in levels.iter().enumerate() {
+            assert_eq!(level["level"], index, "{level}");
+            assert!(level["before"].as_u64().unwrap_or(0) > 0, "{level}");
+            assert!(level["after"].as_u64().unwrap_or(0) > 0, "{level}");
+            assert!(
+                level["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(&format!("optimize-report -O{index}"))),
+                "{level}"
+            );
+        }
+        // O0 rewrites nothing; O2 runs named passes with real counts.
+        assert_eq!(levels[0]["before"], levels[0]["after"]);
+        let passes = levels[2]["passes"].as_array().expect("passes");
+        assert!(!passes.is_empty(), "{}", levels[2]);
+        for pass in passes {
+            assert!(
+                pass["name"].as_str().is_some_and(|name| !name.is_empty()),
+                "{pass}"
+            );
+            assert!(pass["before"].is_u64() && pass["after"].is_u64(), "{pass}");
+            assert!(pass["changed"].is_u64(), "{pass}");
+        }
+        assert!(
+            result["structuredContent"]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("-O0") && text.contains("-O3")),
+            "{result}"
+        );
+        let single = call(&handle, "optimize_report", json!({ "opt_level": 3 }));
+        let single_levels = single["structuredContent"]["levels"]
+            .as_array()
+            .expect("levels");
+        assert_eq!(single_levels.len(), 1, "{single}");
+        assert_eq!(single_levels[0]["level"], 3);
+        let bad = call(&handle, "optimize_report", json!({ "opt_level": 4 }));
+        assert_eq!(bad["isError"], true, "{bad}");
+    }
+
+    #[test]
+    fn bytecode_info_reports_v4_sections_tables_and_opcodes() {
+        let handle = inspect_handle();
+        let result = call(&handle, "bytecode_info", json!({}));
+        assert_eq!(result["isError"], false, "{result}");
+        let data = &result["structuredContent"];
+        assert_eq!(data["format"], "v4");
+        assert_eq!(data["version"], 4);
+        assert_eq!(data["opt_level"], 2);
+        let bytes = data["bytes"].as_u64().expect("bytes");
+        assert!(bytes > 64, "{data}");
+        assert_eq!(data["header"]["magic"], "PFBC");
+        assert_eq!(data["header"]["header_bytes"], 32);
+        // 32 header + payload + 32 checksum; sections tile the payload.
+        let payload = data["header"]["payload_bytes"].as_u64().expect("payload");
+        assert_eq!(bytes, 32 + payload + 32, "{data}");
+        let sections = data["sections"].as_array().expect("sections");
+        assert!(!sections.is_empty(), "{data}");
+        let tiled: u64 = sections
+            .iter()
+            .map(|section| 8 + section["bytes"].as_u64().unwrap_or(0))
+            .sum();
+        assert_eq!(tiled, payload, "{data}");
+        for (id, name) in [(1, "meta"), (2, "constants"), (3, "strings"), (10, "layers")] {
+            assert!(
+                sections
+                    .iter()
+                    .any(|s| s["id"] == id && s["name"] == name),
+                "missing section {id} {name}: {data}"
+            );
+        }
+        let constants = &data["constants"];
+        assert!(constants["count"].as_u64().unwrap_or(0) > 0, "{data}");
+        assert_eq!(
+            constants["count"].as_u64().unwrap_or(0),
+            constants["floats"].as_u64().unwrap_or(0)
+                + constants["colors"].as_u64().unwrap_or(0),
+            "{data}"
+        );
+        assert_eq!(constants["truncated"], false, "{data}");
+        assert!(
+            data["strings"]["count"].as_u64().unwrap_or(0) > 0,
+            "{data}"
+        );
+        // Opcode histogram accounts for every instruction.
+        let instructions = data["instructions"].as_u64().expect("instructions");
+        let counted: u64 = data["opcodes"]
+            .as_array()
+            .expect("opcodes")
+            .iter()
+            .map(|opcode| opcode["count"].as_u64().unwrap_or(0))
+            .sum();
+        assert_eq!(counted, instructions, "{data}");
+        assert!(
+            data["opcodes"]
+                .as_array()
+                .expect("opcodes")
+                .iter()
+                .any(|opcode| opcode["name"] == "StoreColor"),
+            "{data}"
+        );
+        assert!(
+            data["builtins"]
+                .as_array()
+                .expect("builtins")
+                .iter()
+                .any(|builtin| builtin["name"] == "fbm"),
+            "{data}"
+        );
+        assert!(
+            data["disassembly_text"]
+                .as_str()
+                .is_some_and(|text| text.contains("layer main")),
+            "{data}"
+        );
+        assert!(
+            data["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("sections:") && text.contains("opcodes:")),
+            "{data}"
+        );
+    }
+
+    #[test]
+    fn bytecode_info_v3_is_honest_and_bad_args_error() {
+        let handle = inspect_handle();
+        let v3 = call(&handle, "bytecode_info", json!({ "format": "v3" }));
+        assert_eq!(v3["isError"], false, "{v3}");
+        let data = &v3["structuredContent"];
+        assert_eq!(data["format"], "v3");
+        assert!(data["bytes"].as_u64().unwrap_or(0) > 0, "{data}");
+        assert!(data["header"].is_null(), "{data}");
+        assert_eq!(data["sections"].as_array().map(Vec::len), Some(0));
+        assert!(data["constants"].is_null() && data["strings"].is_null(), "{data}");
+        // Histogram/disassembly are still real for v3.
+        assert!(
+            data["opcodes"].as_array().is_some_and(|o| !o.is_empty()),
+            "{data}"
+        );
+        let bad_format = call(&handle, "bytecode_info", json!({ "format": "v9" }));
+        assert_eq!(bad_format["isError"], true, "{bad_format}");
+        let bad_level = call(&handle, "bytecode_info", json!({ "opt_level": 7 }));
+        assert_eq!(bad_level["isError"], true, "{bad_level}");
+    }
+
+    #[test]
+    fn inspect_tools_surface_compile_errors() {
+        let handle = ControlHandle::new(&[]);
+        let set = call(
+            &handle,
+            "set_source",
+            json!({ "source": "scene \"Broken\" { layer main { color = nope; } }\n" }),
+        );
+        assert_eq!(set["isError"], false, "{set}");
+        for name in ["inspect_ir", "optimize_report", "bytecode_info"] {
+            let result = call(&handle, name, json!({}));
+            assert_eq!(result["isError"], true, "{name}: {result}");
+            assert!(
+                result["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("diagnostics")),
+                "{name}: {result}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_grade_changes_pixels_and_clear_reverts() {
+        let handle = ControlHandle::new(&[]);
+        let hash = |handle: &ControlHandle| {
+            let preview = call(
+                handle,
+                "render_preview",
+                json!({ "width": 160, "height": 90 }),
+            );
+            assert_eq!(preview["isError"], false, "{preview}");
+            preview["structuredContent"]["frame_hash"]
+                .as_str()
+                .expect("frame_hash")
+                .to_string()
+        };
+        let plain = hash(&handle);
+        let graded = call(
+            &handle,
+            "set_grade",
+            json!({ "exposure": 1.2, "contrast": 1.4, "saturation": 1.6,
+                    "vignette": 0.5, "bloom": 0.4, "tone": "aces",
+                    "quality": "high" }),
+        );
+        assert_eq!(graded["isError"], false, "{graded}");
+        assert_eq!(graded["structuredContent"]["grade"]["samples"], 9);
+        assert_ne!(hash(&handle), plain, "grade must change pixels");
+        // Partial merge keeps the rest; bad values error.
+        let partial = call(&handle, "set_grade", json!({ "exposure": 99.0 }));
+        assert_eq!(partial["structuredContent"]["grade"]["exposure"], 2.0);
+        assert_eq!(partial["structuredContent"]["grade"]["tone"], "aces");
+        assert_eq!(
+            call(&handle, "set_grade", json!({ "tone": "bogus" }))["isError"],
+            true
+        );
+        assert_eq!(
+            call(&handle, "set_grade", json!({ "samples": 99 }))["isError"],
+            true
+        );
+        let cleared = call(&handle, "set_grade", json!({ "clear": true }));
+        assert_eq!(cleared["structuredContent"]["grade"], Value::Null);
+        assert_eq!(hash(&handle), plain, "clearing grade reverts pixels");
     }
 
     #[test]

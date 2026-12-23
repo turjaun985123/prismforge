@@ -1,0 +1,897 @@
+// PrismForge IDE (Blood) — file dialogs: native subprocess first,
+// full in-app picker as the equal fallback (gap-close seat 2/5).
+//
+// Why: `pkg/ui` desktop file dialogs are Unsupported on Linux, so the
+// Blood IDE shipped only a path text field (sidebar `file_picker_view`)
+// where Rune has a real native open/save dialog. This module closes
+// that gap with two paths, in order:
+//
+// 1. Native: spawn `zenity --file-selection` (GNOME/GTK) or, when that
+//    spawn fails, `kdialog --getopenfilename/--getsavefilename`
+//    (KDE). Both print the chosen path on stdout and exit 0, or exit
+//    nonzero with no path on cancel. The child is polled between UI
+//    turns (`DialogJob.ready`/`finish`), never waited on, so the
+//    window keeps rendering while the dialog is up — the same async
+//    split `mcp_client.blood` uses for the engine pipe.
+// 2. In-app picker: directory listing via the `Fs` cap, navigate
+//    (enter dir / up / typed path), `.pf` filter (toggleable), hidden
+//    files toggle, filename entry for save-as, paging. Pure state +
+//    pure `apply_pure`; only `refresh` touches `Fs`, only
+//    `picker_view` touches `ui`. This is the path taken when neither
+//    helper exists, when the helper exits with an error (see
+//    `DialogOutcome.Failed`), or on non-Linux desktops without them.
+//
+// INTEGRATION (integrator owns main.blood/state.blood; nothing here
+// edits them):
+// - On Open / Save-As (untitled Save maps to `.SaveAs` here):
+//     let req = ide_blood.dialog.DialogRequest { mode: .Open,
+//         title: "Open PrismScript", start_dir: <tab dir or cwd>,
+//         suggested_name: "" }
+//     match ide_blood.dialog.DialogJob.spawn_native(req) {
+//         .Some(job) => keep job in root state; each turn:
+//             if job.ready() { match job.finish() {
+//                 .Picked(path) => existing Open/SaveAs Fs path,
+//                 .Cancelled => status "open cancelled",
+//                 .Failed(_) => open picker (below) } }
+//         .None => open picker:
+//             s.picker = ide_blood.dialog.PickerState.begin(req)
+//             s.picker.refresh()   // needs { std.sys.Fs }
+//     }
+// - Picker messages: `let action = s.picker.apply_pure(msg)`; then
+//   `if s.picker.needs_refresh { s.picker.refresh() }`; `action` is
+//   `.Some(.Picked(path))` / `.Some(.Cancelled)` / `.None` (still
+//   open). Draw `ide_blood.dialog.picker_view(s.picker, send, mut v)`
+//   last (overlay), where `send` wraps `PickerMsg` in the root Msg.
+//   This replaces the sidebar path-field picker once wired; the old
+//   view can then be deleted by its owner.
+// - Caps: `Process` + `Fs`, both already in package.blood. No new dep.
+//
+// Honesty notes: spawn success does not prove the helper works (a
+// broken zenity can exit nonzero with a stderr message) — that lands
+// in `.Failed` and the integrator falls back to the picker, so the
+// user always gets a working dialog. Paths are passed as argv, never
+// through a shell, so spaces/quotes in names are safe. The picker
+// lists at most MAX_ENTRIES entries and says so (`truncated`).
+namespace ide_blood.dialog
+
+/// Open an existing `.pf`, or choose where to write one. Plain Save
+/// of a titled tab needs no dialog; untitled Save is `.SaveAs`.
+@derive(Copy, Eq)
+pub enum DialogMode { Open, SaveAs }
+
+pub struct DialogRequest {
+    pub mode: DialogMode = .Open
+    pub title: str = "Open PrismScript"
+    /// Directory the dialog starts in ("" = helper's default / cwd).
+    pub start_dir: str = ""
+    /// Pre-filled file name for save-as ("" = none).
+    pub suggested_name: str = ""
+}
+
+pub enum DialogOutcome {
+    Picked(str)
+    Cancelled
+    /// Helper ran but failed (bad display, broken install, ...).
+    /// Integrator: fall back to the in-app picker, do not just report.
+    Failed(str)
+}
+
+@derive(Copy, Eq)
+pub enum NativeKind { Zenity, Kdialog }
+
+// ---------------------------------------------------------------------------
+// Small string helpers (byte loops; no slice/case APIs assumed — the
+// same discipline as main.blood's helpers)
+// ---------------------------------------------------------------------------
+
+priv fn starts_with(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if s.byte(i) != prefix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn ends_with(s: str, suffix: str) -> bool {
+    if s.len() < suffix.len() { return false }
+    let off = s.len() - suffix.len()
+    for i in 0..suffix.len() {
+        if s.byte(off + i) != suffix.byte(i) { return false }
+    }
+    true
+}
+
+priv fn str_range(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    let end = if to < s.len() { to } else { s.len() }
+    if from < end {
+        let run: view str = s[from..end]
+        out.push(run)
+    }
+    move out
+}
+
+/// ASCII case-insensitive equality (extension checks: `.PF` counts).
+priv fn eq_ascii_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if std.text.ascii_lower(a.byte(i)) != std.text.ascii_lower(b.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// True for `name.pf` / `name.PF`; false for a bare `.pf` dotfile.
+pub fn is_pf_name(name: str) -> bool {
+    name.len() > 3 && eq_ascii_ci(str_range(name, name.len() - 3, name.len()), ".pf")
+}
+
+/// Join a directory and a leaf with exactly one `/`. An absolute leaf
+/// wins (typed absolute paths in the filename field just work).
+pub fn join_path(dir: str, leaf: str) -> str {
+    if starts_with(leaf, "/") { return leaf.clone() }
+    if dir == "" { return leaf.clone() }
+    if ends_with(dir, "/") { return "${dir}${leaf}" }
+    "${dir}/${leaf}"
+}
+
+/// Parent of a directory path; `/` is its own parent, a bare name's
+/// parent is `.` (relative navigation stays relative).
+pub fn parent_dir(dir: str) -> str {
+    let d = normalize_dir(dir)
+    if d == "/" || d == "." { return d }
+    let cut: u64 = 0
+    let found = false
+    for i in 0..d.len() {
+        if d.byte(i) == '/' { cut = i; found = true }
+    }
+    if !found { return "." }
+    if cut == 0 { return "/" }
+    str_range(d, 0, cut)
+}
+
+/// Strip trailing slashes (keeping a lone `/`); "" becomes ".".
+pub fn normalize_dir(dir: str) -> str {
+    if dir == "" { return "." }
+    let end = dir.len()
+    while end > 1 && dir.byte(end - 1) == '/' { end -= 1 }
+    str_range(dir, 0, end)
+}
+
+/// Leaf name of a path (`/a/b/warp.pf` -> `warp.pf`).
+pub fn leaf_name(path: str) -> str {
+    let cut: u64 = 0
+    let found = false
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { cut = i + 1; found = true }
+    }
+    if found { str_range(path, cut, path.len()) } else { path.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// Native dialog: argv construction + output parsing (pure)
+// ---------------------------------------------------------------------------
+
+/// `zenity` argv (program name excluded). `--filename` seeds both the
+/// start directory and, for save, the suggested name; zenity wants a
+/// trailing slash to mean "directory" for open.
+pub fn zenity_args(req: DialogRequest) -> Vec<str> {
+    let args: Vec<str> = ["--file-selection"]
+    if req.mode is .SaveAs {
+        args.push("--save")
+        args.push("--confirm-overwrite")
+    }
+    args.push("--title=${req.title}")
+    let seed = if req.mode is .SaveAs && req.suggested_name != "" {
+        join_path(req.start_dir, req.suggested_name)
+    } else if req.start_dir != "" {
+        "${normalize_dir(req.start_dir)}/"
+    } else {
+        ""
+    }
+    if seed != "" { args.push("--filename=${seed}") }
+    args.push("--file-filter=PrismScript (*.pf) | *.pf")
+    args.push("--file-filter=All files | *")
+    move args
+}
+
+/// `kdialog` argv (program name excluded). The filter argument is
+/// `*.pf|PrismScript`; the start dir defaults to `.` because kdialog
+/// requires the positional argument.
+pub fn kdialog_args(req: DialogRequest) -> Vec<str> {
+    let args: Vec<str> = []
+    let start = if req.mode is .SaveAs && req.suggested_name != "" {
+        join_path(req.start_dir, req.suggested_name)
+    } else if req.start_dir != "" {
+        normalize_dir(req.start_dir)
+    } else {
+        ".".clone()
+    }
+    if req.mode is .SaveAs {
+        args.push("--getsavefilename")
+    } else {
+        args.push("--getopenfilename")
+    }
+    args.push(start)
+    args.push("*.pf|PrismScript")
+    args.push("--title")
+    args.push(req.title.clone())
+    move args
+}
+
+/// Interpret a finished helper: exit 0 + a path line = picked; exit
+/// nonzero + no path = the user cancelled (zenity and kdialog both
+/// exit 1 on cancel); exit 0 with no path, or a signal, is a failure
+/// the picker should cover. Only trailing CR/LF is trimmed — leading
+/// or inner spaces are part of the path.
+pub fn parse_native_output(code: u64, stdout: str, stderr: str) -> DialogOutcome {
+    let end = stdout.len()
+    while end > 0 && (stdout.byte(end - 1) == '\n' || stdout.byte(end - 1) == '\r') {
+        end -= 1
+    }
+    let path = str_range(stdout, 0, end)
+    if code == 0 {
+        if path != "" { return .Picked(path) }
+        return .Failed("file dialog exited without a path")
+    }
+    if code > 0 && path == "" {
+        // Cancel is the overwhelmingly common nonzero exit; a helper
+        // that failed before showing UI also lands here, and treating
+        // it as cancel would strand the user with no dialog at all —
+        // so only a clean cancel shape (code 1, quiet stderr) counts.
+        if code == 1 && stderr == "" { return .Cancelled }
+        return .Failed("file dialog failed (exit ${code})")
+    }
+    .Failed("file dialog failed (exit ${code})")
+}
+
+// ---------------------------------------------------------------------------
+// Native dialog: spawned job (polled, never blocking the UI turn)
+// ---------------------------------------------------------------------------
+
+/// A running zenity/kdialog child. Linear via `child`: consume with
+/// `finish` once `ready`, or `abort` to kill it (e.g. IDE quitting).
+pub struct DialogJob {
+    priv child: std.sys.IoChild
+    pub kind: NativeKind
+    pub mode: DialogMode
+}
+
+priv fn spawn_helper(program: str, args: Vec<str>) -> Option<std.sys.IoChild>
+    needs { std.sys.Process }
+{
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let spawned = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    spawned.close_stdin()
+    .Some(move spawned)
+}
+
+/// Spawn one named helper. `.None` = it could not be spawned.
+pub fn DialogJob.spawn_native_kind(req: DialogRequest, kind: NativeKind) -> Option<DialogJob>
+    needs { std.sys.Process }
+{
+    let program = if kind is .Zenity { "zenity" } else { "kdialog" }
+    let args = if kind is .Zenity { zenity_args(req) } else { kdialog_args(req) }
+    if spawn_helper(program, args) is .Some(child) {
+        return .Some(DialogJob { child, kind: kind, mode: req.mode })
+    }
+    .None
+}
+
+/// Try zenity, then kdialog. `.None` = neither could be spawned
+/// (not installed, no display for the spawn, ...) — open the picker.
+pub fn DialogJob.spawn_native(req: DialogRequest) -> Option<DialogJob>
+    needs { std.sys.Process }
+{
+    if DialogJob.spawn_native_kind(req.clone(), .Zenity) is .Some(job) {
+        return .Some(move job)
+    }
+    DialogJob.spawn_native_kind(req, .Kdialog)
+}
+
+/// True once the helper has exited. Poll once per UI turn.
+pub fn DialogJob.ready(mut job: DialogJob) -> bool {
+    let waited = try {
+        job.child.wait_within(0)?
+    } catch {
+        std.sys.IoError { .. } => return true,
+    }
+    waited is .Some(_)
+}
+
+/// Reap a finished helper and interpret its output. Call only after
+/// `ready` (it drains stdout/stderr, which is bounded: one path line).
+pub fn DialogJob.finish(move job: DialogJob) -> DialogOutcome
+    needs { std.sys.Process }
+{
+    let DialogJob { child, .. } = move job
+    let output = try {
+        std.sys.IoChild.close(move child)?
+    } catch {
+        std.sys.IoError { .. } => return .Failed("file dialog output could not be read"),
+    }
+    match output.status {
+        .Code { code } => parse_native_output(code.to_u64(), output.stdout, output.stderr)
+        .Signal { number } => .Failed("file dialog killed by signal ${number}"),
+        .Unknown => .Failed("file dialog exited abnormally"),
+    }
+}
+
+/// Kill a still-open helper (IDE shutdown, mode switch).
+pub fn DialogJob.abort(move job: DialogJob) needs { std.sys.Process } {
+    let DialogJob { child, .. } = move job
+    std.sys.IoChild.abort(move child)
+}
+
+// ---------------------------------------------------------------------------
+// In-app picker: state + pure logic
+// ---------------------------------------------------------------------------
+
+/// Listing cap: a directory with more visible entries is truncated
+/// and says so; the typed-path field still reaches any file.
+pub const MAX_ENTRIES: u64 = 500
+/// Rows per page in the view (no scroll surface assumed).
+pub const PAGE_ROWS: u64 = 12
+
+pub struct PickerEntry {
+    pub name: str = ""
+    pub is_dir: bool = false
+}
+
+pub struct PickerState {
+    pub open: bool = false
+    pub mode: DialogMode = .Open
+    pub title: str = ""
+    pub dir: str = "."
+    pub entries: Vec<PickerEntry> = []
+    /// Selected file name (open) / name being typed (save-as). May be
+    /// an absolute path when typed; `confirm_path` handles both.
+    pub filename: str = ""
+    pub filter_pf: bool = true
+    pub show_hidden: bool = false
+    pub page: u64 = 0
+    pub truncated: bool = false
+    pub error: str = ""
+    /// Set by `apply_pure` when the listing must be re-read; the
+    /// integrator calls `refresh` (the only `Fs` touch) and it clears.
+    pub needs_refresh: bool = false
+}
+
+pub enum PickerMsg {
+    /// Enter a subdirectory by leaf name, or jump to an absolute dir.
+    Navigate(str)
+    Up
+    /// Click a file row: fills `filename` (double-purpose: in open
+    /// mode Enter then confirms; the row itself does not confirm, so
+    /// a misclick never opens the wrong file).
+    Select(str)
+    Filename(str)
+    ToggleFilter
+    ToggleHidden
+    PagePrev
+    PageNext
+    Confirm
+    Close
+}
+
+pub enum PickerAction {
+    Picked(str)
+    Cancelled
+}
+
+pub fn PickerState.begin(req: DialogRequest) -> PickerState {
+    PickerState {
+        open: true
+        mode: req.mode
+        title: req.title.clone()
+        dir: if req.start_dir != "" { normalize_dir(req.start_dir) } else { "." }
+        entries: []
+        filename: req.suggested_name.clone()
+        filter_pf: true
+        show_hidden: false
+        page: 0
+        truncated: false
+        error: ""
+        needs_refresh: true
+    }
+}
+
+/// Would `name` show under the current filter/hidden settings?
+/// Directories always pass the `.pf` filter (you must be able to
+/// navigate through them to reach scripts).
+pub fn entry_visible(name: str, is_dir: bool, filter_pf: bool, show_hidden: bool) -> bool {
+    if name == "." || name == ".." { return false }
+    if !show_hidden && starts_with(name, ".") { return false }
+    if filter_pf && !is_dir && !is_pf_name(name) { return false }
+    true
+}
+
+/// Directories first, then ASCII case-insensitive name order.
+/// Selection sort by rebuilding: entry structs are not cloned/swapped
+/// in place (no Clone derive assumed in this package).
+pub fn sort_entries(entries: Vec<PickerEntry>) -> Vec<PickerEntry> {
+    let used: Vec<bool> = []
+    for _e in entries { used.push(false) }
+    let out: Vec<PickerEntry> = []
+    for _round in 0..entries.len() {
+        let best: u64 = entries.len()
+        for i in 0..entries.len() {
+            if used[i] { continue }
+            if best == entries.len() || entry_before(entries[i], entries[best]) {
+                best = i
+            }
+        }
+        used[best] = true
+        out.push(PickerEntry { name: entries[best].name.clone(), is_dir: entries[best].is_dir })
+    }
+    move out
+}
+
+priv fn entry_before(a: PickerEntry, b: PickerEntry) -> bool {
+    if a.is_dir != b.is_dir { return a.is_dir }
+    let n = if a.name.len() < b.name.len() { a.name.len() } else { b.name.len() }
+    for i in 0..n {
+        let x = std.text.ascii_lower(a.name.byte(i))
+        let y = std.text.ascii_lower(b.name.byte(i))
+        if x != y { return x < y }
+    }
+    a.name.len() < b.name.len()
+}
+
+/// The path Confirm would pick, or `.None` when there is nothing
+/// valid to pick (empty name; in open mode a name that is not `.pf`
+/// while the filter is on is still allowed if typed in full — the
+/// filter is a listing aid, not a gate). Save-as appends `.pf` when
+/// the typed name has no extension at all.
+pub fn PickerState.confirm_path(s: PickerState) -> Option<str> {
+    if s.filename == "" { return .None }
+    if starts_with(s.filename, "/") {
+        return .Some(maybe_add_pf(s.mode, s.filename.clone()))
+    }
+    // A typed relative path with slashes is taken relative to `dir`.
+    .Some(maybe_add_pf(s.mode, join_path(s.dir, s.filename)))
+}
+
+priv fn maybe_add_pf(mode: DialogMode, path: str) -> str {
+    if mode is .Open { return path }
+    let leaf = leaf_name(path)
+    for i in 0..leaf.len() {
+        if leaf.byte(i) == '.' && i > 0 { return path }
+    }
+    "${path}.pf"
+}
+
+pub fn PickerState.page_count(s: PickerState) -> u64 {
+    if s.entries.len() == 0 { return 1 }
+    (s.entries.len() + PAGE_ROWS - 1) / PAGE_ROWS
+}
+
+/// Pure message application. Returns the terminal action when the
+/// picker closes; sets `needs_refresh` when the integrator must
+/// re-list (`refresh`) before the next draw.
+pub fn PickerState.apply_pure(mut s: PickerState, msg: PickerMsg) -> Option<PickerAction> {
+    match msg {
+        .Navigate(name) => {
+            s.dir = if starts_with(name, "/") {
+                normalize_dir(name)
+            } else {
+                normalize_dir(join_path(s.dir, name))
+            }
+            s.page = 0
+            s.error = ""
+            s.needs_refresh = true
+            .None
+        }
+        .Up => {
+            s.dir = parent_dir(s.dir)
+            s.page = 0
+            s.error = ""
+            s.needs_refresh = true
+            .None
+        }
+        .Select(name) => {
+            s.filename = name.clone()
+            .None
+        }
+        .Filename(text) => {
+            s.filename = text.clone()
+            .None
+        }
+        .ToggleFilter => {
+            s.filter_pf = !s.filter_pf
+            s.page = 0
+            s.needs_refresh = true
+            .None
+        }
+        .ToggleHidden => {
+            s.show_hidden = !s.show_hidden
+            s.page = 0
+            s.needs_refresh = true
+            .None
+        }
+        .PagePrev => {
+            if s.page > 0 { s.page -= 1 }
+            .None
+        }
+        .PageNext => {
+            if s.page + 1 < s.page_count() { s.page += 1 }
+            .None
+        }
+        .Confirm => match s.confirm_path() {
+            .Some(path) => {
+                s.open = false
+                .Some(.Picked(path))
+            }
+            .None => {
+                s.error = "type or select a file name first"
+                .None
+            }
+        }
+        .Close => {
+            s.open = false
+            .Some(.Cancelled)
+        }
+    }
+}
+
+/// Re-list `s.dir` through the `Fs` cap, applying filter/hidden/sort/
+/// cap. Symlinks are stat-ed (following) so a linked directory is
+/// navigable; a dangling link shows as a file and fails honestly on
+/// open. Errors land in `s.error` with an empty listing — the typed
+/// path field and Up remain usable.
+pub fn PickerState.refresh(mut s: PickerState) needs { std.sys.Fs } {
+    s.needs_refresh = false
+    s.truncated = false
+    let listed = try {
+        std.sys.Fs.list(s.dir)?
+    } catch {
+        std.sys.IoError { .. } => {
+            s.entries = []
+            s.error = "cannot list ${s.dir}"
+            return
+        },
+    }
+    let kept: Vec<PickerEntry> = []
+    for e in listed {
+        let is_dir = match e.kind {
+            .Dir => true
+            .Symlink => try {
+                std.sys.Fs.stat(join_path(s.dir, e.name))?.kind is .Dir
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            _ => false
+        }
+        if !entry_visible(e.name, is_dir, s.filter_pf, s.show_hidden) { continue }
+        if kept.len() >= MAX_ENTRIES {
+            s.truncated = true
+            continue
+        }
+        kept.push(PickerEntry { name: e.name.clone(), is_dir })
+    }
+    s.entries = sort_entries(move kept)
+    if s.page >= s.page_count() { s.page = s.page_count() - 1 }
+    if s.error == "cannot list ${s.dir}" { s.error = "" }
+}
+
+
+// ---------------------------------------------------------------------------
+// In-app picker: view (overlay; draw last). Mirrors the sidebar
+// picker's frame/scrim so the two never look like different products.
+// ---------------------------------------------------------------------------
+
+priv struct PickerStyles {
+    title: ui.StyleId
+    body: ui.StyleId
+    faint: ui.StyleId
+    action: ui.StyleId
+    row: ui.StyleId
+    dir_row: ui.StyleId
+}
+
+priv fn picker_styles<Msg>(mut v: ui.View<Msg>) -> PickerStyles {
+    let hover = ui.Color.from_rgb(0xffffffu32, 0.05)
+    PickerStyles {
+        title: v.style(ui.Style {
+            color: .Some(ide_blood.theme.text_primary())
+            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        })
+        body: v.style(ui.Style {
+            color: .Some(ide_blood.theme.text_secondary())
+            font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        })
+        faint: v.style(ui.Style {
+            color: .Some(ide_blood.theme.text_muted())
+            font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        })
+        action: v.style(ui.Style {
+            bg: .Some(ide_blood.theme.bg_raised())
+            hover_bg: .Some(hover)
+            border: .Some(ide_blood.theme.border_strong())
+            border_w: 1.0
+            radius: 8.0
+            pad: ui.Insets.xy(8.0, 4.0)
+            color: .Some(ide_blood.theme.text_secondary())
+            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        })
+        row: v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(hover)
+            radius: 8.0
+            pad: ui.Insets.xy(9.0, 5.0)
+            color: .Some(ide_blood.theme.text_secondary())
+            font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        })
+        dir_row: v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(hover)
+            radius: 8.0
+            pad: ui.Insets.xy(9.0, 5.0)
+            color: .Some(ide_blood.theme.accent_violet())
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        })
+    }
+}
+
+priv fn picker_entry_row<Msg>(
+    mut v: ui.View<Msg>, st: PickerStyles, e: PickerEntry,
+    send: |move PickerMsg| -> Msg,
+) {
+    let label = if e.is_dir { "${e.name}/" } else { e.name.clone() }
+    let msg = if e.is_dir {
+        send(move .Navigate(e.name.clone()))
+    } else {
+        send(move .Select(e.name.clone()))
+    }
+    v.button_styled("picker-entry-${e.name}", label,
+        if e.is_dir { st.dir_row } else { st.row }, move msg)
+}
+
+/// Full picker overlay. Generic over the root Msg like the sidebar
+/// views; every interaction leaves as a `PickerMsg`.
+pub fn picker_view<Msg>(
+    s: PickerState,
+    send: |move PickerMsg| -> Msg, mut v: ui.View<Msg>,
+) {
+    if !s.open { return }
+    let st = picker_styles(mut v)
+    let scrim = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ide_blood.theme.scrim())
+    })
+    let frame = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        gradient: .Some(ide_blood.theme.prism_gradient())
+        radius: 16.0
+        pad: ui.Insets.all(1.5)
+        fade_enter: true
+        enter_dy: 6.0
+    })
+    let card = v.style(ui.Style {
+        bg: .Some(ide_blood.theme.bg_panel())
+        radius: 14.5
+        pad: ui.Insets.all(18.0)
+        clip_children: true
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(ide_blood.theme.bg_input())
+        border_w: 1.0
+        border: .Some(ide_blood.theme.border_strong())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 0.0)
+        color: .Some(ide_blood.theme.text_primary())
+        caret_ink: .Some(ide_blood.theme.accent_cyan())
+        font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO)
+    })
+    let confirm_label = if s.mode is .SaveAs { "Save" } else { "Open" }
+    v.stack("file-picker", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(send(move .Close))
+        v.decorative()
+        v.col("place", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fill, .Fixed(0.0))
+            v.row("centre", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed(0.0))
+                v.col("frame", ui.Box { style: frame, w: .Fixed(560.0), h: .Hug }) { mut v =>
+                    v.col("card", ui.Box { style: card, h: .Hug, gap: 10.0 }) { mut v =>
+                        v.describe_dialog()
+                        v.key(.Escape, ui.Mods {}, send(move .Close))
+                        v.key(.Enter, ui.Mods {}, send(move .Confirm))
+                        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text("title", s.title, st.title)
+                            v.space()
+                            v.button_styled("picker-close", "Close", st.action,
+                                send(move .Close))
+                        }
+                        v.row("dirbar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            v.button_styled("picker-up", "Up", st.action,
+                                send(move .Up))
+                            v.text_box("picker-dir", s.dir, .Fill, .Fixed(18.0), st.body)
+                            v.button_styled("picker-filter",
+                                if s.filter_pf { "*.pf only" } else { "All files" },
+                                st.action, send(move .ToggleFilter))
+                            v.button_styled("picker-hidden",
+                                if s.show_hidden { "Hidden: on" } else { "Hidden: off" },
+                                st.action, send(move .ToggleHidden))
+                        }
+                        v.col("entries", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                            let first = s.page * PAGE_ROWS
+                            let shown: u64 = 0
+                            for i in first..s.entries.len() {
+                                if shown >= PAGE_ROWS { break }
+                                picker_entry_row(mut v, st, s.entries[i], send)
+                                shown += 1
+                            }
+                            if s.entries.len() == 0 {
+                                v.text("empty", "No matching files here.", st.faint)
+                            }
+                        }
+                        if s.page_count() > 1 || s.truncated {
+                            v.row("pager", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                v.button_styled("picker-page-prev", "Prev", st.action,
+                                    send(move .PagePrev))
+                                v.text("page",
+                                    "Page ${s.page + 1} of ${s.page_count()}",
+                                    st.faint)
+                                v.button_styled("picker-page-next", "Next", st.action,
+                                    send(move .PageNext))
+                                if s.truncated {
+                                    v.text("truncated",
+                                        "Listing truncated at ${MAX_ENTRIES} entries.",
+                                        st.faint)
+                                }
+                            }
+                        }
+                        v.field("picker-filename",
+                            if s.mode is .SaveAs { "File name" } else { "File name or path" },
+                            s.filename,
+                            ui.FieldSpec { w: .Fill, h: .Fixed(36.0), style: field_st },
+                            |move text| send(move .Filename(move text)))
+                        if s.error != "" {
+                            v.text("picker-error", s.error, st.faint)
+                        }
+                        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.text("hint", "Enter confirms, Esc cancels.", st.faint)
+                            v.space()
+                            v.button_styled("picker-cancel", "Cancel", st.action,
+                                send(move .Close))
+                            v.button_styled("picker-confirm", confirm_label, st.action,
+                                send(move .Confirm))
+                        }
+                    }
+                }
+                v.spacer("right", .Fill, .Fixed(0.0))
+            }
+            v.spacer("bottom", .Fill, .Fixed(0.0))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests (pure logic only; test_caps stay [.Stdio])
+// ---------------------------------------------------------------------------
+
+test "dialog: pf name and path helpers" {
+    assert is_pf_name("warp.pf")
+    assert is_pf_name("WARP.PF")
+    assert !is_pf_name(".pf")
+    assert !is_pf_name("warp.pfx")
+    assert join_path("/a/b", "c.pf") == "/a/b/c.pf"
+    assert join_path("/a/b/", "c.pf") == "/a/b/c.pf"
+    assert join_path("/a/b", "/x/y.pf") == "/x/y.pf"
+    assert join_path("", "c.pf") == "c.pf"
+    assert parent_dir("/a/b/c") == "/a/b"
+    assert parent_dir("/a") == "/"
+    assert parent_dir("/") == "/"
+    assert parent_dir("rel") == "."
+    assert normalize_dir("/a/b//") == "/a/b"
+    assert normalize_dir("") == "."
+    assert leaf_name("/a/b/warp.pf") == "warp.pf"
+}
+
+priv fn any_eq(items: Vec<str>, want: str) -> bool {
+    for item in items { if item == want { return true } }
+    false
+}
+
+test "dialog: native argv shapes" {
+    let open = zenity_args(DialogRequest {
+        mode: .Open, title: "Open", start_dir: "/home/u/scripts", suggested_name: ""
+    })
+    assert open[0] == "--file-selection"
+    assert any_eq(open, "--filename=/home/u/scripts/")
+    let save = zenity_args(DialogRequest {
+        mode: .SaveAs, title: "Save", start_dir: "/home/u", suggested_name: "new.pf"
+    })
+    assert any_eq(save, "--save")
+    assert any_eq(save, "--confirm-overwrite")
+    assert any_eq(save, "--filename=/home/u/new.pf")
+    let kd = kdialog_args(DialogRequest {
+        mode: .Open, title: "Open", start_dir: "", suggested_name: ""
+    })
+    assert kd[0] == "--getopenfilename"
+    assert kd[1] == "."
+    let kd_save = kdialog_args(DialogRequest {
+        mode: .SaveAs, title: "Save", start_dir: "/tmp", suggested_name: "a.pf"
+    })
+    assert kd_save[0] == "--getsavefilename"
+    assert kd_save[1] == "/tmp/a.pf"
+}
+
+test "dialog: native output parsing" {
+    assert parse_native_output(0, "/a/b/warp.pf\n", "") is .Picked("/a/b/warp.pf")
+    assert parse_native_output(0, "/a/my file.pf\r\n", "") is .Picked("/a/my file.pf")
+    assert parse_native_output(1, "", "") is .Cancelled
+    assert parse_native_output(1, "", "Gtk-WARNING: cannot open display") is .Failed(_)
+    assert parse_native_output(0, "", "") is .Failed(_)
+    assert parse_native_output(5, "", "") is .Failed(_)
+}
+
+test "dialog: picker visibility, sort, paging" {
+    assert entry_visible("warp.pf", false, true, false)
+    assert !entry_visible("notes.txt", false, true, false)
+    assert entry_visible("notes.txt", false, false, false)
+    assert entry_visible("subdir", true, true, false)
+    assert !entry_visible(".hidden.pf", false, true, false)
+    assert entry_visible(".hidden.pf", false, true, true)
+    assert !entry_visible("..", true, false, true)
+    let sorted = sort_entries([
+        PickerEntry { name: "zeta.pf", is_dir: false },
+        PickerEntry { name: "Alpha", is_dir: true },
+        PickerEntry { name: "beta.pf", is_dir: false },
+        PickerEntry { name: "mid", is_dir: true },
+    ])
+    assert sorted[0].name == "Alpha"
+    assert sorted[1].name == "mid"
+    assert sorted[2].name == "beta.pf"
+    assert sorted[3].name == "zeta.pf"
+}
+
+test "dialog: picker confirm paths" {
+    let s = PickerState.begin(DialogRequest {
+        mode: .SaveAs, title: "Save", start_dir: "/a/b", suggested_name: "new"
+    })
+    assert s.confirm_path() is .Some("/a/b/new.pf")
+    let s2 = PickerState.begin(DialogRequest {
+        mode: .SaveAs, title: "Save", start_dir: "/a/b", suggested_name: "new.txt"
+    })
+    assert s2.confirm_path() is .Some("/a/b/new.txt")
+    let s3 = PickerState.begin(DialogRequest {
+        mode: .Open, title: "Open", start_dir: "/a/b", suggested_name: ""
+    })
+    assert s3.confirm_path() is .None
+    let _ = s3.apply_pure(.Select("warp.pf"))
+    assert s3.confirm_path() is .Some("/a/b/warp.pf")
+    let _ = s3.apply_pure(.Filename("/elsewhere/x.pf"))
+    assert s3.confirm_path() is .Some("/elsewhere/x.pf")
+}
+
+test "dialog: picker navigation state" {
+    let s = PickerState.begin(DialogRequest {
+        mode: .Open, title: "Open", start_dir: "/a/b", suggested_name: ""
+    })
+    assert s.needs_refresh
+    let _ = s.apply_pure(.Navigate("sub"))
+    assert s.dir == "/a/b/sub"
+    assert s.needs_refresh
+    let _ = s.apply_pure(.Up)
+    assert s.dir == "/a/b"
+    let _ = s.apply_pure(.Navigate("/x/y"))
+    assert s.dir == "/x/y"
+    assert s.apply_pure(.Close) is .Some(.Cancelled)
+    assert !s.open
+    let s2 = PickerState.begin(DialogRequest {
+        mode: .Open, title: "Open", start_dir: "/a", suggested_name: ""
+    })
+    assert s2.apply_pure(.Confirm) is .None
+    assert s2.error != ""
+    assert s2.open
+}

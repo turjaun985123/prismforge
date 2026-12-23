@@ -9,6 +9,14 @@
 // renders and opening a generator in the Script workspace belong to the
 // engine seat (`prismforge mcp` stdio subprocess): the parent feeds
 // `Entry` rows in and acts on the `Action` returned from `on`.
+//
+// Grade controls (quality/backend/resolution/tone + exposure/contrast/
+// saturation/vignette/bloom sliders) live in the details column and
+// apply to plain example entries exactly as to generator entries:
+// they are never disabled by entry kind, every change updates
+// `GalleryState` and returns `Action.Render` for the selection, and
+// the parent mirrors each message into `ide_blood.state.GalleryMsg`
+// so thumbnail + detail requests carry the grade snapshot.
 // `Entry.image` carries the engine-rendered thumbnail/detail image the
 // parent uploaded (`Window.replace_image`); `.None` (not rendered yet)
 // falls back to the category gradient placeholder. `v.image` stretches
@@ -46,6 +54,70 @@ priv const CYAN: u32 = 0x39c8fdu32
     Nature, Optical, Particles, Technology,
 }
 
+/// Engine quality (samples 1/4/9/16), mirrored from state.
+@derive(Copy, Eq) pub enum Quality { Preview, Standard, High, Ultra }
+
+@derive(Copy, Eq) pub enum Backend { Cpu, Gpu, Jit, Auto }
+
+/// Engine tone mapping, mirrored from state.
+@derive(Copy, Eq) pub enum Tone { Neutral, Reinhard, Aces, None }
+
+pub fn quality_samples(q: Quality) -> u64 {
+    match q {
+        .Preview => 1
+        .Standard => 4
+        .High => 9
+        .Ultra => 16
+    }
+}
+
+pub fn quality_name(q: Quality) -> str {
+    match q {
+        .Preview => "Preview"
+        .Standard => "Standard"
+        .High => "High"
+        .Ultra => "Ultra"
+    }
+}
+
+pub fn backend_name(b: Backend) -> str {
+    match b {
+        .Cpu => "CPU"
+        .Gpu => "GPU"
+        .Jit => "JIT"
+        .Auto => "Auto"
+    }
+}
+
+pub fn tone_name(t: Tone) -> str {
+    match t {
+        .Neutral => "Neutral"
+        .Reinhard => "Reinhard"
+        .Aces => "ACES"
+        .None => "None"
+    }
+}
+
+/// Detail-preview resolution presets (the preview workspace chips).
+pub fn resolution_at(index: u64) -> (u64, u64) {
+    match index {
+        0 => (480, 270)
+        2 => (960, 540)
+        _ => (640, 360)
+    }
+}
+
+/// Grade slider ranges (Rune generator view). Unknown name = the
+/// identity range, and `on` ignores it.
+pub fn grade_range(name: str) -> (f32, f32) {
+    if name == "exposure" { (-2.0, 2.0) }
+    else if name == "contrast" { (0.4, 1.8) }
+    else if name == "saturation" { (0.0, 2.0) }
+    else if name == "vignette" { (0.0, 0.8) }
+    else if name == "bloom" { (0.0, 0.8) }
+    else { (0.0, 0.0) }
+}
+
 pub fn category_name(c: Category) -> str {
     match c {
         .All => "All"
@@ -75,12 +147,27 @@ pub struct Entry {
     pub dots: [u32; 5]
     pub seed: u64
     pub image: Option<ui.ImageId> = .None
+    /// Plain example entry (vs generator design). Grade controls
+    /// apply either way; this only labels the kind in details.
+    pub plain: bool = false
 }
 
 pub struct GalleryState {
     pub category: Category = .All
     pub query: str = ""
     pub selected_id: str = ""
+    // Grade selection, applied to generator and plain example
+    // entries alike (defaults = Rune GeneratorState / state).
+    pub quality: Quality = .Standard
+    pub backend: Backend = .Cpu
+    /// Index into `resolution_at` (1 = 640x360).
+    pub res_index: u64 = 1
+    pub tone: Tone = .Neutral
+    pub exposure: f32 = 0.0
+    pub contrast: f32 = 1.0
+    pub saturation: f32 = 1.0
+    pub vignette: f32 = 0.12
+    pub bloom: f32 = 0.10
 }
 
 pub enum GalleryMsg {
@@ -90,6 +177,12 @@ pub enum GalleryMsg {
     ClearFilters
     OpenSelected
     RenderSelected
+    SetQuality(Quality)
+    SetBackend(Backend)
+    /// Index into `resolution_at`.
+    SetResolution(u64)
+    SetTone(Tone)
+    SetGrade { name: str, value: f32 }
 }
 
 /// What the parent must do after `on`: open the design in the Script
@@ -337,6 +430,92 @@ priv fn meta_row(label: str, value: str, mut v: ui.View<GalleryMsg>) {
     }
 }
 
+
+priv fn grade_chip(label: str, active: bool, msg: GalleryMsg, mut v: ui.View<GalleryMsg>) {
+    let style = v.style(ui.Style {
+        corners: .Capsule, clip_children: true
+        bg: .Some(gallery_col(if active { GALLERY_BG_SELECTED } else { GALLERY_BG_RAISED }))
+        border_w: 1.0
+        border: .Some(gallery_col(if active { VIOLET } else { BORDER }))
+        pad: ui.Insets.xy(10.0, 5.0)
+        hover_bg: .Some(gallery_col(GALLERY_BG_SELECTED))
+    })
+    let ink = txt(mut v, if active { TEXT } else { GALLERY_TEXT_MUTED }, 11.5, ui.FACE_MEDIUM)
+    v.row("chip_${label}", ui.Box { w: .Hug, align: .Center, style }) { mut v =>
+        v.text("label", label, ink)
+    }
+    v.on_click(msg)
+}
+
+priv fn grade_slider(
+    name: str, label: str, value: f32, mut v: ui.View<GalleryMsg>,
+) {
+    let (lo, hi) = grade_range(name)
+    let ink = txt(mut v, GALLERY_TEXT_SECONDARY, 11.5, ui.FACE_REGULAR)
+    // Literal-name closures: capturing the `name` parameter into
+    // the slider callback is a borrowed-clone escape (preview seat
+    // hit `view_escapes` for exactly this shape).
+    v.row("grade_${name}", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        v.text_box("label", label, .Fixed(76.0), .Hug, ink)
+        let spec = ui.kit.SliderSpec { min: lo, max: hi, step: 0.01, width: 190.0 }
+        if name == "exposure" {
+            ui.kit.slider(mut v, "slider_exposure", label, value, spec,
+                .Dark, |value| .SetGrade { name: "exposure", value })
+        } else if name == "contrast" {
+            ui.kit.slider(mut v, "slider_contrast", label, value, spec,
+                .Dark, |value| .SetGrade { name: "contrast", value })
+        } else if name == "saturation" {
+            ui.kit.slider(mut v, "slider_saturation", label, value, spec,
+                .Dark, |value| .SetGrade { name: "saturation", value })
+        } else if name == "vignette" {
+            ui.kit.slider(mut v, "slider_vignette", label, value, spec,
+                .Dark, |value| .SetGrade { name: "vignette", value })
+        } else {
+            ui.kit.slider(mut v, "slider_bloom", label, value, spec,
+                .Dark, |value| .SetGrade { name: "bloom", value })
+        }
+    }
+}
+
+/// Grade controls: quality/backend/resolution/tone chips + the five
+/// grade sliders. Shown for every selection kind — plain example
+/// entries are graded exactly like generator entries.
+priv fn grade_section(s: GalleryState, mut v: ui.View<GalleryMsg>) {
+    let section = txt(mut v, GALLERY_TEXT_MUTED, 10.5, ui.FACE_SEMIBOLD)
+    let muted = txt(mut v, GALLERY_TEXT_MUTED, 11.5, ui.FACE_REGULAR)
+    v.text("grade_label", "GRADE", section)
+    v.text("grade_note",
+        "Applies to generator and plain example entries, thumbnails included.", muted)
+    v.row("quality_chips", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        grade_chip("Preview", s.quality is .Preview, .SetQuality(.Preview), mut v)
+        grade_chip("Standard", s.quality is .Standard, .SetQuality(.Standard), mut v)
+        grade_chip("High", s.quality is .High, .SetQuality(.High), mut v)
+        grade_chip("Ultra", s.quality is .Ultra, .SetQuality(.Ultra), mut v)
+    }
+    v.row("backend_chips", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        grade_chip("CPU", s.backend is .Cpu, .SetBackend(.Cpu), mut v)
+        grade_chip("GPU", s.backend is .Gpu, .SetBackend(.Gpu), mut v)
+        grade_chip("JIT", s.backend is .Jit, .SetBackend(.Jit), mut v)
+        grade_chip("Auto", s.backend is .Auto, .SetBackend(.Auto), mut v)
+    }
+    v.row("res_chips", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        grade_chip("480x270", s.res_index == 0, .SetResolution(0), mut v)
+        grade_chip("640x360", s.res_index == 1, .SetResolution(1), mut v)
+        grade_chip("960x540", s.res_index == 2, .SetResolution(2), mut v)
+    }
+    v.row("tone_chips", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        grade_chip("Neutral", s.tone is .Neutral, .SetTone(.Neutral), mut v)
+        grade_chip("Reinhard", s.tone is .Reinhard, .SetTone(.Reinhard), mut v)
+        grade_chip("ACES", s.tone is .Aces, .SetTone(.Aces), mut v)
+        grade_chip("None", s.tone is .None, .SetTone(.None), mut v)
+    }
+    grade_slider("exposure", "Exposure", s.exposure, mut v)
+    grade_slider("contrast", "Contrast", s.contrast, mut v)
+    grade_slider("saturation", "Saturation", s.saturation, mut v)
+    grade_slider("vignette", "Vignette", s.vignette, mut v)
+    grade_slider("bloom", "Bloom", s.bloom, mut v)
+}
+
 priv fn details(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
     let section = txt(mut v, GALLERY_TEXT_MUTED, 10.5, ui.FACE_SEMIBOLD)
     let heading = txt(mut v, TEXT, 16.0, ui.FACE_SEMIBOLD)
@@ -387,6 +566,7 @@ priv fn details(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
                     }
                     v.text("title", e.title, heading)
                     v.text("desc", e.description, body)
+                    meta_row("Kind", if e.plain { "Plain example" } else { "Generator" }, mut v)
                     meta_row("Category", category_name(e.category), mut v)
                     meta_row("Id", e.id, mut v)
                     meta_row("Seed", "${e.seed}", mut v)
@@ -405,6 +585,7 @@ priv fn details(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
                     v.on_click(.RenderSelected)
                 }
             }
+            grade_section(s, mut v)
         }
     }
 }
@@ -419,14 +600,43 @@ pub fn draw(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
     }
 }
 
+priv fn clamp_grade(value: f32, name: str) -> f32 {
+    let (lo, hi) = grade_range(name)
+    if value < lo { lo } else if value > hi { hi } else { value }
+}
+
+/// After a grade change the parent re-renders the selection (and,
+/// via its state mirror, refreshes thumbnails). No selection yet
+/// still records the grade for the next render.
+priv fn grade_action(s: GalleryState) -> Action {
+    if s.selected_id == "" { .None } else { .Render { id: s.selected_id.clone() } }
+}
+
 pub fn on(mut s: GalleryState, move msg: GalleryMsg) -> Action {
     match msg {
         .PickCategory(c) => s.category = c
         .Search { query } => s.query = move query
         .Select { id } => s.selected_id = move id
+        // Filters clear; the grade selection is not a filter.
         .ClearFilters => { s.category = .All; s.query = "" }
         .OpenSelected => return .Open { id: s.selected_id.clone() }
         .RenderSelected => return .Render { id: s.selected_id.clone() }
+        .SetQuality(q) => { s.quality = q; return grade_action(s) }
+        .SetBackend(b) => { s.backend = b; return grade_action(s) }
+        .SetResolution(ix) => {
+            s.res_index = if ix > 2 { 1 } else { ix }
+            return grade_action(s)
+        }
+        .SetTone(t) => { s.tone = t; return grade_action(s) }
+        .SetGrade { name, value } => {
+            if name == "exposure" { s.exposure = clamp_grade(value, name) }
+            else if name == "contrast" { s.contrast = clamp_grade(value, name) }
+            else if name == "saturation" { s.saturation = clamp_grade(value, name) }
+            else if name == "vignette" { s.vignette = clamp_grade(value, name) }
+            else if name == "bloom" { s.bloom = clamp_grade(value, name) }
+            else { return .None }
+            return grade_action(s)
+        }
     }
     .None
 }
@@ -489,4 +699,59 @@ test "on: select then open reports the selected id" {
     assert opened == "liquid-chrome"
     assert on(mut s, .ClearFilters) is .None
     assert s.category == .All && s.query == ""
+}
+
+test "grade: quality/backend/resolution/tone update and re-render selection" {
+    let s = GalleryState {}
+    // No selection: grade still records, nothing to render yet.
+    assert on(mut s, .SetQuality(.Ultra)) is .None
+    assert s.quality is .Ultra
+    assert quality_samples(s.quality) == 16
+    assert on(mut s, .Select { id: "warp" }) is .None
+    let rendered = match on(mut s, .SetBackend(.Gpu)) {
+        .Render { id } => id
+        _ => ""
+    }
+    assert rendered == "warp"
+    assert s.backend is .Gpu
+    assert on(mut s, .SetResolution(2)) is .Render { .. }
+    let (w, h) = resolution_at(s.res_index)
+    assert w == 960 && h == 540
+    // Out-of-range resolution falls back to 640x360.
+    assert on(mut s, .SetResolution(99)) is .Render { .. }
+    assert s.res_index == 1
+    assert on(mut s, .SetTone(.Aces)) is .Render { .. }
+    assert s.tone is .Aces
+}
+
+test "grade sliders clamp to Rune ranges; unknown name is a no-op" {
+    let s = GalleryState { selected_id: "nebula" }
+    assert on(mut s, .SetGrade { name: "exposure", value: 99.0 }) is .Render { .. }
+    assert s.exposure == 2.0
+    assert on(mut s, .SetGrade { name: "contrast", value: 0.0 }) is .Render { .. }
+    assert s.contrast == 0.4
+    assert on(mut s, .SetGrade { name: "bloom", value: 0.5 }) is .Render { .. }
+    assert s.bloom == 0.5
+    assert on(mut s, .SetGrade { name: "bogus", value: 1.0 }) is .None
+    let (lo, hi) = grade_range("saturation")
+    assert lo == 0.0 && hi == 2.0
+    // Clearing filters keeps the grade selection.
+    assert on(mut s, .ClearFilters) is .None
+    assert s.exposure == 2.0 && s.bloom == 0.5
+}
+
+test "plain example entries carry the same grade state" {
+    let plain = Entry {
+        id: "warp", title: "Warp", category: .Abstract
+        description: "Plain example script."
+        palette: "aurora"
+        dots: [0x0b1026u32, 0x274060u32, 0x7c5cffu32, 0x38e1ffu32, 0xffb86bu32]
+        seed: 82931
+        plain: true
+    }
+    assert plain.plain
+    let s = GalleryState { selected_id: plain.id.clone() }
+    assert on(mut s, .SetQuality(.High)) is .Render { .. }
+    assert on(mut s, .SetGrade { name: "vignette", value: 0.4 }) is .Render { .. }
+    assert s.quality is .High && s.vignette == 0.4
 }

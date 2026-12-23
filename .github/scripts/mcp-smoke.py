@@ -12,7 +12,7 @@ import json
 import subprocess
 import sys
 
-EXPECTED_TOOLS = 31
+EXPECTED_TOOLS = 35
 
 
 def main() -> int:

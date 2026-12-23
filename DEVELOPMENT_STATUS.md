@@ -1,5 +1,17 @@
 # Development Status
 
+## v2.2.0 — Blood IDE 1:1 gap-close
+
+Blood IDE parity complete: custom editor (highlight/squiggles/
+hover), native zenity/kdialog dialogs + picker fallback, MCP HTTP
+(headless `--mcp-port` + palette start/stop), gallery grade via
+`set_grade`, IR/bytecode panels via `inspect_ir`/
+`optimize_report`/`bytecode_info` (35 MCP tools), scenes
+highlight/hover/picker/gallery-grade, `--tree`, `--script`
+typing-sync. Evidence: ci-blood + ci-mcp probes, parity matrix in
+docs/blood-ide.md. Real-window/real-GPU verdicts remain the
+user's. Detail: CHANGELOG 2.2.0.
+
 ## v2.1.0 released (2026-12-23)
 
 Live MCP control (31 tools, stdio `prismforge mcp` /

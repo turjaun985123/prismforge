@@ -18,18 +18,26 @@
 // - Latest-wins is explicit seq bookkeeping (no `Latest`/waker): at most one
 //   preview render in flight; edits during a render set `pending_render`
 //   instead of queueing. Stale results (seq/rev/generation mismatch) drop.
-// - Text lives in `ui.SharedDocument` (per tab), not copied into state.
+// - `Tab.source` is the single source of truth for document text. There
+//   is no shadow copy: typing and every edit op (insert/delete/replace
+//   range, completion accept, quick-fix, find-replace one/all, format,
+//   MCP apply, undo/redo) mutate `source` + `caret` + `rev` here, in
+//   `update`, as one undoable step. Dirty = `source != saved_source`
+//   (undoing back to the saved text is clean again); `rev` is the
+//   monotonic freshness counter engine results are checked against.
+//   The editor pane's `ui.SharedDocument` is a view of `Tab.source`:
+//   the pane/main layer feeds keystrokes in as `EditorMsg.InsertText` /
+//   `DeleteBackward` / `DeleteForward` / `Edited` and re-feeds the pane
+//   from `Tab.source` + `Tab.caret` after state-side edits. pkg/ui
+//   still exposes no text/caret accessor on `SharedDocument`, so that
+//   last hop is the integrator's wiring, not a state workaround.
+// - Gallery grade (quality/backend/resolution/seed/palette/profile/
+//   exposure/contrast/saturation/vignette/bloom/tone) is one snapshot
+//   (`GradeSettings`) carried by every thumbnail and detail request,
+//   for generator entries and plain example entries alike; no source
+//   kind is exempt.
 //
-// Known gaps this skeleton works around, honestly:
-// - `ui.SharedDocument` exposes no public rev/text accessor (checked
-//   pkg/ui/editor.blood), so `Tab.rev` is a mirror fed by
-//   `EditorMsg.Edited(tab, rev)` from the doc/main-loop layer, and engine
-//   requests carry tab/seq/rev only — the client fills in source text at
-//   flush time. Dirty = `rev != saved_rev`.
-// - Document edits update cannot perform itself (completion accept,
-//   go-to-offset, MCP source apply, find jump) are parked in
-//   `pending_edit` / `pending_goto` / `pending_mcp_source` for the doc
-//   layer to apply, then clear via `EditorMsg.PendingApplied`.
+// Known gaps, honestly:
 // - Syntax highlighting, caret-anchored popups, Linux file dialogs and
 //   dynamic image upload under `Runner` are architecture §8 spikes; no
 //   state here pretends they exist.
@@ -78,11 +86,13 @@ pub enum ExportFormat { Png, Jpeg, WebP, Tiff, Bmp }
 @derive(Copy, Eq)
 pub enum ParamKind { Float, Int, Bool }
 
+/// Engine `Quality` (src/engine.rs), samples 1/4/9/16.
 @derive(Copy, Eq)
-pub enum Quality { Draft, Standard, High }
+pub enum Quality { Preview, Standard, High, Ultra }
 
+/// Engine `ToneMapping` (src/engine.rs).
 @derive(Copy, Eq)
-pub enum Tone { Neutral, Filmic, Aces }
+pub enum Tone { Neutral, Reinhard, Aces, None }
 
 @derive(Copy, Eq)
 pub enum EngineStatus { Starting, Ready, Dead, Mismatch }
@@ -135,8 +145,11 @@ pub struct ProgramInfo {
     pub effects: Vec<str> = []
     pub palettes: Vec<str> = []
     pub ir_text: str = ""
+    pub hir_text: str = ""
     pub inspect_text: str = ""
     pub optimize_text: str = ""
+    pub bytecode_text: str = ""
+    pub opt_level: u64 = 2
     pub instructions: u64 = 0
     pub registers: u64 = 0
     pub bytecode_bytes: u64 = 0
@@ -181,14 +194,58 @@ pub struct OutlineSymbol {
     pub offset: u64 = 0
 }
 
-/// A document edit the doc layer must apply (completion accept, quick-fix,
-/// find replace): replace `len` bytes at `start` in tab `tab` with `text`.
-pub struct PendingEdit {
+/// Caret + selection in one tab. `offset`/`anchor` are byte offsets
+/// into `Tab.source` (selection = anchor..offset, either direction);
+/// `line`/`col` are the 0-based line and byte column of `offset`,
+/// maintained by every op that moves the caret or edits the text.
+@derive(Copy, Eq)
+pub struct Caret {
+    pub offset: u64 = 0
+    pub line: u64 = 0
+    pub col: u64 = 0
+    pub anchor: u64 = 0
+}
+
+/// One replace-range edit request: replace `len` bytes at `start`
+/// in tab `tab` with `text` (insert = len 0, delete = text "").
+pub struct EditMsg {
     pub tab: u64 = 0
     pub start: u64 = 0
     pub len: u64 = 0
     pub text: str = ""
 }
+
+/// One applied edit, recorded for undo/redo: `removed` was replaced
+/// by `inserted` at `start`. Steps store edits in descending-start
+/// application order, so replaying them in stored order is valid
+/// for both undo (swap removed/inserted) and redo.
+pub struct AppliedEdit {
+    pub start: u64 = 0
+    pub removed: str = ""
+    pub inserted: str = ""
+}
+
+/// One undoable step (a keystroke, a replace-all batch, a format…).
+pub struct UndoStep {
+    pub edits: Vec<AppliedEdit> = []
+    pub caret_before: u64 = 0
+    pub anchor_before: u64 = 0
+    pub caret_after: u64 = 0
+    pub anchor_after: u64 = 0
+}
+
+/// Result of a pure text op: the new source, the caret after it, the
+/// undo step that reverses it, and how many ranges it touched
+/// (0 = no-op; callers then skip the rev bump and the undo push).
+pub struct EditOutcome {
+    pub source: str = ""
+    pub caret: Caret = Caret {}
+    pub step: UndoStep = UndoStep {}
+    pub count: u64 = 0
+}
+
+/// Undo history cap per tab; oldest steps drop first.
+pub const UNDO_CAP: u64 = 200
 
 // ---------------------------------------------------------------------------
 // Tabs and substates (architecture §4; defaults from inventory §6)
@@ -203,15 +260,22 @@ pub struct Tab {
     pub doc: ui.SharedDocument
     /// This tab's editor pane incarnation (`SharedDocument.mount` result).
     pub pane: ui.authority.Owner
-    /// Mirror of the document revision (see header gap note).
+    /// Monotonic revision: bumped by every text mutation (edit,
+    /// undo, redo, format, MCP apply). Engine results carry the rev
+    /// they were computed at and drop when it no longer matches.
     pub rev: u64 = 0
     pub saved_rev: u64 = 0
-    /// Shadow copy of the document text for find/minimap/outline-count
-    /// logic `update` must do without a `SharedDocument` text accessor.
-    /// Main/doc layer MUST fill it: on tab open (initial source) and on
-    /// every edit via `EditedMsg.source`. Empty = not filled yet; find
-    /// then honestly reports 0 matches instead of guessing.
-    pub shadow_source: str = ""
+    /// The document text — the single source of truth (see header).
+    /// Main constructs the tab with the initial source here and the
+    /// editor pane renders from it; the engine syncs from it; find,
+    /// minimap, outline and save all read it. No second copy exists.
+    pub source: str = ""
+    /// Text as of the last save (or tab open). Dirty is
+    /// `source != saved_source`, so undo-to-saved reads clean.
+    pub saved_source: str = ""
+    pub caret: Caret = Caret {}
+    pub undo: Vec<UndoStep> = []
+    pub redo: Vec<UndoStep> = []
     pub params: Vec<ParamState> = []
     pub diagnostics: Vec<Diag> = []
     pub lint: Vec<str> = []
@@ -253,8 +317,12 @@ pub struct Preview {
     pub playing: bool = false
 }
 
-/// Generator browser (Rune `GeneratorState` defaults preserved, incl.
-/// seed 82931 and grade sliders; grade applies to generator entries only).
+/// Generator/example browser (Rune `GeneratorState` defaults
+/// preserved, incl. seed 82931 and grade sliders). Grade, quality,
+/// backend and resolution apply to plain example entries exactly as
+/// to generator entries — the Rune asymmetry (scripts rendered
+/// ungraded) is closed here: every thumb/detail request carries the
+/// full `GradeSettings` snapshot whatever `source` is.
 pub struct Gallery {
     pub source: CatalogSource = .GeneratorExamples
     pub entries: Vec<CatalogEntry> = []
@@ -270,6 +338,11 @@ pub struct Gallery {
     pub palette: str = ""
     pub profile: Option<str> = .None
     pub quality: Quality = .Standard
+    /// Detail-preview backend + resolution; thumbnails derive their
+    /// pixel size from resolution + quality (`thumb_size`).
+    pub backend: Backend = .Cpu
+    pub res_w: u64 = PREVIEW_W
+    pub res_h: u64 = PREVIEW_H
     pub exposure: f64 = 0.0
     pub contrast: f64 = 1.0
     pub saturation: f64 = 1.0
@@ -285,8 +358,8 @@ pub struct Palette {
     pub selected: u64 = 0
 }
 
-/// Find & replace bar. Match counting is app logic over document text, done
-/// by the doc layer and reported back as `FindMsg.Counted`.
+/// Find & replace bar. Matches are counted over the active tab's
+/// `source` in `update`; replace one/all mutate it directly.
 pub struct Find {
     pub open: bool = false
     pub query: str = ""
@@ -324,7 +397,7 @@ pub enum EngineRequest {
     Render(RenderReq)
     CatalogList(CatalogSource)
     CatalogThumb(ThumbReq)
-    CatalogRender(str)
+    CatalogRender(DetailReq)
     EntrySource(str)
     Complete(CaretReq)
     Hover(CaretReq)
@@ -351,11 +424,70 @@ pub struct RenderReq {
     pub frame: u64 = 0
 }
 
+/// Grade snapshot carried by every catalog render request, for
+/// generator and plain example entries alike. The client applies it
+/// at flush time (seed/palette/profile/backend/resolution have MCP
+/// tools; raw exposure/contrast/saturation/vignette/bloom, tone and
+/// quality samples need an engine-side grade tool — the values ride
+/// the request so nothing is silently dropped state-side).
+pub struct GradeSettings {
+    pub source: CatalogSource = .GeneratorExamples
+    pub backend: Backend = .Cpu
+    pub quality: Quality = .Standard
+    pub samples: u64 = 4
+    pub seed: u64 = 82931
+    pub palette: str = ""
+    pub profile: Option<str> = .None
+    pub exposure: f64 = 0.0
+    pub contrast: f64 = 1.0
+    pub saturation: f64 = 1.0
+    pub vignette: f64 = 0.12
+    pub bloom: f64 = 0.10
+    pub tone: Tone = .Neutral
+}
+
 pub struct ThumbReq {
     pub entry_id: str = ""
     pub generation: u64 = 0
     pub w: u64 = THUMB_W
     pub h: u64 = THUMB_H
+    pub grade: GradeSettings = GradeSettings {}
+}
+
+/// Detail (selected-entry) preview render: `w`/`h` are the gallery
+/// resolution selection, `grade` the full grade snapshot.
+pub struct DetailReq {
+    pub entry_id: str = ""
+    pub w: u64 = PREVIEW_W
+    pub h: u64 = PREVIEW_H
+    pub grade: GradeSettings = GradeSettings {}
+}
+
+/// Engine quality samples (src/engine.rs `Quality::samples`).
+pub fn quality_samples(q: Quality) -> u64 {
+    match q {
+        .Preview => 1
+        .Standard => 4
+        .High => 9
+        .Ultra => 16
+    }
+}
+
+/// Thumbnail pixel size from the resolution + quality selections:
+/// 30% of the detail width (640 -> the Rune 192x108 at Standard),
+/// clamped 160..384 wide, Preview capped at 192, High/Ultra scaled
+/// up, height keeps 16:9. Changing either selection therefore
+/// re-renders thumbnails at a different size, not just the detail.
+pub fn thumb_size(res_w: u64, quality: Quality) -> (u64, u64) {
+    let base = res_w * 3 / 10
+    let clamped = if base < 160 { 160 } else if base > 384 { 384 } else { base }
+    let w = match quality {
+        .Preview => if clamped > 192 { 192 } else { clamped }
+        .Standard => clamped
+        .High => if clamped * 5 / 4 > 384 { 384 } else { clamped * 5 / 4 }
+        .Ultra => if clamped * 3 / 2 > 480 { 480 } else { clamped * 3 / 2 }
+    }
+    (w, w * 9 / 16)
 }
 
 pub struct CaretReq { pub tab: u64 = 0, pub rev: u64 = 0, pub offset: u64 = 0 }
@@ -569,19 +701,18 @@ pub struct IdeState {
     pub explorer_rev: u64 = 0
     pub gallery_rev: u64 = 0
     pub problems_rev: u64 = 0
-    /// Doc-layer seams (see header): applied, then cleared, outside update.
-    pub pending_edit: Option<PendingEdit> = .None
-    /// Batch edits (find replace-all), in application order (reverse
-    /// match order, so earlier offsets stay valid). Doc layer applies
-    /// all, then sends `EditorMsg.PendingApplied`.
-    pub pending_edits: Vec<PendingEdit> = []
     pub file_picker: FilePicker = FilePicker {}
     pub pending_file: Option<FileAction> = .None
-    /// Ctrl+Space pressed: main fills the caret offset and answers
-    /// with `EditorMsg.RequestCompletion`, then clears this.
+    /// Ctrl+Space pressed: main answers with
+    /// `EditorMsg.RequestCompletion` at the active tab's caret
+    /// (`tabs[active].caret.offset`), then clears this.
     pub pending_completion: bool = false
-    pub pending_goto: Option<u64> = .None
-    pub pending_mcp_source: Option<str> = .None
+    /// Engine delivered a catalog entry's source: main constructs
+    /// the tab (document + pane are main's to build) and answers
+    /// with `TabMsg.Opened`, then clears this. This is the one
+    /// remaining doc seam — text edits themselves never park here;
+    /// they mutate `Tab.source` inside `update`.
+    pub pending_entry_source: Option<EntrySourceDone> = .None
     /// Dirty-tab close / quit awaiting the user's confirm.
     pub confirm_close: Option<u64> = .None
     pub confirm_quit: bool = false
@@ -599,7 +730,7 @@ pub fn IdeState.active_ix(s: IdeState) -> Option<u64> { s.tab_ix(s.active) }
 
 pub fn IdeState.tab_dirty(s: IdeState, id: u64) -> bool {
     let .Some(i) = s.tab_ix(id) else { return false }
-    s.tabs[i].rev != s.tabs[i].saved_rev
+    s.tabs[i].source != s.tabs[i].saved_source
 }
 
 // ---------------------------------------------------------------------------
@@ -662,9 +793,21 @@ pub struct SavedMsg { pub tab: u64 = 0, pub rev: u64 = 0, pub path: str = "" }
 pub struct RenamedMsg { pub tab: u64 = 0, pub title: str = "" }
 
 pub enum EditorMsg {
-    /// Document rev moved (typing, undo, MCP apply): debounce a render.
+    /// External whole-text sync (pane typing readout, file reload):
+    /// diffed against `Tab.source` and applied as one undoable edit.
     Edited(EditedMsg)
+    /// Typing: insert at the caret, replacing any selection.
+    InsertText(str)
+    /// Replace `len` bytes at `start` in the active tab.
+    ReplaceRange(EditMsg)
+    DeleteBackward
+    DeleteForward
+    Undo
+    Redo
+    /// Caret/selection moved in the pane: state adopts it, then
+    /// signature/hover refresh queue as before.
     CaretMoved(CaretReq)
+    SetSelection(SelectionMsg)
     RequestCompletion(CaretReq)
     CompletionMove(i64)
     CompletionSelect(u64)
@@ -672,20 +815,23 @@ pub enum EditorMsg {
     CompletionDismiss
     HoverAt(CaretReq)
     GotoOffset(u64)
+    /// 0-based line; caret lands at its first byte.
+    GotoLine(u64)
     GotoDiagnostic(u64)
     ApplyQuickFix(u64)
     Format
-    /// Doc layer applied a pending edit/goto/mcp-source seam.
-    PendingApplied
 }
 
 pub struct EditedMsg {
     pub tab: u64 = 0
-    pub rev: u64 = 0
-    /// Full new document text for the shadow copy; `.None` = unknown
-    /// (shadow left as-is, find/minimap may lag until main fills it).
+    /// Full new document text; `.None` = text unknown, only the
+    /// debounce/render side of the edit is honoured.
     pub source: Option<str> = .None
+    /// Caret byte offset after the edit, when the pane knows it.
+    pub caret: Option<u64> = .None
 }
+
+pub struct SelectionMsg { pub anchor: u64 = 0, pub offset: u64 = 0 }
 
 pub enum FileMsg {
     New
@@ -726,6 +872,8 @@ pub enum GalleryMsg {
     SetPalette(str)
     SetProfile(Option<str>)
     SetQuality(Quality)
+    SetBackend(Backend)
+    SetResolution(ResolutionMsg)
     SetGrade(GradeMsg)
     SetTone(Tone)
     ExportSelected
@@ -819,6 +967,12 @@ priv fn on_tab(mut s: IdeState, move m: TabMsg) {
             }
             s.active = tab.id
             if tab.id >= s.next_tab_id { s.next_tab_id = tab.id + 1 }
+            // A fresh tab is clean: saved text = opening text, caret
+            // normalised against it (main may preset a caret).
+            tab.saved_source = tab.source.clone()
+            tab.saved_rev = tab.rev
+            tab.caret = caret_selecting(tab.source.clone(),
+                tab.caret.anchor, tab.caret.offset)
             s.tabs.push(move tab)
             s.explorer_rev += 1
             request_render_now(mut s)
@@ -846,6 +1000,11 @@ priv fn on_tab(mut s: IdeState, move m: TabMsg) {
         .Saved(saved) => {
             if s.tab_ix(saved.tab) is .Some(i) {
                 s.tabs[i].saved_rev = saved.rev
+                // Snapshot the saved text only when the save caught
+                // the current rev; edits since stay dirty.
+                if saved.rev == s.tabs[i].rev {
+                    s.tabs[i].saved_source = s.tabs[i].source.clone()
+                }
                 s.tabs[i].path = .Some(saved.path.clone())
                 s.explorer_rev += 1
                 push_recent(mut s, saved.path)
@@ -924,26 +1083,388 @@ pub fn capped_completion(c: Completion) -> Completion {
     Completion { items: move items, selected, replace_start: c.replace_start, rev: c.rev }
 }
 
+// ---------------------------------------------------------------------------
+// Pure text core: every mutation op as a function of (source, caret).
+// `update` applies outcomes to the tab (rev/undo/dirty/debounce);
+// tests exercise these directly. All offsets are byte offsets,
+// clamped and snapped down to a UTF-8 char boundary before slicing.
+// ---------------------------------------------------------------------------
+
+/// Copy `source[from..to]` whole (byte-at-a-time push refuses
+/// bytes >= 128; callers cut on char boundaries, so this is exact).
+pub fn source_range(source: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    let end = if to < source.len() { to } else { source.len() }
+    if from < end {
+        let run: view str = source[from..end]
+        out.push(run)
+    }
+    move out
+}
+
+/// Largest char-boundary offset <= `pos` (continuation bytes are
+/// 0x80..0xBF; step back over them).
+pub fn boundary_floor(source: str, pos: u64) -> u64 {
+    let p = if pos > source.len() { source.len() } else { pos }
+    while p > 0 && p < source.len() {
+        let b = source.byte(p)
+        if b < 128 || b >= 192 { break }
+        p -= 1
+    }
+    p
+}
+
+/// Caret at byte `offset` (clamped, boundary-snapped), selection
+/// collapsed. Line/col are 0-based; col counts bytes.
+pub fn caret_at(source: str, offset: u64) -> Caret {
+    let off = boundary_floor(source, offset)
+    let line: u64 = 0
+    let line_start: u64 = 0
+    for i in 0..off {
+        if source.byte(i) == '\n' { line += 1; line_start = i + 1 }
+    }
+    Caret { offset: off, line, col: off - line_start, anchor: off }
+}
+
+/// Caret with an explicit selection anchor (both ends snapped).
+pub fn caret_selecting(source: str, anchor: u64, offset: u64) -> Caret {
+    let c = caret_at(source, offset)
+    Caret {
+        offset: c.offset, line: c.line, col: c.col,
+        anchor: boundary_floor(source, anchor)
+    }
+}
+
+/// Byte offset of 0-based `line`/`col`, clamped to the last line
+/// and to that line's length (the newline itself is reachable).
+pub fn offset_at_line(source: str, line: u64, col: u64) -> u64 {
+    let start: u64 = 0
+    let seen: u64 = 0
+    while seen < line {
+        let i = start
+        while i < source.len() && source.byte(i) != '\n' { i += 1 }
+        if i >= source.len() { return boundary_floor(source, start + col) }
+        start = i + 1
+        seen += 1
+    }
+    let end = start
+    while end < source.len() && source.byte(end) != '\n' { end += 1 }
+    let want = start + col
+    boundary_floor(source, if want > end { end } else { want })
+}
+
+priv fn outcome(source: str, caret: Caret, step: UndoStep, count: u64) -> EditOutcome {
+    EditOutcome { source, caret, step, count }
+}
+
+/// Replace `len` bytes at `start` with `text`. Caret lands after
+/// the inserted text, selection collapsed. Empty replace of
+/// nothing is a no-op (count 0, source/caret untouched).
+pub fn apply_edit(source: str, caret: Caret, start: u64, len: u64, text: str) -> EditOutcome {
+    let from = boundary_floor(source, start)
+    let room = source.len() - from
+    let take = boundary_floor(source, from + (if len > room { room } else { len })) - from
+    if take == 0 && text == "" {
+        return outcome(source.clone(), caret, UndoStep {}, 0)
+    }
+    let removed = source_range(source, from, from + take)
+    let next: str = ""
+    next.push(source_range(source, 0, from))
+    next.push(text.clone())
+    next.push(source_range(source, from + take, source.len()))
+    let after = caret_at(next, from + text.len())
+    let step = UndoStep {
+        edits: [AppliedEdit { start: from, removed, inserted: text.clone() }]
+        caret_before: caret.offset, anchor_before: caret.anchor
+        caret_after: after.offset, anchor_after: after.anchor
+    }
+    outcome(move next, after, move step, 1)
+}
+
+/// Typing insert: replaces the selection (anchor..offset either
+/// way round), caret after the inserted text.
+pub fn insert_at_caret(source: str, caret: Caret, text: str) -> EditOutcome {
+    let lo = if caret.anchor < caret.offset { caret.anchor } else { caret.offset }
+    let hi = if caret.anchor < caret.offset { caret.offset } else { caret.anchor }
+    apply_edit(source, caret, lo, hi - lo, text)
+}
+
+/// Backspace: selection if any, else the char before the caret.
+pub fn delete_backward(source: str, caret: Caret) -> EditOutcome {
+    if caret.anchor != caret.offset { return insert_at_caret(source, caret, "") }
+    if caret.offset == 0 { return outcome(source.clone(), caret, UndoStep {}, 0) }
+    let from = boundary_floor(source, caret.offset - 1)
+    apply_edit(source, caret, from, caret.offset - from, "")
+}
+
+/// Delete key: selection if any, else the char after the caret.
+pub fn delete_forward(source: str, caret: Caret) -> EditOutcome {
+    if caret.anchor != caret.offset { return insert_at_caret(source, caret, "") }
+    if caret.offset >= source.len() {
+        return outcome(source.clone(), caret, UndoStep {}, 0)
+    }
+    let to = caret.offset + 1
+    while to < source.len() {
+        let b = source.byte(to)
+        if b < 128 || b >= 192 { break }
+        to += 1
+    }
+    apply_edit(source, caret, caret.offset, to - caret.offset, "")
+}
+
+/// Completion accept: the typed prefix `replace_start..caret` is
+/// replaced by the item's insert text (never duplicated).
+pub fn accept_completion(
+    source: str, caret: Caret, replace_start: u64, insert: str,
+) -> EditOutcome {
+    if caret.offset >= replace_start {
+        apply_edit(source, caret, replace_start, caret.offset - replace_start, insert)
+    } else {
+        apply_edit(source, caret, replace_start, 0, insert)
+    }
+}
+
+/// Find replace-all as ONE undo step. Matches are applied in
+/// descending order so every recorded offset stays valid; the
+/// caret lands on the first replaced match.
+pub fn replace_all_outcome(
+    source: str, caret: Caret, query: str, replacement: str,
+) -> EditOutcome {
+    let matches = find_all(source, query)
+    if matches.len() == 0 {
+        return outcome(source.clone(), caret, UndoStep {}, 0)
+    }
+    let next = source.clone()
+    let edits: Vec<AppliedEdit> = []
+    let i = matches.len()
+    while i > 0 {
+        i -= 1
+        let at = matches[i]
+        let spliced: str = ""
+        spliced.push(source_range(next, 0, at))
+        spliced.push(replacement.clone())
+        spliced.push(source_range(next, at + query.len(), next.len()))
+        next = move spliced
+        edits.push(AppliedEdit {
+            start: at, removed: query.clone(), inserted: replacement.clone()
+        })
+    }
+    let after = caret_at(next, matches[0])
+    let step = UndoStep {
+        edits: move edits
+        caret_before: caret.offset, anchor_before: caret.anchor
+        caret_after: after.offset, anchor_after: after.anchor
+    }
+    outcome(move next, after, move step, matches.len())
+}
+
+/// Replay a step backwards: stored order (descending starts),
+/// inserted text swapped back to removed, caret restored.
+pub fn undo_outcome(source: str, step: UndoStep) -> EditOutcome {
+    let next = source.clone()
+    for e in step.edits {
+        let spliced: str = ""
+        spliced.push(source_range(next, 0, e.start))
+        spliced.push(e.removed.clone())
+        spliced.push(source_range(next, e.start + e.inserted.len(), next.len()))
+        next = move spliced
+    }
+    let caret = caret_selecting(next, step.anchor_before, step.caret_before)
+    outcome(move next, caret, UndoStep {}, step.edits.len())
+}
+
+/// Replay a step forwards (redo), caret to its after position.
+pub fn redo_outcome(source: str, step: UndoStep) -> EditOutcome {
+    let next = source.clone()
+    for e in step.edits {
+        let spliced: str = ""
+        spliced.push(source_range(next, 0, e.start))
+        spliced.push(e.inserted.clone())
+        spliced.push(source_range(next, e.start + e.removed.len(), next.len()))
+        next = move spliced
+    }
+    let caret = caret_selecting(next, step.anchor_after, step.caret_after)
+    outcome(move next, caret, UndoStep {}, step.edits.len())
+}
+
+/// Minimal single-range diff (common prefix/suffix) turning `old`
+/// into `new`, for whole-text syncs (typing readout, reload).
+/// `.None` when identical.
+pub fn diff_edit(old: str, new: str) -> Option<EditMsg> {
+    if old == new { return .None }
+    let limit = if old.len() < new.len() { old.len() } else { new.len() }
+    let prefix: u64 = 0
+    while prefix < limit && old.byte(prefix) == new.byte(prefix) { prefix += 1 }
+    prefix = boundary_floor(old, prefix)
+    let suffix: u64 = 0
+    while suffix < limit - prefix
+        && old.byte(old.len() - 1 - suffix) == new.byte(new.len() - 1 - suffix) {
+        suffix += 1
+    }
+    // Suffix must start on a boundary in both texts.
+    while suffix > 0
+        && (boundary_floor(old, old.len() - suffix) != old.len() - suffix
+            || boundary_floor(new, new.len() - suffix) != new.len() - suffix) {
+        suffix -= 1
+    }
+    .Some(EditMsg {
+        start: prefix
+        len: old.len() - prefix - suffix
+        text: source_range(new, prefix, new.len() - suffix)
+    })
+}
+
+/// Push a step onto a history stack, dropping the oldest past
+/// `UNDO_CAP`.
+pub fn history_push(stack: Vec<UndoStep>, step: UndoStep) -> Vec<UndoStep> {
+    let out = stack
+    out.push(move step)
+    while out.len() > UNDO_CAP { let _ = out.try_remove(0) }
+    move out
+}
+
+/// Apply a text outcome to tab `i`: source + caret land, rev
+/// bumps, the step joins the undo stack (redo clears), and the
+/// active tab debounces a render + ui.sync + find recount.
+/// No-op outcomes (count 0) change nothing.
+priv fn commit_edit(mut s: IdeState, i: u64, move out: EditOutcome) {
+    if out.count == 0 { return }
+    s.tabs[i].source = out.source.clone()
+    s.tabs[i].caret = out.caret
+    s.tabs[i].rev += 1
+    s.tabs[i].undo = history_push(s.tabs[i].undo.clone(), out.step.clone())
+    s.tabs[i].redo = []
+    after_text_change(mut s, s.tabs[i].id)
+}
+
+/// Undo/redo share the commit path minus the history push: the
+/// caller moves the step between stacks first.
+priv fn commit_replay(mut s: IdeState, i: u64, move out: EditOutcome) {
+    if out.count == 0 { return }
+    s.tabs[i].source = out.source.clone()
+    s.tabs[i].caret = out.caret
+    s.tabs[i].rev += 1
+    after_text_change(mut s, s.tabs[i].id)
+}
+
+priv fn after_text_change(mut s: IdeState, tab: u64) {
+    if tab == s.active {
+        if s.find.open { recount_find(mut s) }
+        // Debounce, don't queue: Tick fires the render. During a
+        // render this becomes pending_render at fire time.
+        s.engine.debounce_armed = true
+        queue_ui_sync(mut s)
+    }
+}
+
+/// Whole-source replace (format / MCP apply) as one undoable
+/// step, caret preserved (clamped into the new text).
+priv fn replace_source(mut s: IdeState, i: u64, text: str) {
+    let caret = s.tabs[i].caret
+    let out = apply_edit(s.tabs[i].source.clone(), caret, 0,
+        s.tabs[i].source.len(), text.clone())
+    if out.count == 0 { return }
+    let kept = caret_selecting(text, caret.anchor, caret.offset)
+    commit_edit(mut s, i, EditOutcome {
+        source: out.source.clone(), caret: kept,
+        step: out.step.clone(), count: out.count
+    })
+}
+
 priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
     match m {
         .Edited(e) => {
             if s.tab_ix(e.tab) is .Some(i) {
-                s.tabs[i].rev = e.rev
-                if e.source is .Some(src) { s.tabs[i].shadow_source = src }
-                if e.tab == s.active && s.find.open { recount_find(mut s) }
-                if e.tab == s.active {
-                    // Debounce, don't queue: Tick fires the render. During a
-                    // render this becomes pending_render at fire time.
+                if e.source is .Some(src) {
+                    // Whole-text sync: diff to one undoable edit so
+                    // typing readout and reload share the edit path.
+                    if diff_edit(s.tabs[i].source.clone(), src.clone()) is .Some(d) {
+                        let caret = s.tabs[i].caret
+                        let out = apply_edit(s.tabs[i].source.clone(), caret,
+                            d.start, d.len, d.text.clone())
+                        commit_edit(mut s, i, move out)
+                    }
+                    if e.caret is .Some(off) {
+                        s.tabs[i].caret = caret_at(s.tabs[i].source.clone(), off)
+                    }
+                } else if e.tab == s.active {
                     s.engine.debounce_armed = true
                     queue_ui_sync(mut s)
                 }
             }
         }
+        .InsertText(text) => {
+            if s.active_ix() is .Some(i) {
+                let out = insert_at_caret(s.tabs[i].source.clone(),
+                    s.tabs[i].caret, text.clone())
+                commit_edit(mut s, i, move out)
+            }
+        }
+        .ReplaceRange(e) => {
+            let ix = if e.tab == 0 { s.active_ix() } else { s.tab_ix(e.tab) }
+            if ix is .Some(i) {
+                let out = apply_edit(s.tabs[i].source.clone(), s.tabs[i].caret,
+                    e.start, e.len, e.text.clone())
+                commit_edit(mut s, i, move out)
+            }
+        }
+        .DeleteBackward => {
+            if s.active_ix() is .Some(i) {
+                let out = delete_backward(s.tabs[i].source.clone(), s.tabs[i].caret)
+                commit_edit(mut s, i, move out)
+            }
+        }
+        .DeleteForward => {
+            if s.active_ix() is .Some(i) {
+                let out = delete_forward(s.tabs[i].source.clone(), s.tabs[i].caret)
+                commit_edit(mut s, i, move out)
+            }
+        }
+        .Undo => {
+            if s.active_ix() is .Some(i) {
+                let stack = s.tabs[i].undo.clone()
+                if stack.len() > 0 && stack.try_remove(stack.len() - 1) is .Some(step) {
+                    s.tabs[i].undo = move stack
+                    let out = undo_outcome(s.tabs[i].source.clone(), step.clone())
+                    s.tabs[i].redo = history_push(s.tabs[i].redo.clone(), step)
+                    commit_replay(mut s, i, move out)
+                } else {
+                    s.status = "nothing to undo"
+                }
+            }
+        }
+        .Redo => {
+            if s.active_ix() is .Some(i) {
+                let stack = s.tabs[i].redo.clone()
+                if stack.len() > 0 && stack.try_remove(stack.len() - 1) is .Some(step) {
+                    s.tabs[i].redo = move stack
+                    let out = redo_outcome(s.tabs[i].source.clone(), step.clone())
+                    s.tabs[i].undo = history_push(s.tabs[i].undo.clone(), step)
+                    commit_replay(mut s, i, move out)
+                } else {
+                    s.status = "nothing to redo"
+                }
+            }
+        }
         .CaretMoved(c) => {
+            if s.tab_ix(c.tab) is .Some(i) {
+                s.tabs[i].caret = caret_at(s.tabs[i].source.clone(), c.offset)
+            }
             s.engine.outbox.push(.Signature(c.clone()))
             s.engine.outbox.push(.Hover(c))
         }
-        .RequestCompletion(c) => s.engine.outbox.push(.Complete(c))
+        .SetSelection(sel) => {
+            if s.active_ix() is .Some(i) {
+                s.tabs[i].caret = caret_selecting(s.tabs[i].source.clone(),
+                    sel.anchor, sel.offset)
+            }
+        }
+        .RequestCompletion(c) => {
+            if s.tab_ix(c.tab) is .Some(i) {
+                s.tabs[i].caret = caret_at(s.tabs[i].source.clone(), c.offset)
+            }
+            s.engine.outbox.push(.Complete(c))
+        }
         .CompletionMove(d) => {
             if s.completion is .Some(c) {
                 let n = c.items.len()
@@ -971,19 +1492,34 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
         }
         .CompletionAccept => {
             if s.completion is .Some(c) && c.selected < c.items.len() {
-                s.pending_edit = .Some(PendingEdit {
-                    tab: s.active, start: c.replace_start, len: 0,
-                    text: c.items[c.selected].insert.clone()
-                })
+                if s.active_ix() is .Some(i) && s.tabs[i].rev == c.rev {
+                    let out = accept_completion(s.tabs[i].source.clone(),
+                        s.tabs[i].caret, c.replace_start,
+                        c.items[c.selected].insert.clone())
+                    commit_edit(mut s, i, move out)
+                } else {
+                    s.status = "completion is stale — dismissed"
+                }
             }
             s.completion = .None
         }
         .CompletionDismiss => s.completion = .None
         .HoverAt(c) => s.engine.outbox.push(.Hover(c))
-        .GotoOffset(off) => s.pending_goto = .Some(off)
+        .GotoOffset(off) => {
+            if s.active_ix() is .Some(i) {
+                s.tabs[i].caret = caret_at(s.tabs[i].source.clone(), off)
+            }
+        }
+        .GotoLine(line) => {
+            if s.active_ix() is .Some(i) {
+                let off = offset_at_line(s.tabs[i].source.clone(), line, 0)
+                s.tabs[i].caret = caret_at(s.tabs[i].source.clone(), off)
+            }
+        }
         .GotoDiagnostic(ix) => {
             if s.active_ix() is .Some(i) && ix < s.tabs[i].diagnostics.len() {
-                s.pending_goto = .Some(s.tabs[i].diagnostics[ix].offset)
+                let off = s.tabs[i].diagnostics[ix].offset
+                s.tabs[i].caret = caret_at(s.tabs[i].source.clone(), off)
                 s.chrome.bottom_tab = .Problems
                 s.chrome.bottom_open = true
             }
@@ -992,19 +1528,15 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
             if s.active_ix() is .Some(i) && ix < s.tabs[i].diagnostics.len() {
                 let d = s.tabs[i].diagnostics[ix].clone()
                 if d.fix_text is .Some(text) {
-                    s.pending_edit = .Some(PendingEdit {
-                        tab: s.active, start: d.offset, len: 0, text: text.clone()
-                    })
+                    // Diag carries no span length; the fix inserts
+                    // at the diagnostic offset (engine contract).
+                    let out = apply_edit(s.tabs[i].source.clone(),
+                        s.tabs[i].caret, d.offset, 0, text.clone())
+                    commit_edit(mut s, i, move out)
                 }
             }
         }
         .Format => if s.active != 0 { s.engine.outbox.push(.Format(s.active)) }
-        .PendingApplied => {
-            s.pending_edit = .None
-            s.pending_edits = []
-            s.pending_goto = .None
-            s.pending_mcp_source = .None
-        }
     }
 }
 
@@ -1052,6 +1584,8 @@ priv fn on_preview(mut s: IdeState, move m: PreviewMsg) {
 priv fn on_gallery(mut s: IdeState, move m: GalleryMsg) {
     match m {
         .SetSource(src) => {
+            // Grade settings carry over: they apply to plain
+            // example entries exactly as to generator entries.
             s.gallery.source = src
             s.gallery.generation += 1
             s.gallery.thumbs = []
@@ -1072,25 +1606,40 @@ priv fn on_gallery(mut s: IdeState, move m: GalleryMsg) {
         }
         .Select(id) => {
             s.gallery.selected = .Some(id.clone())
-            s.engine.outbox.push(.CatalogRender(id))
+            queue_detail(mut s)
         }
         .OpenSelected => {
             if s.gallery.selected is .Some(id) { s.engine.outbox.push(.EntrySource(id.clone())) }
         }
-        .SetSeed(seed) => { s.gallery.seed = seed; queue_detail(mut s) }
-        .SetPalette(p) => { s.gallery.palette = p; queue_detail(mut s) }
-        .SetProfile(p) => { s.gallery.profile = p; queue_detail(mut s) }
-        .SetQuality(q) => { s.gallery.quality = q; queue_detail(mut s) }
-        .SetTone(t) => { s.gallery.tone = t; queue_detail(mut s) }
+        .SetSeed(seed) => { s.gallery.seed = seed; refresh_gallery_grade(mut s) }
+        .SetPalette(p) => { s.gallery.palette = p; refresh_gallery_grade(mut s) }
+        .SetProfile(p) => { s.gallery.profile = p; refresh_gallery_grade(mut s) }
+        .SetQuality(q) => { s.gallery.quality = q; refresh_gallery_grade(mut s) }
+        .SetBackend(b) => { s.gallery.backend = b; refresh_gallery_grade(mut s) }
+        .SetResolution(r) => {
+            s.gallery.res_w = if r.w == 0 { PREVIEW_W } else { r.w }
+            s.gallery.res_h = if r.h == 0 { PREVIEW_H } else { r.h }
+            refresh_gallery_grade(mut s)
+        }
+        .SetTone(t) => { s.gallery.tone = t; refresh_gallery_grade(mut s) }
         .SetGrade(g) => {
-            // Grade sliders (generator entries only; example entries ignore
-            // them engine-side — documented Rune asymmetry, preserved).
-            if g.name == "exposure" { s.gallery.exposure = g.value }
-            else if g.name == "contrast" { s.gallery.contrast = g.value }
-            else if g.name == "saturation" { s.gallery.saturation = g.value }
-            else if g.name == "vignette" { s.gallery.vignette = g.value }
-            else if g.name == "bloom" { s.gallery.bloom = g.value }
-            queue_detail(mut s)
+            // Grade sliders, clamped to the Rune ranges. They apply
+            // to every entry kind; unknown names change nothing.
+            let known = true
+            if g.name == "exposure" {
+                s.gallery.exposure = clamp_f64(g.value, -2.0, 2.0)
+            } else if g.name == "contrast" {
+                s.gallery.contrast = clamp_f64(g.value, 0.4, 1.8)
+            } else if g.name == "saturation" {
+                s.gallery.saturation = clamp_f64(g.value, 0.0, 2.0)
+            } else if g.name == "vignette" {
+                s.gallery.vignette = clamp_f64(g.value, 0.0, 0.8)
+            } else if g.name == "bloom" {
+                s.gallery.bloom = clamp_f64(g.value, 0.0, 0.8)
+            } else {
+                known = false
+            }
+            if known { refresh_gallery_grade(mut s) }
         }
         .ExportSelected => {
             s.export.busy = true
@@ -1102,18 +1651,61 @@ priv fn on_gallery(mut s: IdeState, move m: GalleryMsg) {
     }
 }
 
-priv fn queue_detail(mut s: IdeState) {
-    if s.gallery.selected is .Some(id) { s.engine.outbox.push(.CatalogRender(id.clone())) }
+/// Current grade snapshot for catalog requests (both entry kinds).
+pub fn grade_of(s: IdeState) -> GradeSettings {
+    GradeSettings {
+        source: s.gallery.source
+        backend: s.gallery.backend
+        quality: s.gallery.quality
+        samples: quality_samples(s.gallery.quality)
+        seed: s.gallery.seed
+        palette: s.gallery.palette.clone()
+        profile: s.gallery.profile.clone()
+        exposure: s.gallery.exposure
+        contrast: s.gallery.contrast
+        saturation: s.gallery.saturation
+        vignette: s.gallery.vignette
+        bloom: s.gallery.bloom
+        tone: s.gallery.tone
+    }
 }
 
-/// Bounded thumb queue: request the first batch for the current generation;
-/// the client streams the rest. Stale generations drop in `on_engine`.
+/// A grade/quality/backend/resolution change invalidates every
+/// thumbnail (new generation, stale results drop) and re-renders
+/// the detail preview — for plain examples too, not just
+/// generators. The client coalesces per generation/latest-wins.
+priv fn refresh_gallery_grade(mut s: IdeState) {
+    s.gallery.generation += 1
+    s.gallery.thumbs = []
+    s.gallery_rev += 1
+    queue_thumbs(mut s)
+    queue_detail(mut s)
+}
+
+priv fn queue_detail(mut s: IdeState) {
+    if s.gallery.selected is .Some(id) {
+        s.engine.outbox.push(.CatalogRender(DetailReq {
+            entry_id: id.clone()
+            w: s.gallery.res_w
+            h: s.gallery.res_h
+            grade: grade_of(s)
+        }))
+    }
+}
+
+/// Bounded thumb queue: request the first batch for the current
+/// generation at the grade-derived size; the client streams the
+/// rest. Stale generations drop in `on_engine`.
 priv fn queue_thumbs(mut s: IdeState) {
     let gen = s.gallery.generation
+    let (w, h) = thumb_size(s.gallery.res_w, s.gallery.quality)
+    let grade = grade_of(s)
     let sent: u64 = 0
     for e in s.gallery.entries {
         if sent >= 8 { return }
-        s.engine.outbox.push(.CatalogThumb(ThumbReq { entry_id: e.id.clone(), generation: gen }))
+        s.engine.outbox.push(.CatalogThumb(ThumbReq {
+            entry_id: e.id.clone(), generation: gen, w, h, grade: grade.clone()
+        }))
         sent += 1
     }
 }
@@ -1258,11 +1850,10 @@ priv fn on_file(mut s: IdeState, move m: FileMsg) {
     }
 }
 
-/// Matches in the active tab's shadow source (empty shadow = main
-/// has not filled it; count stays honestly 0).
+/// Matches in the active tab's source (the single text truth).
 priv fn find_matches(s: IdeState) -> Vec<u64> {
     if s.active_ix() is .Some(i) {
-        find_all(s.tabs[i].shadow_source, s.find.query)
+        find_all(s.tabs[i].source, s.find.query)
     } else {
         let empty: Vec<u64> = []
         move empty
@@ -1285,8 +1876,8 @@ priv fn on_find(mut s: IdeState, move m: FindMsg) {
             recount_find(mut s)
         }
         .SetReplace(r) => s.find.replace = r
-        // Compat seam: a doc layer that counts itself may report here;
-        // shadow-based recounts overwrite it on the next edit/query.
+        // Compat seam: a doc layer that counts itself may report
+        // here; source-based recounts overwrite it on edit/query.
         .Counted(n) => {
             s.find.match_count = n
             if s.find.index >= n { s.find.index = 0 }
@@ -1297,29 +1888,30 @@ priv fn on_find(mut s: IdeState, move m: FindMsg) {
             let matches = find_matches(s)
             if matches.len() == 0 { s.status = "no matches"; return }
             let ix = if s.find.index < matches.len() { s.find.index } else { matches.len() - 1 }
-            s.pending_edit = .Some(PendingEdit {
-                tab: s.active, start: matches[ix], len: s.find.query.len(),
-                text: s.find.replace.clone()
-            })
+            if s.active_ix() is .Some(i) {
+                let out = apply_edit(s.tabs[i].source.clone(), s.tabs[i].caret,
+                    matches[ix], s.find.query.len(), s.find.replace.clone())
+                commit_edit(mut s, i, move out)
+            }
+            // The next match slides into `ix`; caret already sits
+            // after the replacement. Recount against the new text.
+            recount_find(mut s)
+            if s.find.index >= s.find.match_count { s.find.index = 0 }
             s.status = "replaced match ${ix + 1} of ${matches.len()}"
         }
         .ReplaceAll => {
-            let matches = find_matches(s)
-            if matches.len() == 0 { s.status = "no matches"; return }
-            // Reverse order: applying later edits first keeps every
-            // earlier offset valid in the doc layer.
-            let edits: Vec<PendingEdit> = []
-            let i = matches.len()
-            while i > 0 {
-                i -= 1
-                edits.push(PendingEdit {
-                    tab: s.active, start: matches[i], len: s.find.query.len(),
-                    text: s.find.replace.clone()
-                })
+            if s.active_ix() is .Some(i) {
+                let out = replace_all_outcome(s.tabs[i].source.clone(),
+                    s.tabs[i].caret, s.find.query.clone(), s.find.replace.clone())
+                if out.count == 0 { s.status = "no matches"; return }
+                let n = out.count
+                commit_edit(mut s, i, move out)
+                s.find.index = 0
+                recount_find(mut s)
+                s.status = "replaced ${n} occurrence(s)"
+            } else {
+                s.status = "no matches"
             }
-            s.pending_edits = move edits
-            s.find.index = 0
-            s.status = "replaced ${matches.len()} occurrence(s)"
         }
     }
 }
@@ -1333,7 +1925,12 @@ priv fn goto_match(mut s: IdeState, delta: i64) {
         return
     }
     s.find.index = wrap_index(s.find.index, delta, matches.len())
-    s.pending_goto = .Some(matches[s.find.index])
+    if s.active_ix() is .Some(i) {
+        let off = matches[s.find.index]
+        // Select the match: anchor at its start, caret at its end.
+        s.tabs[i].caret = caret_selecting(s.tabs[i].source.clone(),
+            off, off + s.find.query.len())
+    }
     s.status = "match ${s.find.index + 1} of ${matches.len()}"
 }
 
@@ -1347,7 +1944,7 @@ priv fn on_tick(mut s: IdeState) {
 
 priv fn on_close_requested(mut s: IdeState, mut cmds: ui.Cmds<Msg>) {
     for i in 0..s.tabs.len() {
-        if s.tabs[i].rev != s.tabs[i].saved_rev {
+        if s.tabs[i].source != s.tabs[i].saved_source {
             s.confirm_quit = true
             s.status = "unsaved changes"
             return
@@ -1416,12 +2013,12 @@ priv fn on_engine(mut s: IdeState, move e: EngineEvent) {
             }
         }
         .EntrySource(done) => {
-            // Source text for a new tab: doc/tabs.blood constructs the
-            // SharedDocument and answers with TabMsg.Opened. Park the text
-            // in the mcp-source seam slot until that seat lands.
-            s.pending_mcp_source = .Some(done.source)
+            // Source text for a new tab: main constructs the
+            // SharedDocument/pane and answers with TabMsg.Opened
+            // (source = done.source), then clears the seam.
             s.status = "open as tab: ${done.title}"
             s.workspace = .Script
+            s.pending_entry_source = .Some(move done)
         }
         .CompleteDone(c) => {
             if s.tab_ix(c.tab) is .Some(i) && s.tabs[i].rev == c.rev && c.tab == s.active {
@@ -1436,11 +2033,7 @@ priv fn on_engine(mut s: IdeState, move e: EngineEvent) {
         }
         .FormatDone(f) => {
             if s.tab_ix(f.tab) is .Some(i) && s.tabs[i].rev == f.rev {
-                s.pending_edit = .Some(PendingEdit {
-                    tab: f.tab, start: 0, len: s.tabs[i].shadow_source.len(),
-                    text: f.source.clone()
-                })
-                s.tabs[i].shadow_source = f.source
+                replace_source(mut s, i, f.source.clone())
                 s.status = "formatted"
             }
         }
@@ -1520,10 +2113,9 @@ priv fn on_mcp_changed(mut s: IdeState, move c: McpChanged) {
     if c.frame is .Some(f) { s.preview.frame = f }
     if c.playing is .Some(p) { s.preview.playing = p }
     if c.source is .Some(src) {
-        // Applied as an undoable document edit by the doc layer; the rev
-        // bump it causes must not echo back as ui.sync (revision guard).
-        s.pending_mcp_source = .Some(src.clone())
-        if s.active_ix() is .Some(i) { s.tabs[i].shadow_source = src }
+        // Applied here as one undoable edit on the active tab; the
+        // rev bump must not echo back as ui.sync (revision guard).
+        if s.active_ix() is .Some(i) { replace_source(mut s, i, src.clone()) }
     }
     if c.status != "" { s.status = c.status }
     s.engine.debounce_armed = true
@@ -1695,4 +2287,185 @@ test "file picker: open confirm queues pending_file, empty path refused" {
     update(mut s, .File(.PickerConfirm), mut cmds)
     assert !s.file_picker.open
     assert s.pending_file is .Some(_)
+}
+
+// --- Text mutation core (typing sync / caret / undo) ---
+
+test "caret_at: line/col maintained, clamped, boundary-snapped" {
+    let src = "ab\ncde\nf"
+    let c = caret_at(src, 7)
+    assert c.offset == 7 && c.line == 2 && c.col == 1 && c.anchor == 7
+    let end = caret_at(src, 999)
+    assert end.offset == 8 && end.line == 2 && end.col == 1
+    // Mid-char offset snaps down to the char boundary (é = 2 bytes).
+    assert caret_at("aé", 2).offset == 1
+    assert offset_at_line(src, 1, 2) == 5
+    assert offset_at_line(src, 1, 99) == 6
+    assert offset_at_line(src, 99, 0) == 8
+}
+
+test "insert/delete/replace range mutate source and caret" {
+    let ins = apply_edit("scene {}", caret_at("scene {}", 7), 7, 0, "\n  layer a {}")
+    assert ins.count == 1
+    assert ins.source == "scene {\n  layer a {}}"
+    assert ins.caret.line == 1 && ins.caret.col == 12
+    let del = apply_edit(ins.source.clone(), ins.caret, 7, 13, "")
+    assert del.source == "scene {}"
+    let rep = apply_edit("res 640 x 360", caret_at("res 640 x 360", 0), 4, 3, "960")
+    assert rep.source == "res 960 x 360"
+    assert rep.caret.offset == 7
+    // No-op and out-of-range clamp honestly.
+    assert apply_edit("abc", caret_at("abc", 1), 1, 0, "").count == 0
+    assert apply_edit("abc", caret_at("abc", 0), 99, 99, "d").source == "abcd"
+}
+
+test "typing insert replaces selection; backspace/delete honour it" {
+    let sel = caret_selecting("hello world", 6, 11)
+    let typed = insert_at_caret("hello world", sel, "prism")
+    assert typed.source == "hello prism"
+    assert typed.caret.offset == 11 && typed.caret.anchor == 11
+    let back = delete_backward("hello world", sel)
+    assert back.source == "hello "
+    let one = delete_backward("aé", caret_at("aé", 3))
+    assert one.source == "a"
+    let fwd = delete_forward("aé", caret_at("aé", 1))
+    assert fwd.source == "a"
+    assert delete_backward("abc", caret_at("abc", 0)).count == 0
+    assert delete_forward("abc", caret_at("abc", 3)).count == 0
+}
+
+test "completion accept replaces the typed prefix, quick-fix inserts" {
+    let src = "let fb"
+    let done = accept_completion(src, caret_at(src, 6), 4, "fbm(p)")
+    assert done.source == "let fbm(p)"
+    assert done.caret.offset == 10
+    let fix = apply_edit("scene A {}", caret_at("scene A {}", 0), 9, 0, ";")
+    assert fix.source == "scene A {;}"
+}
+
+test "find replace one and all; replace-all is one undo step" {
+    let src = "a bb a bb a"
+    let hits = find_all(src, "a")
+    assert hits.len() == 3
+    let one = apply_edit(src, caret_at(src, 0), hits[1], 1, "ccc")
+    assert one.source == "a bb ccc bb a"
+    let all = replace_all_outcome(src, caret_at(src, 0), "a", "ccc")
+    assert all.count == 3
+    assert all.source == "ccc bb ccc bb ccc"
+    assert all.step.edits.len() == 3
+    let undone = undo_outcome(all.source.clone(), all.step.clone())
+    assert undone.source == src
+    let redone = redo_outcome(undone.source.clone(), all.step.clone())
+    assert redone.source == "ccc bb ccc bb ccc"
+    assert replace_all_outcome(src, caret_at(src, 0), "zz", "q").count == 0
+}
+
+test "undo/redo restore source and caret; history caps" {
+    let typed = insert_at_caret("scene", caret_at("scene", 5), " A")
+    assert typed.source == "scene A"
+    let undone = undo_outcome(typed.source.clone(), typed.step.clone())
+    assert undone.source == "scene"
+    assert undone.caret.offset == 5
+    let redone = redo_outcome(undone.source.clone(), typed.step.clone())
+    assert redone.source == "scene A"
+    assert redone.caret.offset == 7
+    let stack: Vec<UndoStep> = []
+    for i in 0..205u64 {
+        stack = history_push(stack, UndoStep { caret_before: i })
+    }
+    assert stack.len() == UNDO_CAP
+    assert stack[0].caret_before == 5
+}
+
+test "diff_edit: whole-text sync becomes one range edit" {
+    assert diff_edit("same", "same") is .None
+    if diff_edit("hello world", "hello brave world") is .Some(d) {
+        assert d.start == 6 && d.len == 0 && d.text == "brave "
+        let out = apply_edit("hello world", caret_at("hello world", 0),
+            d.start, d.len, d.text.clone())
+        assert out.source == "hello brave world"
+    } else {
+        assert false
+    }
+}
+
+// --- Gallery grade (plain examples included) ---
+
+priv fn last_detail(s: IdeState) -> DetailReq {
+    let found = DetailReq {}
+    for req in s.engine.outbox {
+        if req is .CatalogRender(d) { found = d.clone() }
+    }
+    move found
+}
+
+priv fn last_thumb(s: IdeState) -> ThumbReq {
+    let found = ThumbReq {}
+    for req in s.engine.outbox {
+        if req is .CatalogThumb(t) { found = t.clone() }
+    }
+    move found
+}
+
+test "thumb_size: resolution and quality both move it, default preserved" {
+    let (w, h) = thumb_size(640, .Standard)
+    assert w == 192 && h == 108
+    let (w2, h2) = thumb_size(960, .Standard)
+    assert w2 == 288 && h2 == 162
+    let (w3, _) = thumb_size(960, .Preview)
+    assert w3 == 192
+    let (w4, h4) = thumb_size(640, .Ultra)
+    assert w4 == 288 && h4 == 162
+    assert quality_samples(.Preview) == 1
+    assert quality_samples(.Ultra) == 16
+}
+
+test "grade applies to plain example entries: thumb + detail requests" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Gallery(.SetSource(.ExampleFiles)), mut cmds)
+    s.gallery.entries = [CatalogEntry { id: "warp", name: "Warp" }]
+    s.engine.outbox.clear()
+    update(mut s, .Gallery(.Select("warp")), mut cmds)
+    let detail = last_detail(s)
+    assert detail.entry_id == "warp"
+    assert detail.grade.source is .ExampleFiles
+    assert detail.w == 640 && detail.h == 360
+    // Quality/backend/resolution/grade/tone all reach both requests.
+    update(mut s, .Gallery(.SetBackend(.Gpu)), mut cmds)
+    update(mut s, .Gallery(.SetResolution(ResolutionMsg { w: 960, h: 540 })), mut cmds)
+    update(mut s, .Gallery(.SetQuality(.Ultra)), mut cmds)
+    update(mut s, .Gallery(.SetGrade(GradeMsg { name: "exposure", value: 99.0 })), mut cmds)
+    update(mut s, .Gallery(.SetTone(.Aces)), mut cmds)
+    let detail2 = last_detail(s)
+    assert detail2.w == 960 && detail2.h == 540
+    assert detail2.grade.backend is .Gpu
+    assert detail2.grade.quality is .Ultra
+    assert detail2.grade.samples == 16
+    assert detail2.grade.exposure == 2.0
+    assert detail2.grade.tone is .Aces
+    assert detail2.grade.source is .ExampleFiles
+    let thumb = last_thumb(s)
+    assert thumb.entry_id == "warp"
+    assert thumb.w == 432 && thumb.h == 243
+    assert thumb.grade.backend is .Gpu
+    assert thumb.grade.exposure == 2.0
+    assert thumb.generation == s.gallery.generation
+}
+
+test "grade: unknown slider is a no-op, known slider refreshes thumbs" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    s.gallery.entries = [CatalogEntry { id: "nebula", name: "Nebula" }]
+    update(mut s, .Gallery(.Select("nebula")), mut cmds)
+    s.engine.outbox.clear()
+    let gen = s.gallery.generation
+    update(mut s, .Gallery(.SetGrade(GradeMsg { name: "bogus", value: 1.0 })), mut cmds)
+    assert s.engine.outbox.len() == 0
+    assert s.gallery.generation == gen
+    update(mut s, .Gallery(.SetGrade(GradeMsg { name: "bloom", value: 0.5 })), mut cmds)
+    assert s.gallery.bloom == 0.5
+    assert s.gallery.generation == gen + 1
+    assert last_thumb(s).grade.bloom == 0.5
+    assert last_detail(s).grade.bloom == 0.5
 }

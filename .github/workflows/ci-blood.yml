@@ -199,7 +199,7 @@ jobs:
       - name: Smoke (version, help, scenes, engine smoke, MCP proxy, bad flag)
         run: |
           ./dist/ide-blood --version | tee smoke.txt
-          grep -qx "prismforge-ide-blood 2.1.0" smoke.txt
+          grep -qx "prismforge-ide-blood 2.2.0" smoke.txt
           ./dist/ide-blood --help | tee -a smoke.txt
           grep -q -- "--smoke" smoke.txt
           grep -q -- "--mcp" smoke.txt
@@ -214,7 +214,7 @@ jobs:
           grep -q "100 generator examples" smoke.txt
           grep -q "50 palettes" smoke.txt
           # --mcp is a real stdio proxy to the spawned engine:
-          # initialize, 31 tools, open warp, render PNG.
+          # initialize, 35 tools, open warp, render PNG.
           python3 .github/scripts/mcp-smoke.py ./dist/ide-blood --mcp | tee -a smoke.txt
           set +e
           ./dist/ide-blood --nope
@@ -257,6 +257,378 @@ jobs:
           assert distinct > 32, "headless PNG looks blank"
           PY
           done
+
+      # ---- Gap-close proof assertions (seat 5/5) ----
+      # These steps are the CI contract for the Blood 1:1 gaps:
+      # syntax highlight, diagnostic squiggles, hover, typing ->
+      # engine sync, native file dialog (zenity) + in-app picker,
+      # MCP over loopback HTTP on the Blood binary, IR panel data
+      # via MCP, and gallery grade actually changing pixels.
+      # Until the integrator lands the assumed surface below these
+      # steps are EXPECTED RED; that is the gate working, not a
+      # reason to weaken them. Assumed integrator surface (names
+      # follow ide-blood/README.md target contract where it has
+      # one: --snap/--scene/--tree/--script/--mcp-port):
+      #   scenes: highlight, hover, picker, gallery-grade
+      #     (in addition to the existing 6; --list-scenes lists all)
+      #   --tree <path> [--scene NAME] [--size WxH]  (README)
+      #   --script <events.json> --frames N --every N --strip <png>
+      #     [--size WxH] [--dump-source <path>]
+      #     --dump-source writes the live core's get_source result
+      #     AFTER replay (not the editor buffer), so a typed edit
+      #     appearing there proves editor -> engine sync.
+      #     Stable script key "editor" focuses the editor.
+      #   --mcp-port <p>  (README) headless-safe (no display in
+      #     CI): binds 127.0.0.1 only, prints "url:   http://
+      #     127.0.0.1:<port>/mcp" and "token: <token>" lines
+      #     (src/main.rs spelling), serves POST /mcp + GET /health,
+      #     401/403 without the Bearer token; bad/missing port
+      #     exits non-zero. Port 0 = OS-assigned.
+      #   --file-dialog-probe <open|save>: headless native-dialog
+      #     probe. Runs zenity --file-selection (plus --save for
+      #     save) when zenity is on PATH, prints the chosen path
+      #     or "cancelled" (exit 0 both); prints "unavailable"
+      #     and exits 3 when no zenity is on PATH (caller then
+      #     uses the in-app picker scene).
+      #   MCP tool inspect_ir {} -> structuredContent with
+      #     non-empty ir_text / inspect_text / optimize.text and
+      #     integer bytecode_bytes, instructions, registers
+      #     (all > 0) for the current document.
+      # Scene setups assumed deterministic at 1600x1000 --scale 1:
+      #   highlight: editor showing source with keyword/string/
+      #     number/comment/function/palette tokens, each token
+      #     class a distinct saturated colour (>=5 hue buckets).
+      #   hover: same base as script plus a visible hover card
+      #     with non-empty text (tree dump contains "hover").
+      #   picker: in-app file picker open over script (tree dump
+      #     contains "picker").
+      #   gallery-grade: identical to generators except grade
+      #     sliders/profile set non-default so the detail preview
+      #     is visibly graded (tree dump contains "grade").
+      #   problems (existing): red squiggles under the broken
+      #     identifiers in the editor pane.
+      # Layout assumption for pixel regions: editor pane occupies
+      # roughly x 18%-62% of the frame; gallery detail preview is
+      # right of x 40%. Pixel checks use stdlib-only PNG decoding
+      # (no PIL on the runner image is assumed).
+
+      - name: Gap scenes snap + tree dumps (highlight/hover/picker/gallery-grade)
+        run: |
+          ./dist/ide-blood --list-scenes | tee headless/scenes.txt
+          for scene in script generators problems animation command ir \
+              highlight hover picker gallery-grade; do
+            grep -qx "$scene" headless/scenes.txt
+          done
+          for scene in highlight hover picker gallery-grade; do
+            ./dist/ide-blood --snap "headless/scene-$scene.png" \
+              --scene "$scene" --size 1600x1000 --scale 1 --settle
+            ls -lh "headless/scene-$scene.png"
+          done
+          for scene in script highlight hover picker gallery-grade ir; do
+            ./dist/ide-blood --tree "headless/$scene-tree.json" \
+              --scene "$scene" --size 1600x1000
+            ls -lh "headless/$scene-tree.json"
+          done
+          python3 - <<'PY'
+          import json
+          for scene, needle in [("hover", "hover"), ("picker", "picker"),
+                                ("gallery-grade", "grade"), ("ir", "bytecode")]:
+              raw = open(f"headless/{scene}-tree.json").read()
+              json.loads(raw)  # tree dump must be real JSON
+              assert needle in raw.lower(), f"{scene} tree lacks {needle!r}"
+              print(f"tree ok: {scene} contains {needle!r} ({len(raw)} bytes)")
+          PY
+
+      - name: Gap pixel assertions (highlight/squiggle/hover/picker/grade)
+        run: |
+          python3 - <<'PY'
+          import colorsys, struct, zlib
+
+          def decode(path):
+              data = open(path, "rb").read()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path}: not a PNG"
+              pos, idat, w, h, depth, ctype, inter = 8, b"", 0, 0, 0, 0, 0
+              while pos < len(data):
+                  (length,) = struct.unpack(">I", data[pos:pos + 4])
+                  kind = data[pos + 4:pos + 8]
+                  chunk = data[pos + 8:pos + 8 + length]
+                  if kind == b"IHDR":
+                      w, h, depth, ctype, _, _, inter = struct.unpack(">IIBBBBB", chunk)
+                  elif kind == b"IDAT":
+                      idat += chunk
+                  pos += 12 + length
+              assert depth == 8 and inter == 0, f"{path}: depth={depth} interlace={inter}"
+              ch = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]
+              raw = zlib.decompress(idat)
+              stride = w * ch
+              rows, prev, p = [], bytearray(stride), 0
+              for _ in range(h):
+                  f = raw[p]; line = bytearray(raw[p + 1:p + 1 + stride]); p += 1 + stride
+                  for i in range(stride):
+                      a = line[i - ch] if i >= ch else 0
+                      b = prev[i]
+                      c = prev[i - ch] if i >= ch else 0
+                      if f == 1: line[i] = (line[i] + a) & 0xFF
+                      elif f == 2: line[i] = (line[i] + b) & 0xFF
+                      elif f == 3: line[i] = (line[i] + (a + b) // 2) & 0xFF
+                      elif f == 4:
+                          pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                          pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                          line[i] = (line[i] + pr) & 0xFF
+                  rows.append(bytes(line)); prev = line
+              def px(x, y):
+                  o = x * ch; r = rows[y]
+                  return (r[o], r[o + 1], r[o + 2]) if ch >= 3 else (r[o], r[o], r[o])
+              return w, h, px
+
+          def region(img, x0, x1, y0=0.08, y1=0.92):
+              w, h, px = img
+              for y in range(int(h * y0), int(h * y1)):
+                  for x in range(int(w * x0), int(w * x1)):
+                      yield px(x, y)
+
+          def saturated_buckets(img):
+              buckets, count = set(), 0
+              for r, g, b in region(img, 0.18, 0.62):
+                  if max(r, g, b) - min(r, g, b) > 60 and max(r, g, b) > 90:
+                      count += 1
+                      hue, _, _ = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+                      buckets.add(int(hue * 12) % 12)
+              return buckets, count
+
+          def red_pixels(img):
+              return sum(1 for r, g, b in region(img, 0.18, 0.62)
+                         if r > 150 and r - g > 70 and r - b > 70)
+
+          def diff_stats(a, b, x0=0.0):
+              (w, h, pa), (_, _, pb) = a, b
+              changed = total = delta = 0
+              for y in range(h):
+                  for x in range(int(w * x0), w):
+                      total += 1
+                      d = sum(abs(u - v) for u, v in zip(pa(x, y), pb(x, y)))
+                      delta += d
+                      if d > 24: changed += 1
+              return changed, total, delta / max(total, 1)
+
+          script = decode("headless/scene-script.png")
+          highlight = decode("headless/scene-highlight.png")
+          problems = decode("headless/scene-problems.png")
+          hover = decode("headless/scene-hover.png")
+          picker = decode("headless/scene-picker.png")
+          generators = decode("headless/scene-generators.png")
+          graded = decode("headless/scene-gallery-grade.png")
+          for name, img in [("script", script), ("highlight", highlight)]:
+              buckets, count = saturated_buckets(img)
+              print(f"{name}: saturated editor px={count} hue buckets={sorted(buckets)}")
+              assert count >= 800, f"{name}: too few saturated editor pixels (highlighting?)"
+              assert len(buckets) >= (5 if name == "highlight" else 4), \
+                  f"{name}: token colours collapse to {len(buckets)} hue buckets"
+          red_p, red_s = red_pixels(problems), red_pixels(script)
+          print(f"squiggle red px: problems={red_p} script={red_s}")
+          assert red_p >= 60, "problems scene: no red squiggle pixels in editor pane"
+          assert red_p >= 4 * max(red_s, 1), "squiggle red not specific to problems scene"
+          changed, total, _ = diff_stats(hover, script)
+          print(f"hover vs script: changed={changed}/{total}")
+          assert changed >= 3000, "hover scene identical to script (no hover card?)"
+          assert changed < 0.6 * total, "hover scene is not script + card (setup drift?)"
+          changed, total, _ = diff_stats(picker, script)
+          print(f"picker vs script: changed={changed}/{total}")
+          assert changed >= 20000, "picker scene shows no dialog/scrim over script"
+          changed, total, mean = diff_stats(graded, generators, x0=0.40)
+          print(f"gallery-grade vs generators (x>=40%): changed={changed}/{total} mean|d|={mean:.2f}")
+          assert changed > 0.01 * total and mean > 2.0, \
+              "gallery grade does not change detail-preview pixels (grade ignored?)"
+          print("gap pixel assertions ok")
+          PY
+
+      - name: Typing-sync scripted edit (typed text visible to get_source)
+        run: |
+          cat > headless/typing-events.json <<'JSON'
+          [{"t": 0.1, "type": "tap", "key": "editor", "hold": 0.03},
+           {"t": 0.5, "type": "type", "text": "\n// typing-sync-probe-778\n"}]
+          JSON
+          ./dist/ide-blood --script headless/typing-events.json \
+            --frames 200 --every 50 --strip headless/typing-strip.png \
+            --size 1600x1000 --dump-source headless/typing-source.txt
+          ls -lh headless/typing-strip.png headless/typing-source.txt
+          test "$(stat -c%s headless/typing-strip.png)" -gt 10000
+          grep -q "typing-sync-probe-778" headless/typing-source.txt
+          echo "typing-sync ok: typed marker reached get_source"
+
+      - name: File dialog zenity-path probe (shim success/cancel/absent)
+        run: |
+          mkdir -p headless/fakebin headless/emptybin
+          cat > headless/fakebin/zenity <<'SH'
+          #!/bin/sh
+          echo "$@" >> "$ZENITY_ARGV_LOG"
+          if [ -n "$ZENITY_CANCEL" ]; then exit 1; fi
+          echo "$ZENITY_PICK"
+          SH
+          chmod +x headless/fakebin/zenity
+          export ZENITY_ARGV_LOG="$PWD/headless/zenity-argv.log"
+          export ZENITY_PICK="$PWD/headless/picked.pf"
+          PATH="$PWD/headless/fakebin:$PATH" \
+            ./dist/ide-blood --file-dialog-probe open | tee headless/dialog-open.txt
+          grep -qx "$ZENITY_PICK" headless/dialog-open.txt
+          grep -q -- "--file-selection" headless/zenity-argv.log
+          PATH="$PWD/headless/fakebin:$PATH" \
+            ./dist/ide-blood --file-dialog-probe save | tee headless/dialog-save.txt
+          grep -qx "$ZENITY_PICK" headless/dialog-save.txt
+          grep -q -- "--save" headless/zenity-argv.log
+          ZENITY_CANCEL=1 PATH="$PWD/headless/fakebin:$PATH" \
+            ./dist/ide-blood --file-dialog-probe open | tee headless/dialog-cancel.txt
+          grep -qx "cancelled" headless/dialog-cancel.txt
+          set +e
+          PATH="$PWD/headless/emptybin" \
+            ./dist/ide-blood --file-dialog-probe open > headless/dialog-absent.txt
+          code=$?
+          set -e
+          cat headless/dialog-absent.txt
+          test "$code" -eq 3
+          grep -qx "unavailable" headless/dialog-absent.txt
+          echo "zenity-path probe ok (open/save/cancel/absent)"
+
+      - name: MCP HTTP probe on Blood IDE (loopback + Bearer token)
+        run: |
+          set +e
+          ./dist/ide-blood --mcp-port nope; test $? -ne 0
+          ./dist/ide-blood --mcp-port; test $? -ne 0
+          set -e
+          LOG="$RUNNER_TEMP/blood-mcp-http.log"
+          ./dist/ide-blood --mcp-port 0 > "$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            grep -q "127.0.0.1:" "$LOG" && grep -qi "token:" "$LOG" && break
+            kill -0 "$PID" 2>/dev/null || { cat "$LOG"; exit 1; }
+            sleep 0.5
+          done
+          PORT="$(sed -n 's/.*127\.0\.0\.1:\([0-9][0-9]*\)\/mcp.*/\1/p' "$LOG" | head -1)"
+          TOKEN="$(sed -n 's/.*[Tt]oken: *//p' "$LOG" | head -1 | tr -d ' \r')"
+          test -n "$PORT" && test -n "$TOKEN"
+          echo "blood mcp http on 127.0.0.1:$PORT (token redacted)"
+          BASE="http://127.0.0.1:$PORT"
+          curl -sf "$BASE/health" > headless/mcp-http-health.txt
+          cat headless/mcp-http-health.txt
+          post() { # $1=payload-file $2=out-file $3=auth|noauth
+            if [ "$3" = auth ]; then
+              curl -sf -X POST "$BASE/mcp" -H "Authorization: Bearer $TOKEN" \
+                -H "Content-Type: application/json" --data-binary "@$1" -o "$2"
+            else
+              curl -s -o "$2" -w "%{http_code}" -X POST "$BASE/mcp" \
+                -H "Content-Type: application/json" --data-binary "@$1"
+            fi
+          }
+          python3 - <<'PY'
+          import json
+          def payload(name, req_id, method, params):
+              json.dump({"jsonrpc": "2.0", "id": req_id, "method": method,
+                         "params": params}, open(f"headless/http-{name}-req.json", "w"))
+          def call(name, req_id, tool, args):
+              payload(name, req_id, "tools/call", {"name": tool, "arguments": args})
+          payload("init", 1, "initialize", {"protocolVersion": "2025-03-26",
+                  "capabilities": {}, "clientInfo": {"name": "ci", "version": "0"}})
+          call("status", 2, "ide_status", {})
+          call("get1", 3, "get_source", {})
+          call("inspect", 5, "inspect_ir", {})
+          call("render", 6, "render_preview", {"width": 320, "height": 180})
+          PY
+          code="$(post headless/http-init-req.json headless/http-noauth.json noauth)"
+          echo "unauthenticated POST /mcp -> HTTP $code"
+          test "$code" = 401 -o "$code" = 403
+          post headless/http-init-req.json headless/http-init.json auth
+          post headless/http-status-req.json headless/http-status.json auth
+          post headless/http-get1-req.json headless/http-get1.json auth
+          python3 - <<'PY'
+          import json
+          def result(name):
+              msg = json.load(open(f"headless/http-{name}.json"))
+              assert "result" in msg, f"{name}: {msg}"
+              return msg["result"]
+          assert result("init")["protocolVersion"] == "2025-03-26"
+          status = result("status")
+          assert status.get("isError") is not True, status
+          assert len(json.dumps(status)) > 50, "ide_status suspiciously empty"
+          src = result("get1")["content"][0]["text"]
+          assert "scene" in src, f"get_source lacks scene source: {src[:200]}"
+          json.dump({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                     "params": {"name": "set_source", "arguments":
+                                {"source": src + "\n// http-probe-991\n"}}},
+                    open("headless/http-set-req.json", "w"))
+          json.dump({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                     "params": {"name": "get_source", "arguments": {}}},
+                    open("headless/http-get2-req.json", "w"))
+          print("http init/status/get_source ok")
+          PY
+          post headless/http-set-req.json headless/http-set.json auth
+          post headless/http-get2-req.json headless/http-get2.json auth
+          post headless/http-inspect-req.json headless/http-inspect.json auth
+          post headless/http-render-req.json headless/http-render.json auth
+          python3 - <<'PY'
+          import base64, json
+          def result(name):
+              msg = json.load(open(f"headless/http-{name}.json"))
+              assert "result" in msg, f"{name}: {msg}"
+              return msg["result"]
+          assert result("set").get("isError") is not True
+          src = result("get2")["content"][0]["text"]
+          assert "http-probe-991" in src, "set_source not reflected by get_source over HTTP"
+          info = result("inspect").get("structuredContent") or {}
+          assert len(info.get("ir_text", "")) > 100, f"inspect_ir ir_text empty: {info.keys()}"
+          assert len((info.get("optimize") or {}).get("text", "")) > 20, "optimize text empty"
+          assert len(info.get("inspect_text", "")) > 20, "inspect_text empty"
+          assert info.get("bytecode_bytes", 0) > 0, "inspect_ir bytecode_bytes not > 0"
+          assert info.get("instructions", 0) > 0 and info.get("registers", 0) > 0, info
+          content = result("render")["content"][0]
+          assert content["type"] == "image" and content["mimeType"] == "image/png"
+          png = base64.b64decode(content["data"])
+          assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 1000
+          print(f"http set/get/inspect_ir/render ok (bytecode={info['bytecode_bytes']}B)")
+          PY
+          kill "$PID"
+          trap - EXIT
+          echo "blood mcp http probe ok"
+
+      - name: IR panel data probe (inspect_ir over Blood stdio MCP)
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          proc = subprocess.Popen(["./dist/ide-blood", "--mcp"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+          def request(req_id, method, params):
+              proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": req_id,
+                                           "method": method, "params": params}) + "\n")
+              proc.stdin.flush()
+              line = proc.stdout.readline()
+              assert line, f"no response to {method}"
+              msg = json.loads(line)
+              assert "result" in msg, f"{method}: {msg}"
+              return msg["result"]
+          try:
+              request(1, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                        "clientInfo": {"name": "ci", "version": "0"}})
+              proc.stdin.write(json.dumps(
+                  {"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+              proc.stdin.flush()
+              names = [t["name"] for t in request(2, "tools/list", {})["tools"]]
+              assert "inspect_ir" in names, f"inspect_ir missing from tools: {names}"
+              opened = request(3, "tools/call",
+                               {"name": "open_example", "arguments": {"name": "warp"}})
+              assert opened["isError"] is False, opened
+              info = request(4, "tools/call",
+                             {"name": "inspect_ir", "arguments": {}}).get("structuredContent") or {}
+              assert len(info.get("ir_text", "")) > 100, "ir_text empty"
+              assert len((info.get("optimize") or {}).get("text", "")) > 20, "optimize text empty"
+              assert len(info.get("inspect_text", "")) > 20, "inspect_text empty"
+              assert info.get("bytecode_bytes", 0) > 0, "bytecode_bytes not > 0"
+              assert info.get("instructions", 0) > 0 and info.get("registers", 0) > 0, info
+              print(f"inspect_ir ok: ir={len(info['ir_text'])}B optimize={len(info['optimize']['text'])}B "
+                    f"bytecode={info['bytecode_bytes']}B instr={info['instructions']} "
+                    f"regs={info['registers']}")
+          finally:
+              proc.stdin.close(); proc.wait(timeout=30)
+          PY
 
       - name: Upload binary, headless PNG, lockfile, diagnostics
         if: always()

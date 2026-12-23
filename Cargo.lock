@@ -2292,7 +2292,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "prismforge"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "anyhow",
  "blake3",

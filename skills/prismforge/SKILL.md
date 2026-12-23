@@ -5,7 +5,7 @@ description: PrismForge — procedural image engine + PrismScript compiler. Use 
 
 # PrismForge Skill for AI Agents
 
-PrismForge v2.1.0 — deterministic procedural image creation engine in
+PrismForge v2.2.0 — deterministic procedural image creation engine in
 Rust, plus **PrismScript**, a statically typed graphics language that
 compiles `.pf` source → `.pfc` bytecode → register VM / Cranelift JIT /
 WGSL GPU. Every pixel is mathematically calculated; no AI image models,
@@ -34,7 +34,7 @@ prismforge/
 │   ├── palettes.md           <- all 50 palette names
 │   ├── examples-index.md     <- 65 example programs grouped by feature
 │   ├── workflows.md          <- which tool for which job
-│   ├── mcp.md                <- LIVE MCP control: transports, 31 tools, security
+│   ├── mcp.md                <- LIVE MCP control: transports, 35 tools, security
 │   └── repo-development.md   <- CI map, laws, adding features
 ├── templates/                <- copy-and-edit .pf starters
 │   ├── starter-2d.pf         <- minimal layer program

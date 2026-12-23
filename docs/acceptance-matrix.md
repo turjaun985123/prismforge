@@ -1,4 +1,4 @@
-# PrismForge v2.0.0 acceptance-gate matrix
+# PrismForge acceptance-gate matrix
 
 Gate source: V3 Compiler Upgrade Plan §10 (correctness suite, CI
 matrix, V3 release acceptance), plus the two programs that ship
@@ -44,4 +44,11 @@ marked DEFERRED or USER VERDICT, never rounded up to pass.
 | 15 | Real-GPU speed/appearance | USER VERDICT | CI GPU proof is llvmpipe (software Vulkan). Real hardware (user's Vega 7) speed and appearance are unmeasured until the user runs it |
 | 16 | IDE/Studio real-window interaction | USER VERDICT | IDE proven headless (scenes, scripted input, smoke); egui Studio headless-smoke-tested. Window interaction on a real display is the user's verdict |
 
-| 17 | Blood IDE (`prismforge-ide-blood`, Blood 0.0.19) | CI-gated | Engine spawn/pump, real preview/catalog pixels, CLI parity (`--smoke`/`--mcp`/`--list-scenes`/`--snap`) asserted in ci-blood; dual-asset fresh-download smoke in release workflow. Known gaps: highlight spans/squiggles/hover-offset (pkg/ui), native Linux dialogs, MCP HTTP — see docs/blood-ide.md |
+| 17 | Blood IDE (`prismforge-ide-blood`, Blood 0.0.19) | PASS (headless) | 1:1 with Rune per docs/blood-ide.md parity matrix: custom editor (highlight/squiggles/hover), native zenity/kdialog dialogs + picker fallback, MCP HTTP, gallery grade via `set_grade`, IR/bytecode panels via `inspect_ir`/`bytecode_info`. Asserted in ci-blood (scene pixels, tree JSON, typing-sync, zenity shim, HTTP probe) + ci-mcp (IR/grade probes); dual-asset fresh-download smoke in release workflow |
+
+## v2.2.0 Blood gap-close
+
+All Blood parity rows are Yes with CI evidence (docs/blood-ide.md
+matrix). MCP tool count is 35 (`inspect_ir`, `optimize_report`,
+`bytecode_info`, `set_grade` added). Deferred items 8/13/14 and
+user-verdict items 15/16 above are unchanged and not claimed.

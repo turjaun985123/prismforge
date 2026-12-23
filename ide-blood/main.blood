@@ -21,14 +21,17 @@
 // thumbnail PNGs are base64-decoded, decoded to RGBA8 by `pkg/image`,
 // and uploaded with `Window.replace_image` via `Runner.with_window`.
 //
-// Document text: `ui.SharedDocument` exposes no text/rev accessor, so
-// the engine syncs from `Tab.shadow_source` (filled on example/file
-// open, format, and the initial `get_source`). Typing in the editor
-// pane is therefore NOT yet visible to the engine — the preview
-// renders the last synced source until pkg/ui grows a text accessor
-// or an edit callback. Nothing below pretends otherwise; pending
-// document edits (completion accept, quick-fix, find-replace) are
-// logged honestly instead of faked.
+// Document text: `Tab.source` is the single source of truth. The
+// custom editor surface (editor_custom.blood) renders it with syntax
+// spans, diagnostic squiggles, hover-by-byte-offset and a caret
+// anchor; typing returns as `EditorPaneMsg.Custom`, runs through
+// `custom_apply`, and lands in state as `EditorMsg.Edited`, so the
+// engine syncs from the same text the user sees (typing-sync is
+// proven headlessly by `--script --dump-source`). Native file
+// dialogs spawn zenity/kdialog (dialog.blood) with the in-app picker
+// as the equal fallback; MCP over loopback HTTP (http_mcp.blood)
+// forwards raw JSON-RPC to the main engine client as a serialised
+// job, so HTTP edits land in the same document the window shows.
 //
 // Headless render: `--headless-render <path> --frames N` is validated
 // here; the native `pkg/ui` shell itself reads those two flags from
@@ -41,10 +44,10 @@
 // is 2 — CI must stay red in that case, never pass on a placeholder.
 namespace ide_blood
 
-priv const VERSION: str = "2.1.0"
+priv const VERSION: str = "2.2.0"
 priv const ENGINE_ENV: str = "PRISMFORGE_ENGINE"
 priv const ENGINE_DEFAULT: str = "prismforge"
-priv const SCENES: [str; 6] = ["script", "generators", "problems", "animation", "command", "ir"]
+priv const SCENES: [str; 10] = ["script", "generators", "problems", "animation", "command", "ir", "highlight", "hover", "picker", "gallery-grade"]
 
 // No cross-seat name bridges: plain `type X = other.ns.Y` aliases are
 // unverified in Blood, so shared `state.blood` types are qualified
@@ -61,12 +64,30 @@ priv struct PaletteDots {
 /// home in it — the gallery seat's local category/query/selection,
 /// the export path/pattern text fields (stateful `ui.TextField`s must
 /// persist across frames), and palette dots for gallery cards.
+/// Per-tab custom-editor surface state (scroll/drag/goal column and
+/// the hover anchor), keyed by tab id. The text itself lives in
+/// `Tab.source`; `state.source` here mirrors it for `custom_apply`.
+priv struct CustomTab {
+    id: u64 = 0
+    state: CustomEditorState = CustomEditorState {}
+    hover_offset: Option<u64> = .None
+    hover_word: str = ""
+}
+
 priv struct RootState {
     ide: ide_blood.state.IdeState
     gallery: ide_blood.gallery.GalleryState
     export_path: ui.TextField
     export_pattern: ui.TextField
     dots: Vec<PaletteDots> = []
+    customs: Vec<CustomTab> = []
+    picker: ide_blood.dialog.PickerState = ide_blood.dialog.PickerState {}
+    picker_action: Option<ide_blood.dialog.PickerAction> = .None
+    /// Scene preset tab must stay active (problems/highlight/hover/
+    /// picker): the engine Hello document does not replace it.
+    pin_scene: bool = false
+    /// Gallery scenes select the first catalog entry when it lands.
+    scene_select_first: bool = false
 }
 
 /// Every message the root view can emit. View-seat messages stay in
@@ -81,15 +102,16 @@ priv enum RootMsg {
     Gallery(ide_blood.gallery.GalleryMsg)
     Panels(ide_blood.panels.PanelsEvent)
     Settings(SettingsMsg)
+    Picker(ide_blood.dialog.PickerMsg)
     Tick
 }
 
 priv const STARTER_SOURCE: str = "// PrismForge starter scene\n// Open an example or write PrismScript here.\nscene \"Starter\" {\n    resolution 1280 x 720;\n    layer main {\n        color = vec3(0.08, 0.10, 0.20);\n    }\n}\n"
 
 /// Build a tab (document + mounted pane) ready for `TabMsg.Opened`.
-/// `shadow` is the source the engine syncs from; pass "" when the
-/// text is not known yet (initial warp tab, filled by `get_source`).
-priv fn make_tab(id: u64, title: str, path: Option<str>, source: str, shadow: str) -> Option<ide_blood.state.Tab> {
+/// `source` is the tab's real text (`Tab.source`, the single truth);
+/// the SharedDocument is only the legacy pane's view of it.
+priv fn make_tab(id: u64, title: str, path: Option<str>, source: str) -> Option<ide_blood.state.Tab> {
     if ui.SharedDocument.new(ui.key("doc-${id}"), source.clone(), ui.doc.HistoryLimit {}, 4) is .Some(doc) {
         if doc.mount(ui.key("editor-${id}"), 0) is .Some(owner) {
             return .Some(ide_blood.state.Tab {
@@ -98,7 +120,8 @@ priv fn make_tab(id: u64, title: str, path: Option<str>, source: str, shadow: st
                 path: path.clone()
                 doc: move doc
                 pane: owner
-                shadow_source: shadow.clone()
+                source: source.clone()
+                saved_source: source.clone()
             })
         }
     }
@@ -113,15 +136,10 @@ priv fn root_new() -> RootState {
         export_pattern: ui.TextField { value: "frames/frame-{frame:04}.png" }
     }
     s.ide.status = "starting engine (${ENGINE_DEFAULT} mcp)"
-    // Placeholder tab so the editor pane is real from the first frame.
-    // The engine's default document is warp; the Hello job fetches its
-    // source with `get_source` and opens it as a real tab. The
-    // placeholder text does not claim to be warp.
-    let placeholder = "// PrismForge IDE\n// Loading the warp example through `prismforge mcp`...\n"
-    if make_tab(1, "untitled.pf", .None, placeholder, "") is .Some(tab) {
-        let cmds = ui.Cmds.new<RootMsg>()
-        dispatch(mut s, .Tab(.Opened(move tab)), mut cmds)
-    }
+    // No placeholder tab: `Tab.source` is the truth, so a fake tab
+    // would sync its text into the engine. The Hello job fetches the
+    // engine's default document (warp) and opens it as a real tab;
+    // scene presets open their own pinned tab in `apply_scene`.
     // Kick the engine handshake; the loop drains the outbox.
     s.ide.engine.outbox.push(.Hello)
     move s
@@ -131,21 +149,69 @@ priv fn root_new() -> RootState {
 /// first frame (as far as state allows; generators category/select
 /// need the catalog, so they land when CatalogDone arrives — the
 /// workspace switch itself is immediate).
+/// Warp source plus a comment header and a bright palette row, so
+/// every token class (keyword/type/builtin-var/number/string/hex/
+/// call/comment) is on screen at once. The extra palette is unused,
+/// so the preview render is warp's own.
+priv const HIGHLIGHT_SOURCE: str = "// PrismForge highlight scene: keywords, strings, numbers\n// palette stops paint as themselves: #2EE6A8 #FF77CC #38E1FF\npalette prism { #2EE6A8, #FF77CC, #38E1FF, #FFCE62 }\nparam strength: float = 1.6 range(0.0, 4.0);\nfn marble(p: vec2) -> float {\n    let q = domain_warp(p, strength);\n    let n = fbm(q * 2.0, octaves: 6);\n    return exp(-abs(sin(p.x * 3.0 + n * 14.0)) * 5.0);\n}\nscene \"Warped Marble\" {\n    resolution 1280 x 720;\n    seed 777;\n    background #0A0603;\n    palette gold { #160D03, #8A5A1E, #FFCE62, #FFF3D6 }\n    layer veins {\n        color = gradient(gold, marble(centered_uv * 2.0));\n    }\n    effects { vignette(0.25); }\n    export \"warp.png\";\n}\n"
+
 priv fn apply_scene(mut s: RootState, scene: str) {
-    if scene == "generators" {
+    if scene == "generators" || scene == "gallery-grade" {
         s.ide.workspace = .Generators
         s.ide.chrome.sidebar = .Examples
+        s.scene_select_first = true
+        if scene == "gallery-grade" {
+            // Non-default grade on every axis; the detail preview
+            // and thumbnails render through `set_grade`, so the
+            // pixels differ from the plain generators scene.
+            s.ide.gallery.exposure = 1.2
+            s.ide.gallery.contrast = 1.4
+            s.ide.gallery.saturation = 1.6
+            s.ide.gallery.vignette = 0.5
+            s.ide.gallery.bloom = 0.4
+            s.ide.gallery.tone = .Aces
+            s.ide.gallery.quality = .High
+            sync_gallery_mirror(mut s)
+        }
+    } else if scene == "highlight" || scene == "hover" || scene == "picker" {
+        let id = s.ide.next_tab_id
+        if make_tab(id, "highlight.pf", .None, HIGHLIGHT_SOURCE) is .Some(tab) {
+            let cmds = ui.Cmds.new<RootMsg>()
+            dispatch(mut s, .Tab(.Opened(move tab)), mut cmds)
+        }
+        s.pin_scene = true
+        sync_customs(mut s)
+        if scene == "hover" {
+            // Hover card anchored under the `fbm` call line, with the
+            // same text the local hover path produces for it.
+            s.ide.hover = .Some("fbm(p, octaves) — fractal Brownian motion noise")
+            for i in 0..s.customs.len() {
+                if s.customs[i].id == id {
+                    s.customs[i].hover_offset = .Some(hover_anchor_offset())
+                    s.customs[i].hover_word = "fbm"
+                }
+            }
+        }
+        if scene == "picker" {
+            s.picker = ide_blood.dialog.PickerState.begin(ide_blood.dialog.DialogRequest {
+                mode: .Open
+                title: "Open PrismScript"
+                start_dir: "examples"
+                suggested_name: ""
+            })
+        }
     } else if scene == "problems" {
         // Rune scene_problems: a deliberately broken scene so the
         // problems panel has real diagnostics from the engine.
         let broken = "scene \"Broken\" {\n    resolution 1280 x 720;\n    layer main {\n        let n = fbm(uv * 3.0, octaves: 5);\n        color = gradient(missing_palette, n) + unknown_fn(uv);\n    }\n}\n"
         let id = s.ide.next_tab_id
-        if make_tab(id, "broken.pf", .None, broken, broken) is .Some(tab) {
+        if make_tab(id, "broken.pf", .None, broken) is .Some(tab) {
             let cmds = ui.Cmds.new<RootMsg>()
             dispatch(mut s, .Tab(.Opened(move tab)), mut cmds)
         }
         s.ide.chrome.bottom_tab = .Problems
         s.ide.chrome.bottom_open = true
+        s.pin_scene = true
     } else if scene == "animation" {
         s.ide.pending_file = .Some(.OpenExample("animation"))
         s.ide.preview.frame = 4
@@ -177,6 +243,89 @@ priv fn dispatch(mut s: RootState, move m: ide_blood.state.Msg, mut cmds: ui.Cmd
     for e in move rev {
         cmds.push(e.map(|move x: ide_blood.state.Msg| -> RootMsg { RootMsg.Ide(move x) }))
     }
+}
+
+/// Byte offset of `fbm` in HIGHLIGHT_SOURCE (hover scene anchor).
+priv fn hover_anchor_offset() -> u64 {
+    let needle = "fbm(q"
+    for i in 0..HIGHLIGHT_SOURCE.len() - needle.len() {
+        let hit = true
+        for k in 0..needle.len() {
+            if HIGHLIGHT_SOURCE.byte(i + k) != needle.byte(k) { hit = false }
+        }
+        if hit { return i }
+    }
+    0
+}
+
+/// Keep one `CustomTab` per open tab, mirroring `Tab.source` and the
+/// state caret. Typing flows custom -> state (`Edited`), every other
+/// edit (format, find-replace, MCP, goto) flows state -> custom
+/// here, so the surface never shows stale text or a stale caret.
+priv fn sync_customs(mut s: RootState) {
+    let kept: Vec<CustomTab> = []
+    for c in s.customs {
+        if s.ide.tab_ix(c.id) is .Some(_) { kept.push(c.clone()) }
+    }
+    s.customs = move kept
+    for t in s.ide.tabs {
+        let found = false
+        for i in 0..s.customs.len() {
+            if s.customs[i].id == t.id {
+                found = true
+                s.customs[i].state.source = t.source.clone()
+                s.customs[i].state.caret = t.caret.offset
+                s.customs[i].state.anchor = t.caret.anchor
+                s.customs[i].state.font_size = s.ide.chrome.editor_font
+            }
+        }
+        if !found {
+            s.customs.push(CustomTab {
+                id: t.id
+                state: CustomEditorState {
+                    source: t.source.clone()
+                    caret: t.caret.offset
+                    anchor: t.caret.anchor
+                    font_size: s.ide.chrome.editor_font
+                }
+            })
+        }
+    }
+}
+
+/// Mirror the state gallery grade/selection into the gallery view's
+/// local state, so the grade controls always show the values the
+/// next thumbnail/detail request will carry.
+priv fn sync_gallery_mirror(mut s: RootState) {
+    s.gallery.quality = match s.ide.gallery.quality {
+        .Preview => .Preview
+        .Standard => .Standard
+        .High => .High
+        .Ultra => .Ultra
+    }
+    s.gallery.backend = match s.ide.gallery.backend {
+        .Cpu => .Cpu
+        .Gpu => .Gpu
+        .Jit => .Jit
+        .Auto => .Auto
+    }
+    s.gallery.tone = match s.ide.gallery.tone {
+        .Neutral => .Neutral
+        .Reinhard => .Reinhard
+        .Aces => .Aces
+        .None => .None
+    }
+    s.gallery.res_index = if s.ide.gallery.res_w <= 480 { 0 }
+        else if s.ide.gallery.res_w <= 640 { 1 } else { 2 }
+    s.gallery.exposure = s.ide.gallery.exposure.to_f32()
+    s.gallery.contrast = s.ide.gallery.contrast.to_f32()
+    s.gallery.saturation = s.ide.gallery.saturation.to_f32()
+    s.gallery.vignette = s.ide.gallery.vignette.to_f32()
+    s.gallery.bloom = s.ide.gallery.bloom.to_f32()
+    if s.ide.gallery.selected is .Some(id) {
+        s.gallery.selected_id = id.clone()
+    }
+    s.gallery.query = s.ide.gallery.query.clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -276,22 +425,38 @@ priv fn editor_vm(s: RootState) -> EditorPaneState {
         tabs.push(EditorPaneTab {
             id: t.id
             title: t.title.clone()
-            dirty: t.rev != t.saved_rev
+            dirty: t.source != t.saved_source
         })
     }
     let diags: Vec<EditorPaneDiag> = []
     let lines: Vec<str> = []
+    let source = ""
+    let caret: u64 = 0
+    let anchor: u64 = 0
+    let caret_line: u64 = 0
     if active_ix(s) is .Some(i) {
+        source = s.ide.tabs[i].source.clone()
+        caret = s.ide.tabs[i].caret.offset
+        anchor = s.ide.tabs[i].caret.anchor
+        caret_line = s.ide.tabs[i].caret.line
         for d in s.ide.tabs[i].diagnostics {
+            // Squiggle range: the diagnostic offset plus the
+            // identifier that starts there.
+            let end = d.offset
+            while end < source.len() && is_ident_byte(source.byte(end)) {
+                end += 1
+            }
             diags.push(EditorPaneDiag {
                 severity: d.severity
                 line: d.line + 1
                 col: d.col + 1
                 message: d.message.clone()
                 has_fix: d.fix_label is .Some(_)
+                start: d.offset
+                end: if end > d.offset { end } else { d.offset + 1 }
             })
         }
-        for line in split_lines(s.ide.tabs[i].shadow_source) {
+        for line in split_lines(source) {
             lines.push(line.clone())
         }
     }
@@ -305,6 +470,27 @@ priv fn editor_vm(s: RootState) -> EditorPaneState {
                 detail: item.detail.clone()
                 kind: item.kind.clone()
             })
+        }
+    }
+    // Custom surface fields from the active tab's CustomTab (scroll,
+    // drag, goal column, hover anchor); source/caret come from the
+    // tab itself so the view is truthful even before a sync pass.
+    let scroll_line: u64 = 0
+    let viewport_lines: u64 = 40
+    let dragging = false
+    let goal_col: u64 = 0
+    let has_goal = false
+    let scroll_frac: f32 = 0.0
+    let hover_offset: Option<u64> = .None
+    for c in s.customs {
+        if c.id == s.ide.active {
+            scroll_line = c.state.scroll_line
+            viewport_lines = c.state.viewport_lines
+            dragging = c.state.dragging
+            goal_col = c.state.goal_col
+            has_goal = c.state.has_goal
+            scroll_frac = c.state.scroll_frac
+            hover_offset = c.hover_offset
         }
     }
     EditorPaneState {
@@ -323,11 +509,25 @@ priv fn editor_vm(s: RootState) -> EditorPaneState {
         find_count: s.ide.find.match_count
         find_index: s.ide.find.index
         source_lines: move lines
-        caret_line: 0
+        caret_line: caret_line
         signature: s.ide.signature.clone() ?? ""
         hover: s.ide.hover.clone() ?? ""
         completion: move completion
         completion_selected: completion_selected
+        use_custom: true
+        custom_source: source.clone()
+        custom_caret: caret
+        custom_anchor: anchor
+        custom_scroll_line: scroll_line
+        custom_viewport_lines: viewport_lines
+        custom_dragging: dragging
+        custom_goal_col: goal_col
+        custom_has_goal: has_goal
+        custom_scroll_frac: scroll_frac
+        custom_find: if s.ide.find.open {
+            custom_find_ranges(source, s.ide.find.query)
+        } else { [] }
+        custom_hover_offset: hover_offset
     }
 }
 
@@ -462,6 +662,7 @@ priv fn gallery_entries(s: RootState) -> Vec<ide_blood.gallery.Entry> {
             dots: dots
             seed: s.ide.gallery.seed
             image: image
+            plain: s.ide.gallery.source is .ExampleFiles
         })
     }
     entries
@@ -554,6 +755,9 @@ priv fn panels_vm(s: RootState) -> ide_blood.panels.Panels {
                 inspect_text: src.inspect_text.clone()
                 optimize_text: src.optimize_text.clone()
                 profile_rows: rows
+                hir_text: src.hir_text.clone()
+                bytecode_text: src.bytecode_text.clone()
+                opt_level: src.opt_level
             })
         }
     }
@@ -698,6 +902,10 @@ priv fn status_bar(s: RootState, mut v: ui.View<RootMsg>) {
 // ---------------------------------------------------------------------------
 
 priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
+    // Draw from a synced copy: state edits since the last pump
+    // (goto, find, format) must show in the custom surface now.
+    sync_customs(mut s)
+    sync_gallery_mirror(mut s)
     let root = v.style(ui.Style { bg: .Some(ide_blood.theme.bg_app()) })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         // Rune shortcuts (Ctrl arrives as cmd in pkg/ui on Linux;
@@ -758,7 +966,10 @@ priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
         v.scope("palette",
             |move m: ide_blood.state.PaletteMsg| -> RootMsg { .Ide(.Palette(move m)) },
             |mut pv| palette_view(s.ide.palette.clone(), mut pv))
-        file_picker_view(sidebar_vm(s), |move m: SidebarMsg| -> RootMsg { RootMsg.Sidebar(move m) }, mut v)
+        // Native dialog first (pump_seams); this in-app picker is
+        // the equal fallback overlay when no helper exists/fails.
+        ide_blood.dialog.picker_view(s.picker.clone(),
+            |move m: ide_blood.dialog.PickerMsg| -> RootMsg { RootMsg.Picker(move m) }, mut v)
         let settings_vm = SettingsVm {
             open: s.ide.chrome.settings_open
             accent: s.ide.chrome.accent
@@ -811,25 +1022,59 @@ priv fn on_editor(mut s: RootState, move m: EditorPaneMsg, mut cmds: ui.Cmds<Roo
         .FindReplaceCurrent => dispatch(mut s, .Find(.ReplaceCurrent), mut cmds)
         .FindReplaceAll => dispatch(mut s, .Find(.ReplaceAll), mut cmds)
         .FindClose => dispatch(mut s, .Find(.Close), mut cmds)
-        .MinimapJump(line) => {
-            // Map the 0-based line to a byte offset in the shadow.
-            if active_ix(s) is .Some(i) {
-                let shadow = s.ide.tabs[i].shadow_source.clone()
-                let offset: u64 = 0
-                let seen: u64 = 0
-                for k in 0..shadow.len() {
-                    if seen == line { break }
-                    if shadow.byte(k) == '\n' {
-                        seen += 1
-                        offset = k + 1
-                    }
-                }
-                dispatch(mut s, .Editor(.GotoOffset(offset)), mut cmds)
-            }
-        }
+        .MinimapJump(line) => dispatch(mut s, .Editor(.GotoLine(line)), mut cmds)
+        .Custom(msg) => on_custom_editor(mut s, move msg, mut cmds)
         .CompletionSelect(ix) => dispatch(mut s, .Editor(.CompletionSelect(ix)), mut cmds)
         .CompletionAccept => dispatch(mut s, .Editor(.CompletionAccept), mut cmds)
         .CompletionDismiss => dispatch(mut s, .Editor(.CompletionDismiss), mut cmds)
+    }
+}
+
+/// Custom-surface input: run `custom_apply` on the active tab's
+/// surface state and land the result in state — text as `Edited`
+/// (one undoable diff, debounce + engine sync), caret as
+/// `CaretMoved`/`SetSelection`, hover as `HoverAt` when the word
+/// under the pointer changes.
+priv fn on_custom_editor(mut s: RootState, move msg: CustomEditorMsg, mut cmds: ui.Cmds<RootMsg>) {
+    sync_customs(mut s)
+    let tab_id = s.ide.active
+    if tab_id == 0 { return }
+    let rev = if active_ix(s) is .Some(i) { s.ide.tabs[i].rev } else { 0 }
+    for i in 0..s.customs.len() {
+        if s.customs[i].id != tab_id { continue }
+        let result = custom_apply(s.customs[i].state.clone(), move msg)
+        s.customs[i].state = result.state.clone()
+        if result.text_changed {
+            dispatch(mut s, .Editor(.Edited(ide_blood.state.EditedMsg {
+                tab: tab_id
+                source: .Some(result.state.source.clone())
+                caret: .Some(result.state.caret)
+            })), mut cmds)
+        } else if result.caret_changed {
+            if result.state.anchor == result.state.caret {
+                dispatch(mut s, .Editor(.CaretMoved(ide_blood.state.CaretReq {
+                    tab: tab_id, rev: rev, offset: result.state.caret
+                })), mut cmds)
+            } else {
+                dispatch(mut s, .Editor(.SetSelection(ide_blood.state.SelectionMsg {
+                    anchor: result.state.anchor, offset: result.state.caret
+                })), mut cmds)
+            }
+        }
+        if result.hover_offset is .Some(off) {
+            let (lo, hi) = custom_word_at(result.state.source, off)
+            let word = str_range(result.state.source, lo, hi)
+            s.customs[i].hover_offset = .Some(off)
+            if word != s.customs[i].hover_word {
+                s.customs[i].hover_word = word.clone()
+                if word != "" {
+                    dispatch(mut s, .Editor(.HoverAt(ide_blood.state.CaretReq {
+                        tab: tab_id, rev: rev, offset: off
+                    })), mut cmds)
+                }
+            }
+        }
+        return
     }
 }
 
@@ -921,6 +1166,33 @@ priv fn on_gallery(mut s: RootState, move m: ide_blood.gallery.GalleryMsg, mut c
         }
         .OpenSelected => {}
         .RenderSelected => {}
+        .SetQuality(q) => dispatch(mut s, .Gallery(.SetQuality(match q {
+            .Preview => .Preview
+            .Standard => .Standard
+            .High => .High
+            .Ultra => .Ultra
+        })), mut cmds)
+        .SetBackend(b) => dispatch(mut s, .Gallery(.SetBackend(match b {
+            .Cpu => .Cpu
+            .Gpu => .Gpu
+            .Jit => .Jit
+            .Auto => .Auto
+        })), mut cmds)
+        .SetResolution(ix) => {
+            let (w, h) = ide_blood.gallery.resolution_at(ix)
+            dispatch(mut s, .Gallery(.SetResolution(ide_blood.state.ResolutionMsg {
+                w: w, h: h
+            })), mut cmds)
+        }
+        .SetTone(t) => dispatch(mut s, .Gallery(.SetTone(match t {
+            .Neutral => .Neutral
+            .Reinhard => .Reinhard
+            .Aces => .Aces
+            .None => .None
+        })), mut cmds)
+        .SetGrade { name, value } => dispatch(mut s, .Gallery(.SetGrade(
+            ide_blood.state.GradeMsg { name: name, value: value.to_f64() }
+        )), mut cmds)
     }
     match move action {
         .None => {}
@@ -989,6 +1261,15 @@ priv fn on_settings(mut s: RootState, move m: SettingsMsg, mut cmds: ui.Cmds<Roo
     }
 }
 
+priv fn on_picker(mut s: RootState, move m: ide_blood.dialog.PickerMsg, mut cmds: ui.Cmds<RootMsg>) {
+    let _ = cmds
+    // Pure transition here; Fs refresh + the picked-path action are
+    // drained by pump_seams (this update has no caps).
+    if s.picker.apply_pure(move m) is .Some(action) {
+        s.picker_action = .Some(move action)
+    }
+}
+
 /// `ui.app.Runner` update shape: `|mut S, move Msg, mut ui.Cmds<Msg>| -> ()`.
 priv fn on(mut s: RootState, move msg: RootMsg, mut cmds: ui.Cmds<RootMsg>) {
     match move msg {
@@ -999,6 +1280,7 @@ priv fn on(mut s: RootState, move msg: RootMsg, mut cmds: ui.Cmds<RootMsg>) {
         .Gallery(m) => on_gallery(mut s, move m, mut cmds)
         .Panels(e) => on_panels(mut s, move e, mut cmds)
         .Settings(m) => on_settings(mut s, m, mut cmds)
+        .Picker(m) => on_picker(mut s, move m, mut cmds)
         .Tick => dispatch(mut s, .Tick, mut cmds)
     }
 }
@@ -1020,6 +1302,15 @@ priv enum JobKind {
     ExportSeq
     UiSync
     Palettes
+    /// Raw HTTP MCP request forwarded to the main engine client;
+    /// the response line goes back through `HttpMcpServer.respond`.
+    Forward
+    /// Raw HTTP MCP notification; no response expected.
+    Notify
+    /// After a mutating Forward: ide_status + get_source refresh.
+    McpRefresh
+    /// `--script --dump-source`: get_source written to a file.
+    DumpSource
 }
 
 /// One predetermined MCP call inside a job. `tag` names the step for
@@ -1032,6 +1323,10 @@ priv struct ToolCall {
     aux: str = ""
     aux_u64: u64 = 0
     aux_f64: f64 = 0.0
+    /// Tool failure records an empty result and the job continues
+    /// (inspect_ir/bytecode_info on a broken program must not lose
+    /// the preview that already rendered).
+    optional: bool = false
 }
 
 priv struct Job {
@@ -1043,6 +1338,11 @@ priv struct Job {
     sent: bool = false
     /// Source text fetched/synced during this job (get_source/set_source).
     source: str = ""
+    /// Forward/Notify: HTTP connection id + raw JSON-RPC body.
+    forward_id: u64 = 0
+    raw: str = ""
+    /// DumpSource: file the get_source text is written to.
+    dump_path: str = ""
 }
 
 priv struct SyncedParam {
@@ -1070,6 +1370,8 @@ priv struct ClientSlot {
     palette_known: bool = false
     profile: str = ""
     profile_known: bool = false
+    /// Last `set_grade` snapshot key synced to this client.
+    grade_key: str = ""
     params: Vec<SyncedParam> = []
 }
 
@@ -1080,12 +1382,21 @@ priv struct Engine {
     /// Thumb entry ids queued/rendered for the current generation.
     thumb_queued: Vec<str> = []
     thumb_generation: u64 = 0
+    /// Generation whose thumbnails were streamed to the catalog queue.
+    thumb_streamed_gen: u64 = 0
     quit: bool = false
-    edit_gap_warned: bool = false
     play_start_ns: u64 = 0
     play_start_frame: u64 = 0
     was_playing: bool = false
     ui_sync_rev: u64 = 0
+    /// Native file dialog child + the request it serves (fallback
+    /// picker opens from the request when the helper fails).
+    dialog: Option<ide_blood.dialog.DialogJob> = .None
+    dialog_req: Option<ide_blood.dialog.DialogRequest> = .None
+    /// Loopback HTTP MCP server (palette mcp-start), when running.
+    http: Option<ide_blood.http_mcp.HttpMcpServer> = .None
+    http_token: str = ""
+    dump_done: bool = false
 }
 
 priv fn engine_program() -> str needs { std.sys.Env } {
@@ -1117,9 +1428,9 @@ priv fn obj3(k1: str, v1: std.json.Value, k2: str, v2: std.json.Value, k3: str, 
     std.json.ObjectBuilder.finish(move o)
 }
 
-priv fn shadow_of(s: RootState, tab: u64) -> str {
+priv fn source_of(s: RootState, tab: u64) -> str {
     if s.ide.tab_ix(tab) is .Some(i) {
-        s.ide.tabs[i].shadow_source.clone()
+        s.ide.tabs[i].source.clone()
     } else {
         ""
     }
@@ -1203,8 +1514,8 @@ priv fn parse_params(v: std.json.Value) -> Vec<ide_blood.state.ParamState> {
 
 priv fn parse_info(meta: std.json.Value) -> Option<ide_blood.state.ProgramInfo> {
     // `meta` is render_preview structuredContent; program summary is
-    // nested under "program". IR/inspect/optimize text and bytecode
-    // counts are not exposed by MCP — left empty/0, never invented.
+    // nested under "program". IR/HIR/optimize/bytecode fields merge
+    // in from the inspect_ir + bytecode_info results in finish_job.
     let prog = json_field(meta, "program") ?? empty_obj()
     if json_str(prog, "name") == "" && json_u64(prog, "width") == 0 {
         return .None
@@ -1341,7 +1652,7 @@ priv fn parse_palettes(v: std.json.Value) -> Vec<PaletteDots> {
     move out
 }
 
-/// Outline from the shadow source: top-level declarations the sidebar
+/// Outline from the tab source: top-level declarations the sidebar
 /// lists (scene/layer/fn/param/palette/material/struct), Rune-shaped.
 priv fn outline_of(source: str) -> Vec<ide_blood.state.OutlineSymbol> {
     let out: Vec<ide_blood.state.OutlineSymbol> = []
@@ -1384,13 +1695,12 @@ priv fn outline_of(source: str) -> Vec<ide_blood.state.OutlineSymbol> {
     move out
 }
 
-// --- Client-side completion / hover / signature (from shadow source) ---
+// --- Client-side completion / hover / signature (from tab source) ---
 // The MCP server has no completion tool; Rune computes these from its
-// analysis. Here they are computed from the shadow source + reflected
+// analysis. Here they are computed from the tab source + reflected
 // params + a keyword/builtin table (src/compiler/types.rs KEYWORDS,
-// script BUILTIN_SIGS subset). Caret offsets come from state requests;
-// the editor pane cannot report its caret yet, so Ctrl+Space completes
-// at the end of the shadow source.
+// script BUILTIN_SIGS subset). Caret offsets come from the custom
+// editor surface, so completion/hover/signature track the real caret.
 
 priv const COMPLETION_WORDS: [str; 49] = [
     "scene", "layer", "fn", "pub", "param", "const", "material",
@@ -1413,8 +1723,8 @@ priv fn word_at(source: str, offset: u64) -> (u64, str) {
 }
 
 priv fn local_complete(s: RootState, req: ide_blood.state.CaretReq) -> ide_blood.state.EngineEvent {
-    let shadow = shadow_of(s, req.tab)
-    let (start, prefix) = word_at(shadow, req.offset)
+    let source = source_of(s, req.tab)
+    let (start, prefix) = word_at(source, req.offset)
     let items: Vec<ide_blood.state.CompletionItem> = []
     if s.ide.tab_ix(req.tab) is .Some(i) {
         for p in s.ide.tabs[i].params {
@@ -1423,6 +1733,7 @@ priv fn local_complete(s: RootState, req: ide_blood.state.CaretReq) -> ide_blood
                     label: p.name.clone()
                     detail: "param = ${p.value}"
                     kind: "param"
+                    insert: p.name.clone()
                 })
             }
         }
@@ -1432,6 +1743,7 @@ priv fn local_complete(s: RootState, req: ide_blood.state.CaretReq) -> ide_blood
                     label: sym.name.clone()
                     detail: sym.kind.clone()
                     kind: sym.kind.clone()
+                    insert: sym.name.clone()
                 })
             }
         }
@@ -1442,6 +1754,7 @@ priv fn local_complete(s: RootState, req: ide_blood.state.CaretReq) -> ide_blood
                 label: word.clone()
                 detail: "PrismScript"
                 kind: "keyword"
+                insert: word.clone()
             })
         }
     }
@@ -1474,21 +1787,22 @@ priv fn builtin_doc(word: str) -> str {
 }
 
 priv fn local_hover(s: RootState, req: ide_blood.state.CaretReq, signature: bool) -> ide_blood.state.EngineEvent {
-    let shadow = shadow_of(s, req.tab)
+    let source = source_of(s, req.tab)
     let text: Option<str> = .None
     if signature {
         // Scan back for `ident(` before the caret.
-        let i = if req.offset > shadow.len() { shadow.len() } else { req.offset }
-        while i > 0 && shadow.byte(i - 1) != '(' && shadow.byte(i - 1) != '\n' {
+        let i = if req.offset > source.len() { source.len() } else { req.offset }
+        while i > 0 && source.byte(i - 1) != '(' && source.byte(i - 1) != '\n' {
             i -= 1
         }
-        if i > 0 && shadow.byte(i - 1) == '(' {
-            let (_, word) = word_at(shadow, i - 1)
+        if i > 0 && source.byte(i - 1) == '(' {
+            let (_, word) = word_at(source, i - 1)
             let doc = builtin_doc(word)
             if doc != "" { text = .Some(doc) }
         }
     } else {
-        let (_, word) = word_at(shadow, req.offset)
+        let (lo, hi) = custom_word_at(source, req.offset)
+        let word = str_range(source, lo, hi)
         if s.ide.tab_ix(req.tab) is .Some(ix) {
             for p in s.ide.tabs[ix].params {
                 if p.name == word {
@@ -1558,15 +1872,122 @@ priv fn send_log(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootSta
 // --- Job action building: EngineRequest -> MCP tool sequence ---
 
 priv fn sync_action(s: RootState, doc_source: str, tab: u64, mut job: Job) {
-    // set_source only when the shadow is known and differs from what
-    // the server document already holds.
-    let shadow = shadow_of(s, tab)
-    if shadow != "" && shadow != doc_source {
-        job.source = shadow.clone()
+    // set_source whenever the tab text differs from what the server
+    // document already holds — including empty text, which is a
+    // real document state now that Tab.source is the truth.
+    let source = source_of(s, tab)
+    if source != doc_source {
+        job.source = source.clone()
         job.actions.push(ToolCall {
             tag: "sync"
             name: "set_source"
-            args: obj1("source", str_value(shadow))
+            args: obj1("source", str_value(source))
+        })
+    }
+}
+
+/// Grade snapshot -> `set_grade` args + the sync key that decides
+/// whether the catalog client already holds this grade.
+priv fn grade_tone_name(t: ide_blood.state.Tone) -> str {
+    match t {
+        .Neutral => "neutral"
+        .Reinhard => "reinhard"
+        .Aces => "aces"
+        .None => "none"
+    }
+}
+
+priv fn grade_quality_name(q: ide_blood.state.Quality) -> str {
+    match q {
+        .Preview => "preview"
+        .Standard => "standard"
+        .High => "high"
+        .Ultra => "ultra"
+    }
+}
+
+priv fn grade_key(g: ide_blood.state.GradeSettings, samples: u64) -> str {
+    "${g.exposure}/${g.contrast}/${g.saturation}/${g.vignette}/${g.bloom}/${grade_tone_name(g.tone)}/${grade_quality_name(g.quality)}/${samples}"
+}
+
+priv fn grade_args(g: ide_blood.state.GradeSettings, samples: u64) -> std.json.Value {
+    let o: std.json.ObjectBuilder = std.json.object()
+    o.push("exposure", f64_value(g.exposure))
+    o.push("contrast", f64_value(g.contrast))
+    o.push("saturation", f64_value(g.saturation))
+    o.push("vignette", f64_value(g.vignette))
+    o.push("bloom", f64_value(g.bloom))
+    o.push("tone", str_value(grade_tone_name(g.tone)))
+    o.push("quality", str_value(grade_quality_name(g.quality)))
+    o.push("samples", u64_value(samples))
+    std.json.ObjectBuilder.finish(move o)
+}
+
+/// Catalog render prelude shared by thumbnails and detail: open the
+/// entry, then sync seed/palette/profile/backend/grade deltas from
+/// the request's grade snapshot (plain example entries grade exactly
+/// like generator entries — the snapshot rides every request).
+priv fn catalog_prelude(mut eng: Engine, catalog: bool, entry_id: str,
+        g: ide_blood.state.GradeSettings, samples: u64, mut job: Job) {
+    let slot_title = if catalog { eng.catalog.doc_title.clone() } else { eng.main.doc_title.clone() }
+    if slot_title != "${entry_id}.pf" {
+        job.actions.push(ToolCall {
+            tag: "open"
+            name: "open_example"
+            args: obj1("name", str_value(entry_id))
+            aux: entry_id.clone()
+        })
+    }
+    let backend = backend_name(g.backend)
+    if backend != (if catalog { eng.catalog.backend } else { eng.main.backend }) {
+        job.actions.push(ToolCall {
+            tag: "backend"
+            name: "set_backend"
+            args: obj1("backend", str_value(backend))
+            aux: backend
+        })
+    }
+    if !(if catalog { eng.catalog.seed_known } else { eng.main.seed_known })
+        || (if catalog { eng.catalog.seed } else { eng.main.seed }) != g.seed {
+        job.actions.push(ToolCall {
+            tag: "seed"
+            name: "set_seed"
+            args: obj1("seed", u64_value(g.seed))
+            aux_u64: g.seed
+        })
+    }
+    let palette_known = if catalog { eng.catalog.palette_known } else { eng.main.palette_known }
+    let palette_cur = if catalog { eng.catalog.palette.clone() } else { eng.main.palette.clone() }
+    if !palette_known || palette_cur != g.palette {
+        job.actions.push(ToolCall {
+            tag: "palette"
+            name: "set_palette"
+            args: obj1("palette", if g.palette == "" {
+                std.json.Value.Null
+            } else { str_value(g.palette) })
+            aux: g.palette.clone()
+        })
+    }
+    let profile_known = if catalog { eng.catalog.profile_known } else { eng.main.profile_known }
+    let profile_cur = if catalog { eng.catalog.profile.clone() } else { eng.main.profile.clone() }
+    let profile_want = g.profile.clone() ?? ""
+    if !profile_known || profile_cur != profile_want {
+        job.actions.push(ToolCall {
+            tag: "profile"
+            name: "set_profile"
+            args: obj1("profile", if profile_want == "" {
+                std.json.Value.Null
+            } else { str_value(profile_want) })
+            aux: profile_want.clone()
+        })
+    }
+    let key = grade_key(g, samples)
+    if key != (if catalog { eng.catalog.grade_key } else { eng.main.grade_key }) {
+        job.actions.push(ToolCall {
+            tag: "grade"
+            name: "set_grade"
+            args: grade_args(g, samples)
+            aux: key
         })
     }
 }
@@ -1600,6 +2021,14 @@ priv fn build_actions(s: RootState, mut eng: Engine, catalog: bool, mut job: Job
                 args: obj3("width", u64_value(r.w), "height", u64_value(r.h), "frame", u64_value(r.frame))
             })
             job.actions.push(ToolCall { tag: "params", name: "list_params", args: empty_obj() })
+            // IR panel data from the same document state; optional so
+            // a compile error keeps the preview/diagnostics path.
+            job.actions.push(ToolCall {
+                tag: "inspect", name: "inspect_ir", args: empty_obj(), optional: true
+            })
+            job.actions.push(ToolCall {
+                tag: "bytecode", name: "bytecode_info", args: empty_obj(), optional: true
+            })
         }
         .CatalogList(source) => {
             if source is .GeneratorExamples {
@@ -1609,67 +2038,23 @@ priv fn build_actions(s: RootState, mut eng: Engine, catalog: bool, mut job: Job
             }
         }
         .CatalogThumb(r) => {
-            if (if catalog { eng.catalog.doc_title } else { eng.main.doc_title }) != "${r.entry_id}.pf" {
-                job.actions.push(ToolCall {
-                    tag: "open"
-                    name: "open_example"
-                    args: obj1("name", str_value(r.entry_id))
-                    aux: r.entry_id.clone()
-                })
-            }
-            if !(if catalog { eng.catalog.seed_known } else { eng.main.seed_known }) || (if catalog { eng.catalog.seed } else { eng.main.seed }) != s.ide.gallery.seed {
-                job.actions.push(ToolCall {
-                    tag: "seed"
-                    name: "set_seed"
-                    args: obj1("seed", u64_value(s.ide.gallery.seed))
-                    aux_u64: s.ide.gallery.seed
-                })
-            }
+            // Thumbnails cap supersampling at 4x (quality still
+            // drives their pixel size via state thumb_size); the
+            // detail preview renders at the full grade samples.
+            let samples = if r.grade.samples > 4 { 4 } else { r.grade.samples }
+            catalog_prelude(mut eng, catalog, r.entry_id.clone(), r.grade.clone(), samples, mut job)
             job.actions.push(ToolCall {
                 tag: "render"
                 name: "render_preview"
                 args: obj2("width", u64_value(r.w), "height", u64_value(r.h))
             })
         }
-        .CatalogRender(id) => {
-            if (if catalog { eng.catalog.doc_title } else { eng.main.doc_title }) != "${id}.pf" {
-                job.actions.push(ToolCall {
-                    tag: "open"
-                    name: "open_example"
-                    args: obj1("name", str_value(id))
-                    aux: id.clone()
-                })
-            }
-            if !(if catalog { eng.catalog.seed_known } else { eng.main.seed_known }) || (if catalog { eng.catalog.seed } else { eng.main.seed }) != s.ide.gallery.seed {
-                job.actions.push(ToolCall {
-                    tag: "seed"
-                    name: "set_seed"
-                    args: obj1("seed", u64_value(s.ide.gallery.seed))
-                    aux_u64: s.ide.gallery.seed
-                })
-            }
-            if s.ide.gallery.palette != "" && (!(if catalog { eng.catalog.palette_known } else { eng.main.palette_known }) || (if catalog { eng.catalog.palette } else { eng.main.palette }) != s.ide.gallery.palette) {
-                job.actions.push(ToolCall {
-                    tag: "palette"
-                    name: "set_palette"
-                    args: obj1("palette", str_value(s.ide.gallery.palette))
-                    aux: s.ide.gallery.palette.clone()
-                })
-            }
-            if s.ide.gallery.profile is .Some(profile) {
-                if !(if catalog { eng.catalog.profile_known } else { eng.main.profile_known }) || (if catalog { eng.catalog.profile } else { eng.main.profile }) != profile {
-                    job.actions.push(ToolCall {
-                        tag: "profile"
-                        name: "set_profile"
-                        args: obj1("profile", str_value(profile))
-                        aux: profile.clone()
-                    })
-                }
-            }
+        .CatalogRender(r) => {
+            catalog_prelude(mut eng, catalog, r.entry_id.clone(), r.grade.clone(), r.grade.samples, mut job)
             job.actions.push(ToolCall {
                 tag: "render"
                 name: "render_preview"
-                args: obj2("width", u64_value(640), "height", u64_value(360))
+                args: obj2("width", u64_value(r.w), "height", u64_value(r.h))
             })
         }
         .EntrySource(id) => {
@@ -1711,6 +2096,7 @@ priv fn build_actions(s: RootState, mut eng: Engine, catalog: bool, mut job: Job
             })
         }
         .UiSync(r) => {
+            sync_action(s, if catalog { eng.catalog.doc_source.clone() } else { eng.main.doc_source.clone() }, r.tab, mut job)
             let backend = backend_name(r.backend)
             if backend != (if catalog { eng.catalog.backend } else { eng.main.backend }) {
                 job.actions.push(ToolCall {
@@ -1769,6 +2155,19 @@ priv fn build_actions(s: RootState, mut eng: Engine, catalog: bool, mut job: Job
     if job.kind is .Palettes {
         job.actions.push(ToolCall { tag: "palettes", name: "list_palettes", args: empty_obj() })
     }
+    if job.kind is .McpRefresh {
+        job.actions = [
+            ToolCall { tag: "status", name: "ide_status", args: empty_obj() },
+            ToolCall { tag: "source", name: "get_source", args: empty_obj() },
+        ]
+        job.results = []
+    }
+    if job.kind is .DumpSource {
+        job.actions = [
+            ToolCall { tag: "source", name: "get_source", args: empty_obj() },
+        ]
+        job.results = []
+    }
     if job.kind is .Hello && (if catalog { eng.catalog.doc_title } else { eng.main.doc_title }) == "catalog" {
         // Catalog client handshake: initialize only, no document fetch.
         job.actions = [ToolCall { tag: "init", name: "initialize", args: empty_obj() }]
@@ -1817,6 +2216,8 @@ priv fn mark_synced(mut slot: ClientSlot, mut job: Job, call: ToolCall, result: 
     } else if call.tag == "profile" {
         slot.profile = call.aux.clone()
         slot.profile_known = true
+    } else if call.tag == "grade" {
+        slot.grade_key = call.aux.clone()
     } else if call.tag == "param" {
         let replaced = false
         for i in 0..slot.params.len() {
@@ -1831,23 +2232,37 @@ priv fn mark_synced(mut slot: ClientSlot, mut job: Job, call: ToolCall, result: 
     }
 }
 
-/// Open (or re-open) a fetched source as a tab and make it active.
-/// Dedup by title in state activates an existing tab instead; then
-/// its shadow is refreshed directly (doc-layer seam).
-priv fn open_source_tab(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, title: str, source: str) needs { ui.WindowHost } {
+/// Open (or re-open) a fetched source as a tab. Dedup by title:
+/// an existing untitled tab adopts the fetched text as its truth
+/// (clean, caret clamped by the next sync). `switch_workspace` is
+/// false for the engine Hello document and MCP refreshes, so the
+/// gallery scene is never yanked into the script workspace; a
+/// pinned scene tab is never replaced by the Hello document.
+priv fn open_source_tab(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, title: str, source: str, switch_workspace: bool) needs { ui.WindowHost } {
+    if s.pin_scene && !switch_workspace {
+        return
+    }
     for i in 0..s.ide.tabs.len() {
         if s.ide.tabs[i].title == title && s.ide.tabs[i].path is .None {
-            s.ide.tabs[i].shadow_source = source.clone()
+            if s.ide.tabs[i].source != source {
+                s.ide.tabs[i].source = source.clone()
+                s.ide.tabs[i].saved_source = source.clone()
+                s.ide.tabs[i].rev += 1
+            }
             let id = s.ide.tabs[i].id
             send_msg(mut runner, mut s, .Ide(.Tab(.Activate(id))))
-            send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Script))))
+            if switch_workspace {
+                send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Script))))
+            }
             return
         }
     }
     let id = s.ide.next_tab_id
-    if make_tab(id, title, .None, source.clone(), source) is .Some(tab) {
+    if make_tab(id, title, .None, source.clone()) is .Some(tab) {
         send_msg(mut runner, mut s, .Ide(.Tab(.Opened(move tab))))
-        send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Script))))
+        if switch_workspace {
+            send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Script))))
+        }
     } else {
         send_log(mut runner, mut s, "could not create editor document for ${title}")
     }
@@ -1855,7 +2270,7 @@ priv fn open_source_tab(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: 
 
 /// A job finished (all actions answered, or `error` from the failed
 /// action). Translate results into EngineEvents / tab opens / uploads.
-priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move job: Job, error: Option<str>) needs { ui.WindowHost, std.sys.Process } {
+priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move job: Job, error: Option<str>) needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Fs } {
     match job.kind {
         .Hello => {
             if error is .Some(message) {
@@ -1876,7 +2291,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
             }))
             if protocol_ok && job.source != "" {
                 let title = if eng.main.doc_title == "" { "warp.pf" } else { eng.main.doc_title.clone() }
-                open_source_tab(mut runner, mut s, title, job.source.clone())
+                open_source_tab(mut runner, mut s, title, job.source.clone(), false)
             }
         }
         .Analyze => {
@@ -1893,7 +2308,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     diagnostics: parse_diags(diag)
                     lint: parse_lint(diag)
                     params: parse_params(params)
-                    outline: outline_of(shadow_of(s, r.tab))
+                    outline: outline_of(source_of(s, r.tab))
                 }))
             }
         }
@@ -1927,6 +2342,29 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     }))
                     return
                 }
+                let info = parse_info(meta)
+                if info is .Some(merged) {
+                    // IR/HIR/optimize/bytecode from inspect_ir +
+                    // bytecode_info (optional actions: empty when
+                    // the program does not compile).
+                    let inspect = tool_structured(result_by_tag(job, "inspect") ?? empty_obj())
+                    let bytecode = tool_structured(result_by_tag(job, "bytecode") ?? empty_obj())
+                    let hir = json_field(inspect, "hir") ?? empty_obj()
+                    let optimize = json_field(inspect, "optimize") ?? empty_obj()
+                    merged.ir_text = json_str(inspect, "ir_text")
+                    merged.hir_text = json_str(hir, "text")
+                    merged.inspect_text = json_str(inspect, "inspect_text")
+                    merged.optimize_text = json_str(optimize, "text")
+                    merged.opt_level = json_u64(inspect, "opt_level")
+                    merged.instructions = json_u64(inspect, "instructions")
+                    merged.registers = json_u64(inspect, "registers")
+                    merged.bytecode_bytes = json_u64(inspect, "bytecode_bytes")
+                    merged.bytecode_text = json_str(bytecode, "text")
+                    if merged.bytecode_bytes == 0 {
+                        merged.bytecode_bytes = json_u64(bytecode, "bytes")
+                    }
+                    info = .Some(merged)
+                }
                 send_event(mut runner, mut s, .RenderDone(ide_blood.state.RenderDone {
                     tab: r.tab
                     seq: r.seq
@@ -1934,7 +2372,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     image: image
                     image_w: w
                     image_h: h
-                    info: parse_info(meta)
+                    info: info
                     params: parse_params(params)
                     diagnostics: parse_diags(diag)
                     lint: parse_lint(diag)
@@ -1954,20 +2392,19 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                 for t in s.ide.gallery.thumbs {
                     release_image(mut runner, t.image)
                 }
-                let ids: Vec<str> = []
-                for e in entries { ids.push(e.id.clone()) }
+                let first_id = if entries.len() > 0 { entries[0].id.clone() } else { "" }
                 send_event(mut runner, mut s, .CatalogDone(ide_blood.state.CatalogDone {
                     source: source
                     entries: move entries
                 }))
-                // Stream every thumbnail on the catalog client
-                // (deduped per generation in route_job).
-                let generation = s.ide.gallery.generation
-                for id in ids {
-                    route_job(mut eng, mut s, mut runner, .CatalogThumb(ide_blood.state.ThumbReq {
-                        entry_id: id.clone()
-                        generation: generation
-                    }))
+                // Gallery scenes select the first entry so the
+                // detail preview (and its grade) is on screen;
+                // thumbnails stream from pump_engine after the
+                // detail job is queued, never ahead of it.
+                if s.scene_select_first && first_id != ""
+                    && s.ide.gallery.selected is .None {
+                    send_msg(mut runner, mut s, .Ide(.Gallery(.Select(first_id.clone()))))
+                    s.gallery.selected_id = first_id.clone()
                 }
             }
         }
@@ -1987,7 +2424,8 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
             }
         }
         .Detail => {
-            if job.req.clone() is .CatalogRender(id) {
+            if job.req.clone() is .CatalogRender(req) {
+                let id = req.entry_id.clone()
                 if error is .Some(message) {
                     send_event(mut runner, mut s, .DetailDone(ide_blood.state.DetailDone {
                         entry_id: id
@@ -2012,8 +2450,15 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                 send_log(mut runner, mut s, "open example failed: ${message}")
                 return
             }
+            // State parks the source in pending_entry_source; the
+            // seam drain constructs the tab (doc/pane are main's).
+            let entry_id = if job.req.clone() is .EntrySource(id) { id } else { "" }
             let title = if eng.main.doc_title == "" { "example.pf" } else { eng.main.doc_title.clone() }
-            open_source_tab(mut runner, mut s, title, job.source.clone())
+            send_event(mut runner, mut s, .EntrySource(ide_blood.state.EntrySourceDone {
+                entry_id: entry_id
+                title: title
+                source: job.source.clone()
+            }))
         }
         .Format => {
             if error is .Some(message) {
@@ -2073,7 +2518,50 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
             let structured = tool_structured(result_by_tag(job, "palettes") ?? empty_obj())
             s.dots = parse_palettes(structured)
         }
+        .Forward => {
+            // Response line was already returned over HTTP by the
+            // pump; a mutating call refreshes the visible document.
+            if error is .None && forward_mutates(job.raw) {
+                eng.main.queue.push(Job { kind: .McpRefresh, req: .Hello })
+            }
+        }
+        .Notify => {}
+        .McpRefresh => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "mcp refresh failed: ${message}")
+                return
+            }
+            if job.source != "" {
+                let title = if eng.main.doc_title == "" { "warp.pf" } else { eng.main.doc_title.clone() }
+                open_source_tab(mut runner, mut s, title, job.source.clone(), false)
+                send_msg(mut runner, mut s, .Ide(.Preview(.RenderNow)))
+            }
+        }
+        .DumpSource => {
+            if error is .Some(message) {
+                send_log(mut runner, mut s, "dump-source failed: ${message}")
+            } else if write_text_file(job.dump_path.clone(), job.source.clone()) {
+                eng.dump_done = true
+            } else {
+                send_log(mut runner, mut s, "could not write ${job.dump_path}")
+            }
+        }
     }
+}
+
+/// Does a forwarded JSON-RPC body mutate the document/settings?
+/// Those calls refresh the visible tab after they land.
+priv fn forward_mutates(body: str) -> bool {
+    let names: [str; 14] = [
+        "set_source", "apply_patch", "insert_text", "open_example",
+        "open_file", "new_scene", "format_source", "set_param",
+        "set_seed", "set_palette", "set_profile", "set_grade",
+        "set_backend", "set_resolution",
+    ]
+    for name in names {
+        if body.contains(name) { return true }
+    }
+    false
 }
 
 // --- Routing: outbox requests -> client queues / local answers ---
@@ -2082,7 +2570,7 @@ priv fn queue_job(mut slot: ClientSlot, kind: JobKind, move req: ide_blood.state
     slot.queue.push(Job { kind: kind.clone(), req: move req })
 }
 
-priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move req: ide_blood.state.EngineRequest) needs { ui.WindowHost, std.sys.Process } {
+priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move req: ide_blood.state.EngineRequest) needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Env, std.sys.Stdio } {
     match move req {
         .Hello => {
             let already = eng.main.current is .Some(j) && j.kind is .Hello
@@ -2116,14 +2604,19 @@ priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
                 queue_job(mut eng.catalog, .Thumb, .CatalogThumb(r))
             }
         }
-        .CatalogRender(id) => {
-            // Latest-wins detail: drop queued detail renders.
+        .CatalogRender(req) => {
+            // Latest-wins detail: drop queued detail renders and
+            // stale-generation thumbnails ahead of it.
             let kept: Vec<Job> = []
             for q in eng.catalog.queue {
-                if !(q.kind is .Detail) { kept.push(q.clone()) }
+                let stale_thumb = q.kind is .Thumb
+                    && (if q.req.clone() is .CatalogThumb(t) {
+                        t.generation != s.ide.gallery.generation
+                    } else { false })
+                if !(q.kind is .Detail) && !stale_thumb { kept.push(q.clone()) }
             }
             eng.catalog.queue = move kept
-            queue_job(mut eng.catalog, .Detail, .CatalogRender(id))
+            queue_job(mut eng.catalog, .Detail, .CatalogRender(req))
         }
         .EntrySource(id) => queue_job(mut eng.main, .EntrySource, .EntrySource(id))
         .Complete(r) => send_event(mut runner, mut s, local_complete(s, r))
@@ -2141,15 +2634,8 @@ priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
             eng.main.queue = move kept
             queue_job(mut eng.main, .UiSync, .UiSync(r))
         }
-        .McpStart(port) => {
-            // No HTTP MCP server in the Blood IDE; the stdio proxy
-            // (`--mcp`) is the honest equivalent. Never fake a port.
-            send_event(mut runner, mut s, .McpLabel("MCP stdio proxy: prismforge-ide-blood --mcp"))
-            send_log(mut runner, mut s, "MCP HTTP on port ${port} is not available in the Blood IDE; use --mcp (stdio)")
-        }
-        .McpStop => {
-            send_event(mut runner, mut s, .McpLabel("MCP off"))
-        }
+        .McpStart(port) => start_http(mut eng, mut s, mut runner, port)
+        .McpStop => stop_http(mut eng, mut s, mut runner)
         .Restart => {
             // Swap fresh slots in rather than assign over the old
             // ones: assignment would drop the linear clients seated
@@ -2165,6 +2651,114 @@ priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
         }
         .Shutdown => {
             eng.quit = true
+        }
+    }
+}
+
+/// Start the loopback HTTP MCP server (palette mcp-start). The
+/// token comes from $PRISMFORGE_MCP_TOKEN or fresh OS randomness;
+/// it is printed once and shown in the status label, never returned
+/// from a tool.
+priv fn start_http(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, port: u64)
+    needs { ui.WindowHost, std.sys.Net, std.sys.Random, std.sys.Env, std.sys.Stdio }
+{
+    if eng.http is .Some(_) {
+        send_log(mut runner, mut s, "MCP HTTP already running")
+        return
+    }
+    let token = ide_blood.http_mcp.token_from_env() ?? (try {
+        ide_blood.http_mcp.generate_token()?
+    } catch {
+        std.os.Errno { .. } => ""
+    })
+    if token == "" {
+        send_log(mut runner, mut s, "MCP HTTP failed: no session token")
+        return
+    }
+    let server = try {
+        ide_blood.http_mcp.HttpMcpServer.start(port.to_u16(), token.clone())?
+    } catch {
+        std.sys.IoError { .. } => {
+            send_log(mut runner, mut s, "MCP HTTP failed: could not bind 127.0.0.1:${port}")
+            return
+        },
+        ide_blood.http_mcp.BadToken { .. } => {
+            send_log(mut runner, mut s, "MCP HTTP failed: empty session token")
+            return
+        },
+    }
+    let url = server.url()
+    eng.http_token = token.clone()
+    let old = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(
+        mut eng.http, .Some(move server))
+    if move old is .Some(old_server) {
+        ide_blood.http_mcp.HttpMcpServer.stop(move old_server)
+    }
+    let _ = print_out("url: ${url}\ntoken: ${token}\n")
+    send_event(mut runner, mut s, .McpLabel("MCP http: ${url}"))
+    send_log(mut runner, mut s, "MCP HTTP listening on ${url}")
+}
+
+priv fn stop_http(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>)
+    needs { ui.WindowHost, std.sys.Net }
+{
+    let taken = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(mut eng.http, .None)
+    if move taken is .Some(server) {
+        ide_blood.http_mcp.HttpMcpServer.stop(move server)
+    }
+    eng.http_token = ""
+    send_event(mut runner, mut s, .McpLabel("MCP off"))
+    send_log(mut runner, mut s, "MCP HTTP stopped")
+}
+
+/// Answer a forwarded HTTP request through the server, if it is
+/// still running.
+priv fn http_respond(mut eng: Engine, id: u64, body: str) needs { std.sys.Net } {
+    let taken = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(mut eng.http, .None)
+    if move taken is .Some(mut server) {
+        server.respond(id, body)
+        let old = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(
+            mut eng.http, .Some(move server))
+        if move old is .Some(old_server) {
+            ide_blood.http_mcp.HttpMcpServer.stop(move old_server)
+        }
+    }
+}
+
+priv fn http_fail(mut eng: Engine, id: u64, message: str) needs { std.sys.Net } {
+    let taken = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(mut eng.http, .None)
+    if move taken is .Some(mut server) {
+        server.fail_request(id, message)
+        let old = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(
+            mut eng.http, .Some(move server))
+        if move old is .Some(old_server) {
+            ide_blood.http_mcp.HttpMcpServer.stop(move old_server)
+        }
+    }
+}
+
+/// One HTTP turn: poll the server, queue any Forward/Notify as a
+/// main-client job (serialised with the engine queue, one request
+/// in flight on that pipe).
+priv fn pump_http(mut eng: Engine) needs { std.sys.Net } {
+    let taken = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(mut eng.http, .None)
+    if move taken is .Some(mut server) {
+        let event = server.poll()
+        let old = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(
+            mut eng.http, .Some(move server))
+        if move old is .Some(old_server) {
+            ide_blood.http_mcp.HttpMcpServer.stop(move old_server)
+        }
+        match move event {
+            .Some(.Forward(id, body)) => {
+                eng.main.queue.push(Job {
+                    kind: .Forward, req: .Hello, forward_id: id, raw: body
+                })
+            }
+            .Some(.Notify(body)) => {
+                eng.main.queue.push(Job { kind: .Notify, req: .Hello, raw: body })
+            }
+            .None => {}
         }
     }
 }
@@ -2328,7 +2922,7 @@ priv fn put_client(mut eng: Engine, catalog: bool, move client: McpClient) needs
     }
 }
 
-priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, catalog: bool) needs { ui.WindowHost, std.sys.Process } {
+priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, catalog: bool) needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Fs } {
     if !ensure_client(mut eng, mut s, mut runner, catalog) { return }
     let progress = true
     while progress {
@@ -2353,6 +2947,59 @@ priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
                         }
                         move started
                     }
+                }
+            }
+        }
+        if job.kind is .Forward || job.kind is .Notify {
+            // Raw line forwarding, serialised as a job so the pipe
+            // still carries exactly one request in flight.
+            let client = match move take_client(mut eng, catalog) {
+                .Some(c) => c
+                .None => return
+            }
+            if !job.sent {
+                client.send_raw_line(job.raw.clone())
+                job.sent = true
+            }
+            let flushed = try {
+                let _ = client.flush_tx()?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            if !flushed {
+                put_client(mut eng, catalog, move client)
+                put_current(mut eng, catalog, move job)
+                return
+            }
+            if job.kind is .Notify {
+                put_client(mut eng, catalog, move client)
+                finish_job(mut eng, mut s, mut runner, move job, .None)
+                progress = true
+                continue
+            }
+            let line = try {
+                client.poll_raw_line_within(0)?
+            } catch {
+                std.sys.IoError { .. } => .None,
+                McpEof {} => .None,
+                McpProtocol { .. } => .None,
+                std.Malformed { .. } => .None,
+            }
+            put_client(mut eng, catalog, move client)
+            match move line {
+                .Some(text) => {
+                    http_respond(mut eng, job.forward_id, text)
+                    finish_job(mut eng, mut s, mut runner, move job, .None)
+                    progress = true
+                    continue
+                }
+                .None => {
+                    // Engine still working (or dead; the next
+                    // regular job's poll surfaces that). Keep the
+                    // job current and retry next turn.
+                    put_current(mut eng, catalog, move job)
+                    return
                 }
             }
         }
@@ -2417,7 +3064,7 @@ priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
                 // Tool-level failure finishes the job with an error;
                 // the pipe stays usable (ids are not desynced). Force
                 // a source/backend re-sync on the next job.
-                if call.tag != "init" && !tool_ok(result) {
+                if call.tag != "init" && !tool_ok(result) && !call.optional {
                     put_client(mut eng, catalog, move client)
                     if catalog {
                         eng.catalog.doc_source = ""
@@ -2433,10 +3080,12 @@ priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
                     client.send_notify("notifications/initialized", empty_obj())
                     let _ = try { client.flush_tx()? } catch { std.sys.IoError { .. } => false }
                 }
-                if catalog {
-                    mark_synced(mut eng.catalog, mut job, call.clone(), result.clone())
-                } else {
-                    mark_synced(mut eng.main, mut job, call.clone(), result.clone())
+                if tool_ok(result) {
+                    if catalog {
+                        mark_synced(mut eng.catalog, mut job, call.clone(), result.clone())
+                    } else {
+                        mark_synced(mut eng.main, mut job, call.clone(), result.clone())
+                    }
                 }
                 put_client(mut eng, catalog, move client)
                 job.results.push(result)
@@ -2517,17 +3166,21 @@ priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Drain state seams that need the doc/Fs layer (pending_file,
-/// pending_completion, pending edits/goto/mcp-source). Honest gaps:
-/// SharedDocument has no text-edit or caret-read API, so pending
-/// edits cannot be applied to the pane; they are logged once and
-/// cleared so the UI never wedges on a seam it cannot honour.
+/// Drain state seams that need the doc/Fs/process layer:
+/// pending_file, pending_entry_source, pending_completion, the
+/// native-dialog request state.file_picker opens, the picker
+/// overlay refresh/action, and the custom-editor mirror sync.
+/// Text edits themselves never park here — they mutate Tab.source
+/// inside state.update.
 priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    sync_customs(mut s)
+    sync_gallery_mirror(mut s)
+    pump_dialog(mut eng, mut s, mut runner)
     if s.ide.pending_file is .Some(action) {
         match action.clone() {
             .New => {
                 let id = s.ide.next_tab_id
-                if make_tab(id, "untitled-${id}.pf", .None, STARTER_SOURCE, STARTER_SOURCE) is .Some(tab) {
+                if make_tab(id, "untitled-${id}.pf", .None, STARTER_SOURCE) is .Some(tab) {
                     send_msg(mut runner, mut s, .Ide(.Tab(.Opened(move tab))))
                 }
             }
@@ -2542,7 +3195,7 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     send_log(mut runner, mut s, "could not open ${path}: ${text}")
                 } else {
                     let id = s.ide.next_tab_id
-                    if make_tab(id, basename(path), .Some(path.clone()), text.clone(), text) is .Some(tab) {
+                    if make_tab(id, basename(path), .Some(path.clone()), text.clone()) is .Some(tab) {
                         send_msg(mut runner, mut s, .Ide(.Tab(.Opened(move tab))))
                         // SavedMsg records path + recent without
                         // marking the fresh tab dirty.
@@ -2557,12 +3210,10 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
             .Save => {
                 if active_ix(s) is .Some(i) {
                     if s.ide.tabs[i].path is .Some(path) {
-                        let shadow = s.ide.tabs[i].shadow_source.clone()
+                        let source = s.ide.tabs[i].source.clone()
                         let tab = s.ide.tabs[i].id
                         let rev = s.ide.tabs[i].rev
-                        if shadow == "" {
-                            send_log(mut runner, mut s, "save: document text not synced yet, nothing written")
-                        } else if write_text_file(path.clone(), shadow) {
+                        if write_text_file(path.clone(), source) {
                             send_msg(mut runner, mut s, .Ide(.Tab(.Saved(ide_blood.state.SavedMsg {
                                 tab: tab, rev: rev, path: path.clone()
                             }))))
@@ -2575,12 +3226,10 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
             }
             .SaveAs(path) => {
                 if active_ix(s) is .Some(i) {
-                    let shadow = s.ide.tabs[i].shadow_source.clone()
+                    let source = s.ide.tabs[i].source.clone()
                     let tab = s.ide.tabs[i].id
                     let rev = s.ide.tabs[i].rev
-                    if shadow == "" {
-                        send_log(mut runner, mut s, "save: document text not synced yet, nothing written")
-                    } else if write_text_file(path.clone(), shadow) {
+                    if write_text_file(path.clone(), source) {
                         send_msg(mut runner, mut s, .Ide(.Tab(.Saved(ide_blood.state.SavedMsg {
                             tab: tab, rev: rev, path: path.clone()
                         }))))
@@ -2599,26 +3248,122 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
         }
         send_msg(mut runner, mut s, .Ide(.File(.FileDone)))
     }
+    if s.ide.pending_entry_source is .Some(done) {
+        s.ide.pending_entry_source = .None
+        open_source_tab(mut runner, mut s, done.title.clone(), done.source.clone(), true)
+    }
     if s.ide.pending_completion {
         s.ide.pending_completion = false
-        // No caret readout in pkg/ui: complete at the shadow's end.
-        let shadow = shadow_of(s, s.ide.active)
+        // Complete at the real caret from the custom surface.
         let rev = if active_ix(s) is .Some(i) { s.ide.tabs[i].rev } else { 0 }
+        let offset = if active_ix(s) is .Some(i) {
+            s.ide.tabs[i].caret.offset
+        } else { 0 }
         send_event(mut runner, mut s, local_complete(s, ide_blood.state.CaretReq {
-            tab: s.ide.active, rev: rev, offset: shadow.len()
+            tab: s.ide.active, rev: rev, offset: offset
         }))
     }
-    let has_pending_doc = s.ide.pending_edit is .Some(_)
-        || s.ide.pending_edits.len() > 0
-        || s.ide.pending_goto is .Some(_)
-        || s.ide.pending_mcp_source is .Some(_)
-    if has_pending_doc {
-        if !eng.edit_gap_warned {
-            eng.edit_gap_warned = true
-            send_log(mut runner, mut s,
-                "editor document edits cannot be applied yet (pkg/ui SharedDocument has no text API); preview renders the last synced source")
+    sync_customs(mut s)
+}
+
+/// Native dialog + in-app picker pump. State opens
+/// `file_picker` for Open/Save/SaveAs; here that intent becomes a
+/// zenity/kdialog child when one can spawn, else the picker
+/// overlay. A helper that exits with an error also lands in the
+/// picker — the user always gets a working dialog.
+priv fn pump_dialog(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>)
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    // Picker overlay refresh + terminal action.
+    if s.picker.open && s.picker.needs_refresh {
+        s.picker.refresh()
+    }
+    if s.picker_action is .Some(action) {
+        s.picker_action = .None
+        match move action {
+            .Picked(path) => {
+                if s.picker.mode is .SaveAs {
+                    s.ide.pending_file = .Some(.SaveAs(path))
+                } else {
+                    s.ide.pending_file = .Some(.Open(path))
+                }
+            }
+            .Cancelled => s.ide.status = "file dialog cancelled"
         }
-        send_msg(mut runner, mut s, .Ide(.Editor(.PendingApplied)))
+    }
+    // Poll a running native helper.
+    let taken = std.mem.replace<Option<ide_blood.dialog.DialogJob>>(mut eng.dialog, .None)
+    if move taken is .Some(mut job) {
+        if job.ready() {
+            let mode = job.mode
+            match job.finish() {
+                .Picked(path) => {
+                    eng.dialog_req = .None
+                    if mode is .SaveAs {
+                        s.ide.pending_file = .Some(.SaveAs(path))
+                    } else {
+                        s.ide.pending_file = .Some(.Open(path))
+                    }
+                }
+                .Cancelled => {
+                    eng.dialog_req = .None
+                    s.ide.status = "file dialog cancelled"
+                }
+                .Failed(why) => {
+                    send_log(mut runner, mut s, "${why}; using in-app picker")
+                    if eng.dialog_req is .Some(req) {
+                        s.picker = ide_blood.dialog.PickerState.begin(req.clone())
+                        s.picker.refresh()
+                    }
+                    eng.dialog_req = .None
+                }
+            }
+        } else {
+            let old = std.mem.replace<Option<ide_blood.dialog.DialogJob>>(
+                mut eng.dialog, .Some(move job))
+            if move old is .Some(old_job) {
+                ide_blood.dialog.DialogJob.abort(move old_job)
+            }
+        }
+        return
+    }
+    // New dialog intent from state (Open/Save/SaveAs).
+    if s.ide.file_picker.open && !s.picker.open {
+        let mode = if s.ide.file_picker.mode is .Open {
+            ide_blood.dialog.DialogMode.Open
+        } else {
+            ide_blood.dialog.DialogMode.SaveAs
+        }
+        let suggested = if mode is .SaveAs {
+            ide_blood.dialog.leaf_name(s.ide.file_picker.path.clone())
+        } else { "" }
+        let start_dir = if active_ix(s) is .Some(i) {
+            if s.ide.tabs[i].path is .Some(path) {
+                ide_blood.dialog.parent_dir(path.clone())
+            } else { "" }
+        } else { "" }
+        let req = ide_blood.dialog.DialogRequest {
+            mode: mode
+            title: if mode is .Open { "Open PrismScript" } else { "Save PrismScript" }
+            start_dir: start_dir
+            suggested_name: suggested
+        }
+        s.ide.file_picker.open = false
+        match ide_blood.dialog.DialogJob.spawn_native(req.clone()) {
+            .Some(job) => {
+                eng.dialog_req = .Some(req.clone())
+                let old = std.mem.replace<Option<ide_blood.dialog.DialogJob>>(
+                    mut eng.dialog, .Some(move job))
+                if move old is .Some(old_job) {
+                    ide_blood.dialog.DialogJob.abort(move old_job)
+                }
+                s.ide.status = "file dialog open"
+            }
+            .None => {
+                s.picker = ide_blood.dialog.PickerState.begin(req)
+                s.picker.refresh()
+            }
+        }
     }
 }
 
@@ -2651,7 +3396,7 @@ priv fn pump_playback(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runn
     }
 }
 
-priv fn pump_engine(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn pump_engine(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Stdio } {
     // Drain the outbox FIFO into client queues / local answers.
     let reqs = s.ide.engine.outbox.clone()
     s.ide.engine.outbox.clear()
@@ -2659,6 +3404,7 @@ priv fn pump_engine(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner
         route_job(mut eng, mut s, mut runner, req.clone())
     }
     pump_seams(mut eng, mut s, mut runner)
+    pump_http(mut eng)
     pump_slot(mut eng, mut s, mut runner, false)
     pump_slot(mut eng, mut s, mut runner, true)
     pump_playback(mut eng, mut s, mut runner)
@@ -2672,11 +3418,40 @@ priv fn pump_engine(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner
     }
     pump_slot(mut eng, mut s, mut runner, false)
     pump_slot(mut eng, mut s, mut runner, true)
+    stream_thumbs(mut eng, mut s, mut runner)
+}
+
+/// Stream every catalog thumbnail for the current generation once
+/// (grade/size snapshot from state), after the detail job has had
+/// its chance to queue first. A grade/category/search change bumps
+/// the generation and re-streams; stale queued thumbs are dropped
+/// in route_job.
+priv fn stream_thumbs(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>)
+    needs { ui.WindowHost, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Env, std.sys.Stdio }
+{
+    if s.ide.gallery.entries.len() == 0 { return }
+    if eng.thumb_streamed_gen == s.ide.gallery.generation { return }
+    eng.thumb_streamed_gen = s.ide.gallery.generation
+    let generation = s.ide.gallery.generation
+    let (w, h) = ide_blood.state.thumb_size(s.ide.gallery.res_w, s.ide.gallery.quality)
+    let grade = ide_blood.state.grade_of(s.ide)
+    let ids: Vec<str> = []
+    for e in s.ide.gallery.entries { ids.push(e.id.clone()) }
+    for id in ids {
+        route_job(mut eng, mut s, mut runner, .CatalogThumb(ide_blood.state.ThumbReq {
+            entry_id: id.clone()
+            generation: generation
+            w: w
+            h: h
+            grade: grade.clone()
+        }))
+    }
 }
 
 priv fn engine_busy(eng: Engine, s: RootState) -> bool {
     eng.main.current is .Some(_) || eng.main.queue.len() > 0
         || eng.catalog.current is .Some(_) || eng.catalog.queue.len() > 0
+        || eng.dialog is .Some(_) || eng.http is .Some(_)
         || s.ide.engine.debounce_armed || s.ide.preview.playing
 }
 
@@ -2684,10 +3459,112 @@ priv fn engine_busy(eng: Engine, s: RootState) -> bool {
 // Window loop (ui.app.Runner)
 // ---------------------------------------------------------------------------
 
-priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+priv struct ScriptEvent {
+    t: f64 = 0.0
+    kind: str = ""
+    key: str = ""
+    text: str = ""
+    done: bool = false
+}
+
+/// Parse a Rune `--script` events file: a JSON array of
+/// {t, tap|type|key} objects. Unknown shapes are skipped, never
+/// fatal — the strip/dump assertions decide pass/fail.
+priv fn parse_script_events(text: str) -> Vec<ScriptEvent> {
+    let events: Vec<ScriptEvent> = []
+    let decoded = try {
+        std.json.decode_value_bytes(text.bytes(), std.json.MAX_DEPTH)?
+    } catch {
+        _ => return events,
+    }
+    for i in 0..json_len(decoded) {
+        let item = json_at(decoded, i) ?? empty_obj()
+        let ev = ScriptEvent { t: json_f64(item, "t") }
+        if json_str(item, "tap") != "" {
+            ev.kind = "tap"
+            ev.key = json_str(item, "tap")
+        } else if json_str(item, "type") != "" {
+            ev.kind = "type"
+            ev.text = json_str(item, "type")
+        } else if json_str(item, "key") != "" {
+            ev.kind = "key"
+            ev.key = json_str(item, "key")
+        } else {
+            continue
+        }
+        events.push(ev)
+    }
+    move events
+}
+
+priv fn apply_script_event(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, ev: ScriptEvent)
+    needs { ui.WindowHost }
+{
+    if ev.kind == "type" {
+        send_msg(mut runner, mut s, .Editor(.Custom(.InsertText(ev.text.clone()))))
+        return
+    }
+    if ev.kind == "key" {
+        if ev.key == "escape" || ev.key == "Escape" {
+            send_msg(mut runner, mut s, .Ide(.Palette(.Close)))
+            send_msg(mut runner, mut s, .Ide(.Find(.Close)))
+        } else if ev.key == "p" {
+            send_msg(mut runner, mut s, .Ide(.Palette(.Open)))
+        } else if ev.key == "enter" || ev.key == "Enter" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.InsertText("\n"))))
+        } else if ev.key == "backspace" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .Backspace, extend: false, word: false })))
+        } else if ev.key == "delete" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .Delete, extend: false, word: false })))
+        } else if ev.key == "left" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .Left, extend: false, word: false })))
+        } else if ev.key == "right" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .Right, extend: false, word: false })))
+        } else if ev.key == "up" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .Up, extend: false, word: false })))
+        } else if ev.key == "down" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .Down, extend: false, word: false })))
+        } else if ev.key == "home" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .Home, extend: false, word: false })))
+        } else if ev.key == "end" {
+            send_msg(mut runner, mut s, .Editor(.Custom(.Key { key: .End, extend: false, word: false })))
+        }
+        return
+    }
+    // tap
+    if ev.key == "editor" {
+        let len = if active_ix(s) is .Some(i) { s.ide.tabs[i].source.len() } else { 0 }
+        send_msg(mut runner, mut s, .Ide(.Editor(.GotoOffset(len))))
+    } else if ev.key == "rail-examples" {
+        send_msg(mut runner, mut s, .Ide(.Chrome(.SetSidebar(.Examples))))
+    } else if ev.key == "rail-generators" || ev.key == "ws-generators" {
+        send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Generators))))
+    } else if ev.key == "ws-script" || ev.key == "rail-script" {
+        send_msg(mut runner, mut s, .Ide(.Chrome(.SetWorkspace(.Script))))
+    } else if ev.key == "render-button" {
+        send_msg(mut runner, mut s, .Ide(.Preview(.RenderNow)))
+    } else if ev.key == "command-palette-button" {
+        send_msg(mut runner, mut s, .Ide(.Palette(.Open)))
+    } else if starts_with(ev.key, "example-") {
+        s.ide.pending_file = .Some(.OpenExample(str_range(ev.key, 8, ev.key.len())))
+    }
+}
+
+priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool, script_events: str, dump_source: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, std.sys.Net, std.sys.Random } {
     let s = root_new()
     apply_scene(mut s, scene)
     load_recent(mut s)
+    let events: Vec<ScriptEvent> = []
+    if script_events != "" {
+        let text = try {
+            std.sys.Fs.read_text(script_events.clone())?
+        } catch {
+            _ => "",
+        }
+        events = parse_script_events(text)
+    }
+    let turn: u64 = 0
+    let dump_queued = false
     let eng = Engine { program: engine_program() }
     eng.catalog.doc_title = "catalog"
     let runner = ui.app.Runner.open<ui.app.Main, RootMsg>()
@@ -2719,7 +3596,47 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool) -> u8 nee
             exit_code = 2
             break
         }
+        turn += 1
+        // Script replay: event times are seconds at 60 turns/s.
+        let events_left = false
+        for ev in events {
+            if !ev.done && turn.to_f64() >= ev.t * 60.0 {
+                ev.done = true
+                apply_script_event(mut runner, mut s, ev.clone())
+            }
+            if !ev.done { events_left = true }
+        }
+        if events.len() > 0 {
+            // Fire the debounce deterministically; the shell timer
+            // is real-time and headless turns can outrun it.
+            send_msg(mut runner, mut s, .Tick)
+        }
         pump_engine(mut eng, mut s, mut runner)
+        if dump_source != "" && !dump_queued && !events_left
+            && eng.main.current is .None && eng.main.queue.len() == 0
+            && !s.ide.engine.debounce_armed && !s.ide.preview.render_in_flight {
+            dump_queued = true
+            let job = Job {
+                kind: .DumpSource
+                req: .Hello
+                dump_path: dump_source.clone()
+            }
+            eng.main.queue.push(move job)
+            pump_slot(mut eng, mut s, mut runner, false)
+        }
+        if dump_queued && !eng.dump_done {
+            // The frame budget may end next turn; settle the dump
+            // (a live get_source round-trip) before presenting on.
+            let spins: u64 = 0
+            while !eng.dump_done && spins < 2000000 {
+                pump_engine(mut eng, mut s, mut runner)
+                spins += 1
+                if eng.main.current is .None && eng.main.queue.len() == 0
+                    && !s.ide.engine.debounce_armed {
+                    break
+                }
+            }
+        }
         if headless && s.ide.confirm_quit {
             // Headless script cannot answer the confirm bar.
             runner.request_quit()
@@ -2741,6 +3658,11 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool) -> u8 nee
     for t in s.ide.gallery.thumbs {
         release_image(mut runner, t.image)
     }
+    stop_http(mut eng)
+    let taken_dialog = std.mem.replace<Option<ide_blood.dialog.DialogJob>>(mut eng.dialog, .None)
+    if move taken_dialog is .Some(job) {
+        ide_blood.dialog.DialogJob.abort(move job)
+    }
     let Engine { main: main_slot, catalog: catalog_slot, .. } = move eng
     shutdown_slot_owned(move main_slot)
     shutdown_slot_owned(move catalog_slot)
@@ -2754,8 +3676,12 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool) -> u8 nee
 
 /// `Eq` only, never `Copy`: variants carry `str`.
 @derive(Eq) priv enum Mode {
-    Run { path: str, scene: str, frames: u64, win_w: u64, win_h: u64 }
+    Run { path: str, scene: str, frames: u64, win_w: u64, win_h: u64, script_events: str, dump_source: str }
     Snap { path: str, scene: str, frames: u64, win_w: u64, win_h: u64 }
+    Script { events: str, frames: u64, every: u64, strip: str, win_w: u64, win_h: u64, dump_source: str }
+    Tree { path: str, scene: str, win_w: u64, win_h: u64 }
+    McpPort(u64)
+    FileDialogProbe(str)
     Version
     Help
     Smoke
@@ -2791,6 +3717,12 @@ priv fn parse_args(args: Vec<str>) -> Mode {
     let settle = false
     let win_w: u64 = 1600
     let win_h: u64 = 1000
+    let script_events = ""
+    let dump_source = ""
+    let script_path = ""
+    let strip = ""
+    let every: u64 = 0
+    let tree_path = ""
     let i: u64 = 0
     while i < args.len() {
         if args[i] == "--headless-render" || args[i] == "--snap" {
@@ -2824,6 +3756,45 @@ priv fn parse_args(args: Vec<str>) -> Mode {
             win_w = w.to_u64()
             win_h = h.to_u64()
             i += 2
+        } else if args[i] == "--mcp-port" {
+            if args.len() != 2 || i + 1 >= args.len() { return .Bad }
+            let parsed = std.num.parse_i64(args[i + 1]) ?? -1
+            if parsed < 0 || parsed > 65535 { return .Bad }
+            return .McpPort(parsed.to_u64())
+        } else if args[i] == "--file-dialog-probe" {
+            if args.len() != 2 || i + 1 >= args.len() { return .Bad }
+            if args[i + 1] != "open" && args[i + 1] != "save" { return .Bad }
+            return .FileDialogProbe(args[i + 1].clone())
+        } else if args[i] == "--tree" {
+            if tree_path != "" || i + 1 >= args.len() { return .Bad }
+            tree_path = args[i + 1].clone()
+            if tree_path == "" { return .Bad }
+            i += 2
+        } else if args[i] == "--script" {
+            if script_path != "" || i + 1 >= args.len() { return .Bad }
+            script_path = args[i + 1].clone()
+            if script_path == "" { return .Bad }
+            i += 2
+        } else if args[i] == "--script-events" {
+            if script_events != "" || i + 1 >= args.len() { return .Bad }
+            script_events = args[i + 1].clone()
+            i += 2
+        } else if args[i] == "--strip" {
+            if strip != "" || i + 1 >= args.len() { return .Bad }
+            strip = args[i + 1].clone()
+            if strip == "" { return .Bad }
+            i += 2
+        } else if args[i] == "--dump-source" {
+            if dump_source != "" || i + 1 >= args.len() { return .Bad }
+            dump_source = args[i + 1].clone()
+            if dump_source == "" { return .Bad }
+            i += 2
+        } else if args[i] == "--every" {
+            if every != 0 || i + 1 >= args.len() { return .Bad }
+            let parsed = std.num.parse_i64(args[i + 1]) ?? 0
+            if parsed < 1 || parsed > 100000 { return .Bad }
+            every = parsed.to_u64()
+            i += 2
         } else if args[i] == "--settle" {
             settle = true
             i += 1
@@ -2841,10 +3812,26 @@ priv fn parse_args(args: Vec<str>) -> Mode {
     if settle && !seen_frames {
         frames = 90
     }
+    if tree_path != "" {
+        if path != "" || script_path != "" { return .Bad }
+        return .Tree { path: move tree_path, scene: move scene, win_w: win_w, win_h: win_h }
+    }
+    if script_path != "" {
+        if path != "" || strip == "" { return .Bad }
+        return .Script {
+            events: move script_path, frames: frames, every: every,
+            strip: move strip, win_w: win_w, win_h: win_h,
+            dump_source: move dump_source
+        }
+    }
     if snap {
         return .Snap { path: move path, scene: move scene, frames: frames, win_w: win_w, win_h: win_h }
     }
-    .Run { path: move path, scene: move scene, frames: frames, win_w: win_w, win_h: win_h }
+    .Run {
+        path: move path, scene: move scene, frames: frames,
+        win_w: win_w, win_h: win_h,
+        script_events: move script_events, dump_source: move dump_source
+    }
 }
 
 priv fn print_out(text: str) -> bool needs { std.sys.Stdio } {
@@ -3112,26 +4099,350 @@ priv fn run_snap(path: str, scene: str, frames: u64, win_w: u64, win_h: u64) -> 
     }
 }
 
-priv fn help_text() -> str {
-    "PrismForge IDE (Blood) ${VERSION} — native editor for PrismScript and the design library\n\nUsage: prismforge-ide-blood [--smoke | --version | --help | --mcp | --list-scenes |\n                             --snap <path> [--scene <name>] [--size WxH] [--settle] |\n                             --headless-render <path> [--frames N] [--scene <name>]]\n\nWith no arguments, opens the IDE window: PrismScript editor, multi-tab\nediting, live preview with parameter sliders, animation timeline, the\n100 generator-example browser with engine-rendered thumbnails,\nproblems/IR/profile/export panels and a command palette (Ctrl+P).\nThe engine is a `prismforge mcp` stdio subprocess (override the\nprogram with ${ENGINE_ENV}).\n\n  --smoke            headless check: spawn the engine, list generators\n                     and palettes, render a 640x360 preview, print a\n                     report, exit 0 (exit 1 when the engine is missing)\n  --mcp              headless MCP server over stdio (JSON-RPC 2.0),\n                     proxied to a spawned `prismforge mcp`\n  --list-scenes      list headless scene presets\n  --snap <path>      render a scene offscreen to PNG (Rune spelling)\n  --scene <name>     scene preset: script, generators, problems,\n                     animation, command, ir\n  --size WxH         window size (default 1600x1000)\n  --settle           longer headless frame budget for --snap\n  --scale 1          backing scale (only 1 in the Blood shell)\n  --headless-render <path>  render offscreen through the native GPU,\n                     write PNG to <path>, exit\n  --frames N         presented-frame budget (default 20); alone, quit\n                     the live window after N frames\n  --version          print version and exit\n  --help             print this help and exit\n"
+
+// --- --mcp-port: headless HTTP MCP server ---
+// Dedicated loop, no window: CI and other agents drive the engine
+// over loopback HTTP. The palette mcp-start in the window runs the
+// same HttpMcpServer through the engine job queue instead.
+
+priv fn run_mcp_port_headless(port: u64) -> u8
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Random }
+{
+    let program = engine_program()
+    let client = try {
+        McpClient.spawn(McpSpawn { program: program.clone() })?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("mcp-port failed: could not spawn `${program} mcp` (set ${ENGINE_ENV} or put prismforge on PATH)")
+            return 1
+        },
+    }
+    let ready = try {
+        let _ = client.initialize(VERSION)?
+        // Start from the same document the window opens with.
+        let _ = client.call_tool("open_example", obj1("name", str_value("warp")))?
+        true
+    } catch {
+        _ => false,
+    }
+    if !ready {
+        std.sys.Stdio.eprintln("mcp-port failed: engine handshake failed")
+        shutdown_client(move client)
+        return 1
+    }
+    let token = match ide_blood.http_mcp.token_from_env() {
+        .Some(t) => t
+        .None => try {
+            ide_blood.http_mcp.generate_token()?
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("mcp-port failed: could not generate a token")
+                shutdown_client(move client)
+                return 1
+            },
+        },
+    }
+    let server = try {
+        ide_blood.http_mcp.HttpMcpServer.start(port.to_u16(), token.clone())?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("mcp-port failed: could not bind 127.0.0.1:${port}")
+            shutdown_client(move client)
+            return 1
+        },
+    }
+    if !print_out("url: ${server.url()}\ntoken: ${token}\n") {
+        ide_blood.http_mcp.HttpMcpServer.stop(move server)
+        shutdown_client(move client)
+        return 1
+    }
+    loop {
+        match server.poll() {
+            .Some(.Forward(id, body)) => {
+                client.send_raw_line(body)
+                let flushed = try {
+                    client.flush_tx()?
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if !flushed {
+                    server.fail_request(id, "engine pipe blocked")
+                    continue
+                }
+                let line = try {
+                    client.poll_raw_line_within(120_000_000_000)?
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                    McpEof {} => .None,
+                    McpProtocol { .. } => .None,
+                    std.Malformed { .. } => .None,
+                }
+                match move line {
+                    .Some(text) => server.respond(id, text)
+                    .None => server.fail_request(id, "engine did not answer"),
+                }
+            }
+            .Some(.Notify(body)) => {
+                client.send_raw_line(body)
+                let _ = try {
+                    client.flush_tx()?
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+            }
+            .None => {
+                // Idle: brief wait on the engine pipe so the loop
+                // does not spin a core while no client is attached.
+                let _ = try {
+                    client.poll_raw_line_within(2_000_000)?
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                    McpEof {} => .None,
+                    McpProtocol { .. } => .None,
+                    std.Malformed { .. } => .None,
+                }
+            }
+        }
+    }
 }
 
-priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+// --- --file-dialog-probe: zenity argv contract, headless ---
+// Picked path to stdout (exit 0), cancel prints `cancelled`
+// (exit 0), no zenity prints `unavailable` (exit 3). Zenity only:
+// the probe exists to prove the native argv contract, so it never
+// falls back to kdialog or the in-app picker.
+
+priv fn run_file_dialog_probe(mode: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let req = ide_blood.dialog.DialogRequest {
+        mode: if mode == "save" {
+            ide_blood.dialog.DialogMode.SaveAs
+        } else {
+            ide_blood.dialog.DialogMode.Open
+        }
+        title: if mode == "save" { "Save PrismScript" } else { "Open PrismScript" }
+        start_dir: ""
+        suggested_name: if mode == "save" { "untitled.pf" } else { "" }
+    }
+    match ide_blood.dialog.DialogJob.spawn_native_kind(req, .Zenity) {
+        .None => if print_out("unavailable\n") { 3 } else { 1 }
+        .Some(job) => match ide_blood.dialog.DialogJob.finish(move job) {
+            .Picked(path) => if print_out("${path}\n") { 0 } else { 1 }
+            .Cancelled => if print_out("cancelled\n") { 0 } else { 1 }
+            .Failed(why) => {
+                std.sys.Stdio.eprintln("file-dialog-probe failed: ${why}")
+                1
+            }
+        },
+    }
+}
+
+// --- --tree: JSON element tree from real state + engine data ---
+
+priv fn json_escape(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '"' {
+            out = "${out}\\\""
+        } else if b == '\\' {
+            out = "${out}\\\\"
+        } else if b == '\n' {
+            out = "${out}\\n"
+        } else if b == '\r' {
+            out = "${out}\\r"
+        } else if b == '\t' {
+            out = "${out}\\t"
+        } else if b < 32u8 {
+            out = "${out} "
+        } else {
+            out = "${out}${str_range(text, i, i + 1)}"
+        }
+    }
+    move out
+}
+
+priv fn tree_tool(mut client: McpClient, name: str, args: std.json.Value) -> std.json.Value {
+    try {
+        client.call_tool(name, args)?
+    } catch {
+        _ => empty_obj(),
+    }
+}
+
+priv fn run_tree(path: str, scene: str, win_w: u64, win_h: u64) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let s = root_new()
+    apply_scene(mut s, scene)
+    sync_customs(mut s)
+    sync_gallery_mirror(mut s)
+    if s.picker.open && s.picker.needs_refresh {
+        s.picker.refresh()
+    }
+    // Real engine data for the panels/catalog sections.
+    let program = engine_program()
+    let ir_text = ""
+    let bytecode_text = ""
+    let opt_level: u64 = 0
+    let entries_json = ""
+    let client = try {
+        McpClient.spawn(McpSpawn { program: program.clone() })?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("tree failed: could not spawn `${program} mcp`")
+            return 1
+        },
+    }
+    let ready = try {
+        let _ = client.initialize(VERSION)?
+        let _ = client.call_tool("open_example", obj1("name", str_value("warp")))?
+        true
+    } catch {
+        _ => false,
+    }
+    if ready {
+        let inspect = tree_tool(mut client, "inspect_ir", empty_obj())
+        ir_text = json_str(inspect, "ir_text")
+        opt_level = json_u64(inspect, "opt_level")
+        let bc = tree_tool(mut client, "bytecode_info", empty_obj())
+        bytecode_text = json_str(bc, "disassembly_text")
+        let catalog = tree_tool(mut client, "list_generators", empty_obj())
+        let list = json_field(catalog, "generators") ?? empty_obj()
+        for i in 0..json_len(list) {
+            let e = json_at(list, i) ?? empty_obj()
+            if i > 0 { entries_json = "${entries_json}," }
+            entries_json = "${entries_json}{\"id\":\"${json_escape(json_str(e, "id"))}\",\"title\":\"${json_escape(json_str(e, "title"))}\",\"category\":\"${json_escape(json_str(e, "category"))}\"}"
+        }
+    }
+    shutdown_client(move client)
+    let workspace = match s.ide.workspace {
+        .Script => "script"
+        .Generators => "generators"
+    }
+    let tabs_json = ""
+    for i in 0..s.ide.tabs.len() {
+        let t = s.ide.tabs[i]
+        if i > 0 { tabs_json = "${tabs_json}," }
+        tabs_json = "${tabs_json}{\"id\":${t.id},\"title\":\"${json_escape(t.title)}\",\"dirty\":${t.source != t.saved_source},\"caret\":${t.caret.offset},\"lines\":${count_lines(t.source)}}"
+    }
+    let hover_text = s.ide.hover ?? ""
+    let hover_offset: u64 = 0
+    let hover_word = ""
+    for c in s.customs {
+        if c.id == s.ide.active {
+            hover_offset = c.hover_offset
+            hover_word = c.hover_word.clone()
+        }
+    }
+    let picker_entries = ""
+    for i in 0..s.picker.entries.len() {
+        let e = s.picker.entries[i]
+        if i > 0 { picker_entries = "${picker_entries}," }
+        picker_entries = "${picker_entries}{\"name\":\"${json_escape(e.name)}\",\"is_dir\":${e.is_dir}}"
+    }
+    let g = s.ide.gallery
+    let tree = "{\"scene\":\"${json_escape(scene)}\",\"size\":[${win_w},${win_h}],\"workspace\":\"${workspace}\",\"status\":\"${json_escape(s.ide.status)}\",\"tabs\":[${tabs_json}],\"editor\":{\"custom\":true,\"hover\":{\"word\":\"${json_escape(hover_word)}\",\"offset\":${hover_offset},\"text\":\"${json_escape(hover_text)}\"}},\"picker\":{\"open\":${s.picker.open},\"dir\":\"${json_escape(s.picker.dir)}\",\"entries\":[${picker_entries}]},\"gallery\":{\"grade\":{\"exposure\":${g.exposure},\"contrast\":${g.contrast},\"saturation\":${g.saturation},\"vignette\":${g.vignette},\"bloom\":${g.bloom},\"tone\":\"${grade_tone_name(g.tone)}\",\"quality\":\"${grade_quality_name(g.quality)}\"},\"entries\":[${entries_json}]},\"panels\":{\"ir_text\":\"${json_escape(ir_text)}\",\"bytecode\":{\"opt_level\":${opt_level},\"disassembly\":\"${json_escape(bytecode_text)}\"}}}\n"
+    if write_text_file(path, tree) { 0 } else {
+        std.sys.Stdio.eprintln("tree failed: could not write ${path}")
+        1
+    }
+}
+
+// --- --script: replay events in the headless window, dump strip ---
+// Re-execs as --headless-render (the shell's offscreen path) with
+// the internal --script-events/--dump-source flags; the strip is
+// the final presented frame.
+
+priv fn run_script(events: str, frames: u64, every: u64, strip: str, win_w: u64, win_h: u64, dump_source: str) -> u8
+    needs { std.sys.Process, std.sys.Stdio }
+{
+    let _ = every
+    let self_path = try {
+        std.sys.Process.self_path()?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("script failed: could not resolve own executable path")
+            return 1
+        },
+    }
+    let cmd: std.sys.Command = std.sys.command(self_path)
+    std.sys.arg(mut cmd, "--headless-render")
+    std.sys.arg(mut cmd, strip)
+    std.sys.arg(mut cmd, "--frames")
+    std.sys.arg(mut cmd, "${frames}")
+    std.sys.arg(mut cmd, "--scene")
+    std.sys.arg(mut cmd, "script")
+    std.sys.arg(mut cmd, "--size")
+    std.sys.arg(mut cmd, "${win_w}x${win_h}")
+    std.sys.arg(mut cmd, "--script-events")
+    std.sys.arg(mut cmd, events)
+    if dump_source != "" {
+        std.sys.arg(mut cmd, "--dump-source")
+        std.sys.arg(mut cmd, dump_source)
+    }
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("script failed: could not re-exec ${self_path}")
+            return 1
+        },
+    }
+    child.close_stdin()
+    let output = try {
+        std.sys.IoChild.close(move child)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("script failed: headless render child failed")
+            return 1
+        },
+    }
+    if output.stdout != "" {
+        let _ = print_out(output.stdout)
+    }
+    if output.stderr != "" {
+        std.sys.Stdio.eprintln(output.stderr)
+    }
+    match output.status {
+        .Code { code } => code
+        .Signal { number } => { let _ = number; 1 }
+        .Unknown => 1,
+    }
+}
+
+priv fn count_lines(text: str) -> u64 {
+    let n: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { n += 1 }
+    }
+    n
+}
+
+priv fn help_text() -> str {
+    "PrismForge IDE (Blood) ${VERSION} — native editor for PrismScript and the design library\n\nUsage: prismforge-ide-blood [--smoke | --version | --help | --mcp | --list-scenes |\n                             --mcp-port <port> | --file-dialog-probe <open|save> |\n                             --snap <path> [--scene <name>] [--size WxH] [--settle] |\n                             --tree <path> [--scene <name>] [--size WxH] |\n                             --script <events.json> --strip <path> [--frames N] |\n                             --headless-render <path> [--frames N] [--scene <name>]]\n\nWith no arguments, opens the IDE window: PrismScript editor, multi-tab\nediting, live preview with parameter sliders, animation timeline, the\n100 generator-example browser with engine-rendered thumbnails,\nproblems/IR/profile/export panels and a command palette (Ctrl+P).\nThe engine is a `prismforge mcp` stdio subprocess (override the\nprogram with ${ENGINE_ENV}).\n\n  --smoke            headless check: spawn the engine, list generators\n                     and palettes, render a 640x360 preview, print a\n                     report, exit 0 (exit 1 when the engine is missing)\n  --mcp              headless MCP server over stdio (JSON-RPC 2.0),\n                     proxied to a spawned `prismforge mcp`\n  --list-scenes      list headless scene presets\n  --snap <path>      render a scene offscreen to PNG (Rune spelling)\n  --mcp-port <port>  headless HTTP MCP server on 127.0.0.1 (0 =\n                     OS-assigned); prints url: and token: lines,\n                     POST /mcp + GET /health, Bearer token required\n  --file-dialog-probe <open|save>\n                     run the zenity file dialog once: picked path,\n                     `cancelled` (exit 0) or `unavailable` (exit 3)\n  --tree <path>      write the scene element tree as JSON and exit\n  --script <events>  replay tap/type/key events headlessly;\n                     --strip <path> is the final frame PNG,\n                     --dump-source <path> writes the live engine\n                     source after replay\n  --scene <name>     scene preset: script, generators, problems,\n                     animation, command, ir, highlight, hover,\n                     picker, gallery-grade\n  --size WxH         window size (default 1600x1000)\n  --settle           longer headless frame budget for --snap\n  --scale 1          backing scale (only 1 in the Blood shell)\n  --headless-render <path>  render offscreen through the native GPU,\n                     write PNG to <path>, exit\n  --frames N         presented-frame budget (default 20); alone, quit\n                     the live window after N frames\n  --version          print version and exit\n  --help             print this help and exit\n"
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, std.sys.Net, std.sys.Random } {
     match parse_args(std.os.args()) {
         .Version => if print_out("prismforge-ide-blood ${VERSION}\n") { 0 } else { 1 }
         .Help => if print_out(help_text()) { 0 } else { 1 }
         .Smoke => run_smoke()
         .Mcp => run_mcp_proxy()
-        .ListScenes => if print_out("script\ngenerators\nproblems\nanimation\ncommand\nir\n") { 0 } else { 1 }
+        .ListScenes => if print_out("script\ngenerators\nproblems\nanimation\ncommand\nir\nhighlight\nhover\npicker\ngallery-grade\n") { 0 } else { 1 }
+        .McpPort(port) => run_mcp_port_headless(port)
+        .FileDialogProbe(mode) => run_file_dialog_probe(mode)
+        .Tree { path, scene, win_w, win_h } => run_tree(path, scene, win_w, win_h)
+        .Script { events, frames, every, strip, win_w, win_h, dump_source } =>
+            run_script(events, frames, every, strip, win_w, win_h, dump_source)
         .Bad => { std.sys.Stdio.eprintln("prismforge-ide-blood: unknown argument (try --help)"); 2 }
         .Snap { path, scene, frames, win_w, win_h } => run_snap(path, scene, frames, win_w, win_h)
         // The native shell consumes --headless-render/--frames from
         // argv and turns this same window open into an offscreen
         // render + PNG write + quit (see header). Exit 2 from the
         // loop means no renderer/window — reported, never masked.
-        .Run { path, scene, frames, win_w, win_h } => {
+        .Run { path, scene, frames, win_w, win_h, script_events, dump_source } => {
             let _ = frames
-            run_window(scene, win_w, win_h, path != "")
+            run_window(scene, win_w, win_h, path != "", script_events, dump_source)
         }
     }
 }
@@ -3142,13 +4453,13 @@ priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sy
 // `main` when that Dep has `allow_ffi: true` — no own `ffi` block,
 // and `.Unsafe` is never granted in `package.blood`.
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, ui.WindowHost } {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, ui.WindowHost } {
         run_cli()
     }
 }
 
 test "parse_args: no args runs the window" {
-    assert parse_args([]) == .Run { path: "", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
+    assert parse_args([]) == .Run { path: "", scene: "script", frames: 20, win_w: 1600, win_h: 1000, script_events: "", dump_source: "" }
 }
 
 test "parse_args: flags" {
@@ -3164,19 +4475,19 @@ test "parse_args: flags" {
 
 test "parse_args: headless render and snap" {
     assert parse_args(["--headless-render", "out.png", "--frames", "20"])
-        == .Run { path: "out.png", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
+        == .Run { path: "out.png", scene: "script", frames: 20, win_w: 1600, win_h: 1000, script_events: "", dump_source: "" }
     assert parse_args(["--frames", "5", "--headless-render", "out.png"])
-        == .Run { path: "out.png", scene: "script", frames: 5, win_w: 1600, win_h: 1000 }
+        == .Run { path: "out.png", scene: "script", frames: 5, win_w: 1600, win_h: 1000, script_events: "", dump_source: "" }
     assert parse_args(["--headless-render", "out.png"])
-        == .Run { path: "out.png", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
+        == .Run { path: "out.png", scene: "script", frames: 20, win_w: 1600, win_h: 1000, script_events: "", dump_source: "" }
     assert parse_args(["--frames", "20"])
-        == .Run { path: "", scene: "script", frames: 20, win_w: 1600, win_h: 1000 }
+        == .Run { path: "", scene: "script", frames: 20, win_w: 1600, win_h: 1000, script_events: "", dump_source: "" }
     assert parse_args(["--snap", "ide.png", "--scene", "generators", "--size", "1600x1000", "--settle"])
         == .Snap { path: "ide.png", scene: "generators", frames: 90, win_w: 1600, win_h: 1000 }
     assert parse_args(["--snap", "ide.png", "--scene", "ir"])
         == .Snap { path: "ide.png", scene: "ir", frames: 20, win_w: 1600, win_h: 1000 }
     assert parse_args(["--scene", "animation"])
-        == .Run { path: "", scene: "animation", frames: 20, win_w: 1600, win_h: 1000 }
+        == .Run { path: "", scene: "animation", frames: 20, win_w: 1600, win_h: 1000, script_events: "", dump_source: "" }
     assert parse_args(["--headless-render"]) == .Bad
     assert parse_args(["--snap"]) == .Bad
     assert parse_args(["--snap", "ide.png", "--scene", "nope"]) == .Bad
@@ -3185,6 +4496,19 @@ test "parse_args: headless render and snap" {
     assert parse_args(["--headless-render", "a.png", "--headless-render", "b.png"]) == .Bad
     assert parse_args(["--size", "1600"]) == .Bad
     assert parse_args(["--scale", "2"]) == .Bad
+    assert parse_args(["--mcp-port", "0"]) == .McpPort(0)
+    assert parse_args(["--mcp-port", "7432"]) == .McpPort(7432)
+    assert parse_args(["--mcp-port", "nope"]) == .Bad
+    assert parse_args(["--mcp-port"]) == .Bad
+    assert parse_args(["--mcp-port", "70000"]) == .Bad
+    assert parse_args(["--file-dialog-probe", "open"]) == .FileDialogProbe("open")
+    assert parse_args(["--file-dialog-probe", "save"]) == .FileDialogProbe("save")
+    assert parse_args(["--file-dialog-probe", "sideways"]) == .Bad
+    assert parse_args(["--tree", "t.json", "--scene", "hover"])
+        == .Tree { path: "t.json", scene: "hover", win_w: 1600, win_h: 1000 }
+    assert parse_args(["--script", "e.json", "--frames", "200", "--every", "50", "--strip", "s.png", "--dump-source", "o.txt"])
+        == .Script { events: "e.json", frames: 200, every: 50, strip: "s.png", win_w: 1600, win_h: 1000, dump_source: "o.txt" }
+    assert parse_args(["--script", "e.json"]) == .Bad
 }
 
 test "outline_of finds declarations with offsets" {

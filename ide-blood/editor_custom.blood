@@ -1,0 +1,1504 @@
+// Custom editor surface (gap-close seat 1/5): syntax-highlight spans,
+// diagnostic squiggles, hover-by-byte-offset, caret anchor, scroll
+// readout and typing sync — the pieces `pkg/ui` `v.editor` /
+// `ui.SharedDocument` do not expose (no spans, no decorations, no
+// hover offset, no caret anchor, no scroll readout, no text accessor).
+//
+// This file owns the whole replacement surface:
+//   * pure logic — tokenizer, offset<->line/col, display columns,
+//     edit operations, squiggle geometry — all under `test` below;
+//   * the view — `custom_editor_view`, custom-drawn from `pkg/ui`
+//     text/rect/canvas primitives (canvas is strokes-only, so text is
+//     one fixed-width mono text node per span; selection / find /
+//     caret are rect layers; squiggles are canvas strokes).
+//
+// INTEGRATION API (integrator wires main.blood/state.blood; this file
+// and editor_pane.blood are the only files this seat touched):
+//   1. Per tab, keep a `CustomEditorState` (or the same fields):
+//      source (the tab's real text — this replaces the shadow_source
+//      workaround as the source of truth), caret, anchor, scroll_line,
+//      viewport_lines, font_size, dragging, goal_col/has_goal,
+//      scroll_frac. `custom_editor_state_from_pane(s)` rebuilds it
+//      from the pane view-model; `custom_apply(state, msg)` is the
+//      only transition and returns `CustomEditResult`.
+//   2. Fill `EditorPaneState` (new fields, all defaulted): use_custom
+//      = true, custom_source/caret/anchor/scroll_line/viewport_lines/
+//      dragging/goal_col/has_goal/scroll_frac from the tab,
+//      custom_find = custom_find_ranges(source, find.query),
+//      custom_hover_offset = last hover offset (anchors the popup),
+//      caret_line = custom_offset_to_line_col(source, caret).0, and
+//      EditorPaneDiag.start/end = diagnostic byte range (0/0 derives
+//      the range from line/col + word at that offset).
+//   3. Handle the new `EditorPaneMsg.Custom(CustomEditorMsg)` arm:
+//      run `custom_apply`, store result.state back on the tab; when
+//      result.text_changed, the tab text IS result.state.source —
+//      bump rev (dirty), sync the engine from it, refresh find /
+//      diagnostics; when result.hover_offset is .Some(off) and the
+//      word there changed, request hover for `off` (existing
+//      HoverAt/CaretReq path) and store custom_hover_offset.
+//      Goto-diagnostic / find-next / minimap jumps become
+//      Custom(.SetCaret { offset, extend: false }) (or .SelectRange
+//      for a find match) instead of SharedDocument.position.
+//   4. Legacy path: use_custom = false keeps the old `v.editor_in`
+//      surface byte-for-byte, so the pane compiles and runs before
+//      the integrator flips the flag. Closing the gap = flipping it.
+//
+// Honest limits: geometry is monospace-cell based (char_w =
+// font_size * 0.6, tabular mono), exact for ASCII; non-ASCII counts
+// one cell per UTF-8 leading byte (wide glyphs will drift). IME
+// composition is consumed and dropped (committed text still inserts).
+// No undo history here — integrator keeps snapshots if it wants
+// undo/redo on top of text_changed. Completion/hover popups anchor
+// in-flow under the caret/hover line (push lines down), not as
+// floating overlays.
+namespace ide_blood
+
+// ---------------------------------------------------------------------------
+// Metrics (shared by view + pure geometry so hit-testing matches paint)
+// ---------------------------------------------------------------------------
+
+pub const CUSTOM_GUTTER_W: f32 = 52.0
+pub const CUSTOM_PAD_X: f32 = 10.0
+pub const CUSTOM_PAD_Y: f32 = 8.0
+pub const CUSTOM_TAB_W: u64 = 4
+priv const CUSTOM_MAX_VIEWPORT: u64 = 200
+priv const CUSTOM_MAX_SPANS_PER_LINE: u64 = 256
+priv const CUSTOM_MAX_FIND_PER_LINE: u64 = 64
+
+pub fn custom_char_w(font_size: f32) -> f32 {
+    let size = if font_size > 4.0 { font_size } else { 14.0 }
+    size * 0.6
+}
+
+pub fn custom_line_h(font_size: f32) -> f32 {
+    let size = if font_size > 4.0 { font_size } else { 14.0 }
+    size * 1.45
+}
+
+// ---------------------------------------------------------------------------
+// Spans and ranges
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum CustomSpanKind {
+    Plain
+    Keyword
+    TypeName
+    Builtin
+    BuiltinVar
+    Number
+    Str
+    Comment
+    HexColor
+    Call
+}
+
+/// One highlight span, byte range [start, end). `hex` is the literal's
+/// own colour for HexColor when Rune would paint it as itself
+/// (6 digits, bright enough), else 0 = amber fallback.
+pub struct CustomSpan {
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub kind: CustomSpanKind = .Plain
+    pub hex: u32 = 0u32
+}
+
+/// Byte range [start, end): find matches, selections.
+pub struct CustomRange {
+    pub start: u64 = 0
+    pub end: u64 = 0
+}
+
+/// Diagnostic byte range for squiggles. severity 1 = error (red),
+/// anything else = warning (amber), matching EditorPaneDiag.
+pub struct CustomDiagRange {
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub severity: u64 = 1
+}
+
+/// One squiggle stroke segment in canvas coordinates.
+pub struct CustomSeg {
+    pub x0: f32 = 0.0
+    pub y0: f32 = 0.0
+    pub x1: f32 = 0.0
+    pub y1: f32 = 0.0
+    pub severity: u64 = 1
+}
+
+// PrismScript vocabulary, mirrored from the Rune highlighter's tables
+// (src/compiler/types.rs KEYWORDS / TYPE_NAMES / BUILTIN_VARIABLES /
+// STDLIB_NAMESPACES, src/script.rs BUILTIN_SIGS names). Keep in sync
+// when the language grows; the tokenizer tests pin the shape.
+priv const CUSTOM_KEYWORDS: [str; 49] = [
+    "scene", "layer", "fn", "pub", "param", "const", "material",
+    "struct", "palette", "let", "var", "if", "else", "for", "in",
+    "return", "match", "while", "budget", "break", "continue",
+    "import", "as", "resolution", "seed", "background", "effects",
+    "export", "blend", "opacity", "particles", "simulation",
+    "animation", "export_sequence", "camera", "environment",
+    "texture", "render_target", "pass", "pass_template", "mask",
+    "procedural", "path", "color_space", "filter", "wrap", "circle",
+    "rectangle", "ring",
+]
+priv const CUSTOM_KEYWORDS_2: [str; 5] = ["line", "range", "true", "false", "field"]
+priv const CUSTOM_TYPES: [str; 9] = [
+    "float", "int", "bool", "vec2", "vec3", "vec4", "color", "mat3", "mat4",
+]
+priv const CUSTOM_BUILTIN_VARS: [str; 12] = [
+    "uv", "centered_uv", "seed", "time", "frame", "fps", "pi", "color",
+    "alpha", "surface_uv", "surface_pos", "surface_normal",
+]
+priv const CUSTOM_NAMESPACES: [str; 8] = [
+    "math", "vector", "color", "noise", "sdf", "geometry", "sampling",
+    "animation",
+]
+priv const CUSTOM_BUILTINS: [str; 89] = [
+    "sin", "cos", "abs", "exp", "sqrt", "length", "mix", "clamp",
+    "smoothstep", "vec2", "pow", "min", "max", "fract", "floor",
+    "noise", "fbm", "tan", "atan2", "step", "lerp", "remap",
+    "luminance", "rgb", "hsv", "vec3", "ceil", "round", "sign", "log",
+    "saturate", "dot", "normalize", "distance", "rotate", "random",
+    "worley", "ridged", "curl", "glow", "sd_circle", "sd_box",
+    "sd_ring", "sd_segment", "sdf_union", "sdf_smooth_union",
+    "sdf_intersection", "sdf_difference", "float", "gradient",
+    "sample_field", "domain_warp", "palette", "vec4", "int", "trunc",
+    "mat3", "mat4", "mat3_translate", "mat3_rotate", "mat3_scale",
+    "mat4_translate", "mat4_rotate_x", "mat4_rotate_y", "mat4_rotate_z",
+    "mat4_scale", "transpose", "ease_in", "ease_out", "ease_in_out",
+    "ease_out_back", "keyframe", "pulse", "loop_time", "pingpong",
+    "sd_bezier", "bezier_point", "stroke", "fill", "linear_gradient",
+    "radial_gradient", "repeat_uv", "repeat_id", "sd_triangle",
+    "sd_rounded_box", "hash2", "voronoi", "cross", "field_sample",
+]
+
+priv fn custom_in_table(word: str, table: [str]) -> bool {
+    for w in table { if w == word { return true } }
+    false
+}
+
+priv fn custom_is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn custom_is_ident(b: u8) -> bool {
+    custom_is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn custom_is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn custom_is_hex(b: u8) -> bool {
+    custom_is_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn custom_hex_val(b: u8) -> u32 {
+    if custom_is_digit(b) { (b - '0').to_u32() }
+    else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10u32 }
+    else { (b - 'A').to_u32() + 10u32 }
+}
+
+/// Byte-exact slice copy (main.blood str_range idiom: whole-run push,
+/// callers cut on char boundaries).
+pub fn custom_slice(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    let end = if to < s.len() { to } else { s.len() }
+    if from < end {
+        let run: view str = s[from..end]
+        out.push(run)
+    }
+    move out
+}
+
+/// Classify one identifier. Order: type > keyword > builtin var >
+/// builtin/namespace > call (next byte '(') > plain. Rune checks
+/// keyword first, which makes its type branch unreachable (types are
+/// also in KEYWORDS); type-first is the deliberate deviation so types
+/// actually paint cyan.
+priv fn custom_word_kind(word: str, next_byte: u8, has_next: bool) -> CustomSpanKind {
+    if custom_in_table(word, CUSTOM_TYPES) { .TypeName }
+    else if custom_in_table(word, CUSTOM_KEYWORDS)
+        || custom_in_table(word, CUSTOM_KEYWORDS_2) { .Keyword }
+    else if custom_in_table(word, CUSTOM_BUILTIN_VARS) { .BuiltinVar }
+    else if custom_in_table(word, CUSTOM_BUILTINS)
+        || custom_in_table(word, CUSTOM_NAMESPACES) { .Builtin }
+    else if has_next && next_byte == '(' { .Call }
+    else { .Plain }
+}
+
+/// Tokenize PrismScript into covering spans: every byte belongs to
+/// exactly one span, in order (plain runs included), so the view can
+/// paint line slices without gaps. Mirrors Rune highlight_spans:
+/// // comments, "strings" (no escape handling, stops at EOL),
+/// #hex colours, numbers, identifiers. One deviation: a number stops
+/// before ".." so `1..3` highlights as number/range/number instead
+/// of one number.
+pub fn custom_tokenize(source: str) -> Vec<CustomSpan> {
+    let spans: Vec<CustomSpan> = []
+    let n = source.len()
+    let i: u64 = 0
+    while i < n {
+        let b = source.byte(i)
+        if b == '/' && i + 1 < n && source.byte(i + 1) == '/' {
+            let start = i
+            while i < n && source.byte(i) != '\n' { i += 1 }
+            spans.push(CustomSpan { start: start, end: i, kind: .Comment })
+        } else if b == '"' {
+            let start = i
+            i += 1
+            while i < n && source.byte(i) != '"' && source.byte(i) != '\n' { i += 1 }
+            if i < n && source.byte(i) == '"' { i += 1 }
+            spans.push(CustomSpan { start: start, end: i, kind: .Str })
+        } else if b == '#' && i + 1 < n && custom_is_hex(source.byte(i + 1)) {
+            let start = i
+            i += 1
+            let value: u32 = 0u32
+            while i < n && custom_is_hex(source.byte(i)) {
+                value = value * 16u32 + custom_hex_val(source.byte(i))
+                i += 1
+            }
+            // Rune: paint the literal in its own colour only when it
+            // is exactly 6 digits and bright enough to read.
+            let bright = value / 65536u32 + (value / 256u32) % 256u32
+                + value % 256u32
+            let hex = if i - start == 7 && bright > 140u32 { value } else { 0u32 }
+            spans.push(CustomSpan { start: start, end: i, kind: .HexColor, hex: hex })
+        } else if custom_is_digit(b) {
+            let start = i
+            while i < n {
+                let c = source.byte(i)
+                if c == '.' && i + 1 < n && source.byte(i + 1) == '.' { break }
+                if custom_is_ident(c) || c == '.' { i += 1 } else { break }
+            }
+            spans.push(CustomSpan { start: start, end: i, kind: .Number })
+        } else if custom_is_ident_start(b) {
+            let start = i
+            while i < n && custom_is_ident(source.byte(i)) { i += 1 }
+            let word = custom_slice(source, start, i)
+            let has_next = i < n
+            let next_byte: u8 = if has_next { source.byte(i) } else { 0u8 }
+            spans.push(CustomSpan {
+                start: start, end: i
+                kind: custom_word_kind(word, next_byte, has_next)
+            })
+        } else {
+            // Plain run: whitespace/punctuation up to the next token.
+            let start = i
+            while i < n {
+                let c = source.byte(i)
+                if custom_is_ident_start(c) || custom_is_digit(c) || c == '"'
+                    || (c == '/' && i + 1 < n && source.byte(i + 1) == '/')
+                    || (c == '#' && i + 1 < n && custom_is_hex(source.byte(i + 1))) {
+                    break
+                }
+                i += 1
+            }
+            if i == start { i += 1 }
+            spans.push(CustomSpan { start: start, end: i, kind: .Plain })
+        }
+    }
+    move spans
+}
+
+// ---------------------------------------------------------------------------
+// Lines, offsets, display columns
+// ---------------------------------------------------------------------------
+
+/// Byte offset of each line start; always at least [0]. A trailing
+/// newline yields a final empty line, matching editor behaviour.
+pub fn custom_line_starts(source: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    for i in 0..source.len() {
+        if source.byte(i) == '\n' { starts.push(i + 1) }
+    }
+    move starts
+}
+
+pub fn custom_line_count(source: str) -> u64 { custom_line_starts(source).len() }
+
+/// End offset of `line` excluding the newline (clamped).
+pub fn custom_line_end(source: str, starts: Vec<u64>, line: u64) -> u64 {
+    if starts.len() == 0 { return 0 }
+    let at = if line < starts.len() { line } else { starts.len() - 1 }
+    if at + 1 < starts.len() { starts[at + 1] - 1 } else { source.len() }
+}
+
+/// (0-based line, byte column) for a byte offset, clamped to source.
+pub fn custom_offset_to_line_col(source: str, offset: u64) -> (u64, u64) {
+    let at = if offset < source.len() { offset } else { source.len() }
+    let starts = custom_line_starts(source)
+    let line: u64 = 0
+    for i in 0..starts.len() {
+        if starts[i] <= at { line = i } else { break }
+    }
+    (line, at - starts[line])
+}
+
+/// Byte offset for (0-based line, byte column), clamped to the line.
+pub fn custom_line_col_to_offset(source: str, line: u64, col: u64) -> u64 {
+    let starts = custom_line_starts(source)
+    let at = if line < starts.len() { line } else { starts.len() - 1 }
+    let end = custom_line_end(source, starts, at)
+    let want = starts[at] + col
+    if want < end { want } else { end }
+}
+
+/// Display cells from line start to `offset`: tab advances to the
+/// next multiple of CUSTOM_TAB_W, UTF-8 continuation bytes add 0,
+/// every other byte adds 1.
+pub fn custom_display_col(source: str, line_start: u64, offset: u64) -> u64 {
+    let col: u64 = 0
+    let i = line_start
+    let end = if offset < source.len() { offset } else { source.len() }
+    while i < end {
+        let b = source.byte(i)
+        if b == 9u8 { col += CUSTOM_TAB_W - (col % CUSTOM_TAB_W) }
+        else if !(b >= 128u8 && b < 192u8) { col += 1 }
+        i += 1
+    }
+    col
+}
+
+/// Byte offset on `line` nearest display column `want_col`.
+pub fn custom_offset_at_display_col(source: str, line: u64, want_col: u64) -> u64 {
+    let starts = custom_line_starts(source)
+    let at = if line < starts.len() { line } else { starts.len() - 1 }
+    let end = custom_line_end(source, starts, at)
+    let i = starts[at]
+    while i < end {
+        let col = custom_display_col(source, starts[at], i)
+        if col >= want_col { return i }
+        let next_col = custom_display_col(source, starts[at], i + 1)
+        if next_col > want_col {
+            // Inside a tab/wide step: nearer edge wins.
+            return if want_col - col <= next_col - want_col { i } else { i + 1 }
+        }
+        i += 1
+    }
+    end
+}
+
+/// Identifier range around `offset` (empty range at offset when the
+/// byte there is not an identifier byte). Hover/double-click unit.
+pub fn custom_word_at(source: str, offset: u64) -> (u64, u64) {
+    let at = if offset < source.len() { offset } else { source.len() }
+    let start = at
+    while start > 0 && custom_is_ident(source.byte(start - 1)) { start -= 1 }
+    let end = at
+    while end < source.len() && custom_is_ident(source.byte(end)) { end += 1 }
+    (start, end)
+}
+
+/// All non-overlapping occurrences of `query` (find highlight ranges;
+/// same semantics as state.find_all, kept local so this file has no
+/// state dependency).
+pub fn custom_find_ranges(source: str, query: str) -> Vec<CustomRange> {
+    let hits: Vec<CustomRange> = []
+    if query == "" || source.len() < query.len() { return move hits }
+    let i: u64 = 0
+    while i + query.len() <= source.len() {
+        let hit = true
+        for k in 0..query.len() {
+            if source.byte(i + k) != query.byte(k) { hit = false; break }
+        }
+        if hit {
+            hits.push(CustomRange { start: i, end: i + query.len() })
+            i += query.len()
+        } else {
+            i += 1
+        }
+    }
+    move hits
+}
+
+/// Wavy squiggle segments from x0 to x1 at baseline y: half-period
+/// 3pt, amplitude 1.6pt, alternating. Pure geometry for the canvas
+/// painter; at least one segment, capped so one line stays well
+/// under the 256-stroke canvas limit.
+pub fn custom_squiggle_segments(x0: f32, x1: f32, y: f32, severity: u64) -> Vec<CustomSeg> {
+    let segs: Vec<CustomSeg> = []
+    let end_x = if x1 > x0 + 4.0 { x1 } else { x0 + 4.0 }
+    let x = x0
+    let up = true
+    while x < end_x && segs.len() < 240 {
+        let next = if x + 3.0 < end_x { x + 3.0 } else { end_x }
+        segs.push(CustomSeg {
+            x0: x, y0: if up { y } else { y + 1.6 }
+            x1: next, y1: if up { y + 1.6 } else { y }
+            severity: severity
+        })
+        x = next
+        up = !up
+    }
+    move segs
+}
+
+// ---------------------------------------------------------------------------
+// Editor state + messages + the one pure transition
+// ---------------------------------------------------------------------------
+
+/// Everything the custom surface needs, owned per tab by the
+/// integrator. `source` is the tab's real text; caret/anchor are byte
+/// offsets (selection = between them, caret is the moving end);
+/// scroll_line is the first visible line (the scroll readout the old
+/// surface lacked); viewport_lines is how many lines the view paints.
+pub struct CustomEditorState {
+    pub source: str = ""
+    pub caret: u64 = 0
+    pub anchor: u64 = 0
+    pub scroll_line: u64 = 0
+    pub viewport_lines: u64 = 40
+    pub font_size: f32 = 14.0
+    pub dragging: bool = false
+    pub goal_col: u64 = 0
+    pub has_goal: bool = false
+    pub scroll_frac: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum CustomKey {
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    PageUp
+    PageDown
+    Backspace
+    Delete
+    Enter
+    Tab
+    SelectAll
+}
+
+/// Raw surface input, already translated from `ui.InputEvent` by the
+/// view (pointer coordinates are points relative to the surface rect,
+/// gutter included). `custom_apply` turns them into edits — the view
+/// itself never mutates anything.
+pub enum CustomEditorMsg {
+    PointerDown { x: f32, y: f32, extend: bool, clicks: u32 }
+    PointerMove { x: f32, y: f32 }
+    PointerUp
+    PointerLeave
+    Wheel { dy: f32 }
+    Key { key: CustomKey, extend: bool, word: bool }
+    InsertText(str)
+    ScrollToLine(u64)
+    SetCaret { offset: u64, extend: bool }
+    SelectRange { start: u64, end: u64 }
+}
+
+/// Result of one `custom_apply`. Integrator: store `state`; on
+/// text_changed sync engine/dirty/find from state.source; on
+/// hover_offset .Some(off) request hover for that byte offset
+/// (compare custom_word_at first to throttle mouse-move churn).
+pub struct CustomEditResult {
+    pub state: CustomEditorState
+    pub text_changed: bool = false
+    pub caret_changed: bool = false
+    pub hover_offset: Option<u64> = .None
+}
+
+priv fn custom_clamp_offset(source: str, offset: u64) -> u64 {
+    let at = if offset < source.len() { offset } else { source.len() }
+    // Snap back to a char boundary (never split UTF-8).
+    while at > 0 && at < source.len() && source.byte(at) >= 128u8 && source.byte(at) < 192u8 {
+        at -= 1
+    }
+    at
+}
+
+priv fn custom_prev_char(source: str, offset: u64) -> u64 {
+    if offset == 0 { return 0 }
+    let at = offset - 1
+    while at > 0 && source.byte(at) >= 128u8 && source.byte(at) < 192u8 { at -= 1 }
+    at
+}
+
+priv fn custom_next_char(source: str, offset: u64) -> u64 {
+    if offset >= source.len() { return source.len() }
+    let at = offset + 1
+    while at < source.len() && source.byte(at) >= 128u8 && source.byte(at) < 192u8 { at += 1 }
+    at
+}
+
+priv fn custom_sel_lo(s: CustomEditorState) -> u64 {
+    if s.caret < s.anchor { s.caret } else { s.anchor }
+}
+
+priv fn custom_sel_hi(s: CustomEditorState) -> u64 {
+    if s.caret < s.anchor { s.anchor } else { s.caret }
+}
+
+/// Replace [lo, hi) with `text`; caret lands after the inserted text.
+priv fn custom_replace(mut s: CustomEditorState, lo: u64, hi: u64, text: str) -> CustomEditorState {
+    let out: str = ""
+    out.push(custom_slice(s.source, 0, lo))
+    out.push(text)
+    out.push(custom_slice(s.source, hi, s.source.len()))
+    s.source = move out
+    s.caret = lo + text.len()
+    s.anchor = s.caret
+    s.has_goal = false
+    s
+}
+
+/// Scroll so the caret line is inside the viewport (scroll readout
+/// stays truthful after every caret move; wheel/scrollbar moves do
+/// not call this, so the user can scroll away from the caret).
+pub fn custom_ensure_visible(mut s: CustomEditorState) -> CustomEditorState {
+    let view = if s.viewport_lines == 0 { 40 }
+        else if s.viewport_lines > CUSTOM_MAX_VIEWPORT { CUSTOM_MAX_VIEWPORT }
+        else { s.viewport_lines }
+    let (line, _) = custom_offset_to_line_col(s.source, s.caret)
+    if line < s.scroll_line { s.scroll_line = line }
+    else if line >= s.scroll_line + view { s.scroll_line = line + 1 - view }
+    let total = custom_line_count(s.source)
+    let max_scroll = if total > view { total - view } else { 0 }
+    if s.scroll_line > max_scroll && line < s.scroll_line {
+        // Only clamp when the caret is above; a short file after a
+        // big delete must not strand the view past the end.
+        s.scroll_line = max_scroll
+    }
+    if total <= view { s.scroll_line = 0 }
+    s
+}
+
+/// Byte offset at surface point (x, y): y picks the line from
+/// scroll_line, x picks the display column past the gutter. This is
+/// the hover-by-byte-offset and click-to-caret mapping.
+pub fn custom_offset_at_point(s: CustomEditorState, x: f32, y: f32) -> u64 {
+    let line_h = custom_line_h(s.font_size)
+    let rel_y = y - CUSTOM_PAD_Y
+    let row: u64 = if rel_y <= 0.0 { 0 } else { (rel_y / line_h).to_u64() }
+    let total = custom_line_count(s.source)
+    let line = s.scroll_line + row
+    let at_line = if line < total { line } else { total - 1 }
+    let rel_x = x - CUSTOM_GUTTER_W - CUSTOM_PAD_X
+    let char_w = custom_char_w(s.font_size)
+    let col: u64 = if rel_x <= 0.0 { 0 }
+        else { ((rel_x + char_w * 0.5) / char_w).to_u64() }
+    custom_offset_at_display_col(s.source, at_line, col)
+}
+
+/// Caret anchor point (x, y) in surface coordinates: where a popup
+/// for the caret belongs. y is the top of the caret line.
+pub fn custom_caret_point(s: CustomEditorState) -> (f32, f32) {
+    let (line, _) = custom_offset_to_line_col(s.source, s.caret)
+    let starts = custom_line_starts(s.source)
+    let col = custom_display_col(s.source, starts[line], s.caret)
+    let row = if line >= s.scroll_line { line - s.scroll_line } else { 0 }
+    (
+        CUSTOM_GUTTER_W + CUSTOM_PAD_X + col.to_f32() * custom_char_w(s.font_size),
+        CUSTOM_PAD_Y + row.to_f32() * custom_line_h(s.font_size),
+    )
+}
+
+priv fn custom_word_left(source: str, offset: u64) -> u64 {
+    let at = custom_clamp_offset(source, offset)
+    while at > 0 && !custom_is_ident(source.byte(at - 1)) { at -= 1 }
+    while at > 0 && custom_is_ident(source.byte(at - 1)) { at -= 1 }
+    at
+}
+
+priv fn custom_word_right(source: str, offset: u64) -> u64 {
+    let at = custom_clamp_offset(source, offset)
+    while at < source.len() && !custom_is_ident(source.byte(at)) { at += 1 }
+    while at < source.len() && custom_is_ident(source.byte(at)) { at += 1 }
+    at
+}
+
+priv fn custom_move_vertical(mut s: CustomEditorState, delta_lines: u64, down: bool, extend: bool) -> CustomEditorState {
+    let starts = custom_line_starts(s.source)
+    let (line, _) = custom_offset_to_line_col(s.source, s.caret)
+    if !s.has_goal {
+        s.goal_col = custom_display_col(s.source, starts[line], s.caret)
+        s.has_goal = true
+    }
+    let target = if down {
+        let want = line + delta_lines
+        if want < starts.len() { want } else { starts.len() - 1 }
+    } else if line >= delta_lines { line - delta_lines } else { 0 }
+    s.caret = custom_offset_at_display_col(s.source, target, s.goal_col)
+    if !extend { s.anchor = s.caret }
+    s
+}
+
+priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool, word: bool) -> (CustomEditorState, bool) {
+    let changed = false
+    match key {
+        .Left => {
+            if word {
+                s.caret = custom_word_left(s.source, s.caret)
+            } else if !extend && s.caret != s.anchor {
+                s.caret = custom_sel_lo(s)
+            } else {
+                s.caret = custom_prev_char(s.source, s.caret)
+            }
+            if !extend { s.anchor = s.caret }
+            s.has_goal = false
+        }
+        .Right => {
+            if word {
+                s.caret = custom_word_right(s.source, s.caret)
+            } else if !extend && s.caret != s.anchor {
+                s.caret = custom_sel_hi(s)
+            } else {
+                s.caret = custom_next_char(s.source, s.caret)
+            }
+            if !extend { s.anchor = s.caret }
+            s.has_goal = false
+        }
+        .Up => { s = custom_move_vertical(s, 1, false, extend) }
+        .Down => { s = custom_move_vertical(s, 1, true, extend) }
+        .PageUp => {
+            let step = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
+            s = custom_move_vertical(s, step, false, extend)
+        }
+        .PageDown => {
+            let step = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
+            s = custom_move_vertical(s, step, true, extend)
+        }
+        .Home => {
+            if word {
+                s.caret = 0
+            } else {
+                // Toggle: first non-whitespace, then column 0.
+                let starts = custom_line_starts(s.source)
+                let (line, _) = custom_offset_to_line_col(s.source, s.caret)
+                let end = custom_line_end(s.source, starts, line)
+                let first = starts[line]
+                while first < end
+                    && (s.source.byte(first) == ' ' || s.source.byte(first) == 9u8) {
+                    first += 1
+                }
+                s.caret = if s.caret == first { starts[line] } else { first }
+            }
+            if !extend { s.anchor = s.caret }
+            s.has_goal = false
+        }
+        .End => {
+            if word {
+                s.caret = s.source.len()
+            } else {
+                let starts = custom_line_starts(s.source)
+                let (line, _) = custom_offset_to_line_col(s.source, s.caret)
+                s.caret = custom_line_end(s.source, starts, line)
+            }
+            if !extend { s.anchor = s.caret }
+            s.has_goal = false
+        }
+        .Backspace => {
+            if s.caret != s.anchor {
+                s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), "")
+                changed = true
+            } else if s.caret > 0 {
+                let lo = custom_prev_char(s.source, s.caret)
+                s = custom_replace(s, lo, s.caret, "")
+                changed = true
+            }
+        }
+        .Delete => {
+            if s.caret != s.anchor {
+                s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), "")
+                changed = true
+            } else if s.caret < s.source.len() {
+                let hi = custom_next_char(s.source, s.caret)
+                s = custom_replace(s, s.caret, hi, "")
+                changed = true
+            }
+        }
+        .Enter => {
+            // Newline + copy the caret line's indentation.
+            let starts = custom_line_starts(s.source)
+            let (line, _) = custom_offset_to_line_col(s.source, custom_sel_lo(s))
+            let end = custom_line_end(s.source, starts, line)
+            let first = starts[line]
+            while first < end
+                && (s.source.byte(first) == ' ' || s.source.byte(first) == 9u8) {
+                first += 1
+            }
+            let indent = custom_slice(s.source, starts[line], first)
+            let text: str = "\n"
+            text.push(indent)
+            s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), text)
+            changed = true
+        }
+        .Tab => {
+            s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), "    ")
+            changed = true
+        }
+        .SelectAll => {
+            s.anchor = 0
+            s.caret = s.source.len()
+            s.has_goal = false
+        }
+    }
+    (s, changed)
+}
+
+/// The one pure transition: surface input in, new state out. Typing
+/// syncs by construction — the edited text is in result.state.source,
+/// no shadow copy to drift.
+pub fn custom_apply(s_in: CustomEditorState, msg: CustomEditorMsg) -> CustomEditResult {
+    let s = s_in
+    s.caret = custom_clamp_offset(s.source, s.caret)
+    s.anchor = custom_clamp_offset(s.source, s.anchor)
+    let before_caret = s.caret
+    let before_anchor = s.anchor
+    let text_changed = false
+    let hover: Option<u64> = .None
+    let follow_caret = true
+    match move msg {
+        .PointerDown { x, y, extend, clicks } => {
+            let at = custom_offset_at_point(s, x, y)
+            if clicks >= 3 {
+                let starts = custom_line_starts(s.source)
+                let (line, _) = custom_offset_to_line_col(s.source, at)
+                s.anchor = starts[line]
+                s.caret = custom_line_end(s.source, starts, line)
+            } else if clicks == 2 {
+                let (lo, hi) = custom_word_at(s.source, at)
+                s.anchor = lo
+                s.caret = hi
+            } else {
+                s.caret = at
+                if !extend { s.anchor = at }
+            }
+            s.dragging = true
+            s.has_goal = false
+        }
+        .PointerMove { x, y } => {
+            let at = custom_offset_at_point(s, x, y)
+            if s.dragging {
+                s.caret = at
+                s.has_goal = false
+            } else {
+                hover = .Some(at)
+                follow_caret = false
+            }
+        }
+        .PointerUp => { s.dragging = false; follow_caret = false }
+        .PointerLeave => { s.dragging = false; follow_caret = false }
+        .Wheel { dy } => {
+            // dy is points (+down). Accumulate sub-line remainders
+            // so trackpads scroll smoothly instead of in jumps.
+            let total = custom_line_count(s.source)
+            let view = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
+            let max_scroll = if total > view { total - view } else { 0 }
+            s.scroll_frac += dy / custom_line_h(s.font_size)
+            while s.scroll_frac >= 1.0 {
+                if s.scroll_line < max_scroll { s.scroll_line += 1 }
+                s.scroll_frac -= 1.0
+            }
+            while s.scroll_frac <= -1.0 {
+                if s.scroll_line > 0 { s.scroll_line -= 1 }
+                s.scroll_frac += 1.0
+            }
+            follow_caret = false
+        }
+        .Key { key, extend, word } => {
+            let (next, changed) = custom_apply_key(s, key, extend, word)
+            s = next
+            text_changed = changed
+        }
+        .InsertText(text) => {
+            if text.len() > 0 {
+                s = custom_replace(s, custom_sel_lo(s), custom_sel_hi(s), text)
+                text_changed = true
+            }
+        }
+        .ScrollToLine(line) => {
+            let total = custom_line_count(s.source)
+            let view = if s.viewport_lines == 0 { 40 } else { s.viewport_lines }
+            let max_scroll = if total > view { total - view } else { 0 }
+            s.scroll_line = if line < max_scroll { line } else { max_scroll }
+            s.scroll_frac = 0.0
+            follow_caret = false
+        }
+        .SetCaret { offset, extend } => {
+            s.caret = custom_clamp_offset(s.source, offset)
+            if !extend { s.anchor = s.caret }
+            s.has_goal = false
+        }
+        .SelectRange { start, end } => {
+            s.anchor = custom_clamp_offset(s.source, start)
+            s.caret = custom_clamp_offset(s.source, end)
+            s.has_goal = false
+        }
+    }
+    if follow_caret { s = custom_ensure_visible(s) }
+    CustomEditResult {
+        state: s
+        text_changed: text_changed
+        caret_changed: s.caret != before_caret || s.anchor != before_anchor
+        hover_offset: hover
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View: custom-drawn surface from pkg/ui primitives
+// ---------------------------------------------------------------------------
+
+/// Rebuild the pure state from the pane view-model (integrator fills
+/// the custom_* fields from the active tab each frame).
+pub fn custom_editor_state_from_pane(s: EditorPaneState) -> CustomEditorState {
+    CustomEditorState {
+        source: s.custom_source.clone()
+        caret: s.custom_caret
+        anchor: s.custom_anchor
+        scroll_line: s.custom_scroll_line
+        viewport_lines: s.custom_viewport_lines
+        font_size: s.font_size
+        dragging: s.custom_dragging
+        goal_col: s.custom_goal_col
+        has_goal: s.custom_has_goal
+        scroll_frac: s.custom_scroll_frac
+    }
+}
+
+// Rune theme inks (ide_rune/theme.rs), same palette as editor_pane.
+priv fn cc_rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+priv fn cc_alpha(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+priv struct CustomStyles {
+    plain: ui.StyleId
+    keyword: ui.StyleId
+    type_name: ui.StyleId
+    builtin: ui.StyleId
+    builtin_var: ui.StyleId
+    number: ui.StyleId
+    str: ui.StyleId
+    comment: ui.StyleId
+    call: ui.StyleId
+    hex_amber: ui.StyleId
+    gutter: ui.StyleId
+    gutter_caret: ui.StyleId
+}
+
+priv fn custom_styles<Msg>(font_size: f32, mut v: ui.View<Msg>) -> CustomStyles {
+    let mono = ui.Font.sized(font_size, ui.FACE_TABULAR_MONO)
+    CustomStyles {
+        plain: v.style(ui.Style { color: .Some(cc_rgb(0xf4f6ffu32)), font: mono })
+        keyword: v.style(ui.Style { color: .Some(cc_rgb(0xff77ccu32)), font: mono })
+        type_name: v.style(ui.Style { color: .Some(cc_rgb(0x38e1ffu32)), font: mono })
+        builtin: v.style(ui.Style { color: .Some(cc_rgb(0x38e1ffu32)), font: mono })
+        builtin_var: v.style(ui.Style { color: .Some(cc_rgb(0x8b5cf6u32)), font: mono })
+        number: v.style(ui.Style { color: .Some(cc_rgb(0xffb86bu32)), font: mono })
+        str: v.style(ui.Style { color: .Some(cc_rgb(0xffce62u32)), font: mono })
+        comment: v.style(ui.Style { color: .Some(cc_rgb(0x6d7598u32)), font: mono })
+        call: v.style(ui.Style { color: .Some(cc_rgb(0xffce62u32)), font: mono })
+        hex_amber: v.style(ui.Style { color: .Some(cc_rgb(0xffb86bu32)), font: mono })
+        gutter: v.style(ui.Style { color: .Some(cc_rgb(0x6d7598u32)), font: mono })
+        gutter_caret: v.style(ui.Style { color: .Some(cc_rgb(0x38e1ffu32)), font: mono })
+    }
+}
+
+priv fn custom_span_style<Msg>(
+    span: CustomSpan, styles: CustomStyles, font_size: f32, mut v: ui.View<Msg>,
+) -> ui.StyleId {
+    match span.kind {
+        .Plain => styles.plain
+        .Keyword => styles.keyword
+        .TypeName => styles.type_name
+        .Builtin => styles.builtin
+        .BuiltinVar => styles.builtin_var
+        .Number => styles.number
+        .Str => styles.str
+        .Comment => styles.comment
+        .Call => styles.call
+        .HexColor => if span.hex != 0u32 {
+            v.style(ui.Style {
+                color: .Some(cc_rgb(span.hex))
+                font: ui.Font.sized(font_size, ui.FACE_TABULAR_MONO)
+            })
+        } else { styles.hex_amber }
+    }
+}
+
+/// Display text for a source slice: tabs expand to spaces to the next
+/// tab stop (col = display column at slice start), CR becomes space.
+priv fn custom_display_text(source: str, from: u64, to: u64, start_col: u64) -> str {
+    let out: str = ""
+    let col = start_col
+    let i = from
+    while i < to && i < source.len() {
+        let b = source.byte(i)
+        if b == 9u8 {
+            let spaces = CUSTOM_TAB_W - (col % CUSTOM_TAB_W)
+            for _k in 0..spaces { out.push(" ") }
+            col += spaces
+            i += 1
+        } else if b == 13u8 {
+            out.push(" ")
+            col += 1
+            i += 1
+        } else {
+            // Copy the whole UTF-8 char run byte-exact.
+            let next = custom_next_char(source, i)
+            let stop = if next < to { next } else { to }
+            out.push(custom_slice(source, i, stop))
+            col += 1
+            i = stop
+        }
+    }
+    move out
+}
+
+/// Diagnostic ranges for painting: explicit start/end when the
+/// integrator filled them, else derived from 1-based line/col + the
+/// word at that offset (never invented beyond the reported position).
+priv fn custom_diag_ranges(s: EditorPaneState) -> Vec<CustomDiagRange> {
+    let ranges: Vec<CustomDiagRange> = []
+    for i in 0..s.diagnostics.len() {
+        let d = s.diagnostics[i].clone()
+        if d.end > d.start {
+            ranges.push(CustomDiagRange {
+                start: d.start, end: d.end, severity: d.severity
+            })
+        } else {
+            let line = if d.line > 0 { d.line - 1 } else { 0 }
+            let col = if d.col > 0 { d.col - 1 } else { 0 }
+            let at = custom_line_col_to_offset(s.custom_source, line, col)
+            let (lo, hi) = custom_word_at(s.custom_source, at)
+            ranges.push(CustomDiagRange {
+                start: if hi > lo { lo } else { at }
+                end: if hi > lo { hi } else { at + 1 }
+                severity: d.severity
+            })
+        }
+    }
+    move ranges
+}
+
+priv fn custom_paint_squiggles(segs: Vec<CustomSeg>, mut c: ui.canvas.Ctx) {
+    for i in 0..segs.len() {
+        let seg = segs[i].clone()
+        let ink = if seg.severity == 1 { cc_rgb(0xff6b81u32) } else { cc_rgb(0xffb86bu32) }
+        c.line(
+            ui.canvas.Pt.new(seg.x0, seg.y0),
+            ui.canvas.Pt.new(seg.x1, seg.y1),
+            ui.canvas.StrokeStyle { width: 1.4, ink: ink },
+        )
+    }
+}
+
+/// One highlight rect layer inside a line stack: spacer to the
+/// segment's column, then a translucent rect over its cells.
+priv fn custom_rect_layer<Msg>(
+    key: str, col0: u64, col1: u64, char_w: f32, line_h: f32,
+    hex: u32, alpha: f32, mut v: ui.View<Msg>,
+) {
+    let cells = if col1 > col0 { col1 - col0 } else { 1 }
+    v.row(key, ui.Box { gap: 0.0, h: .Fixed(line_h) }) { mut v =>
+        v.spacer("pad", .Fixed(CUSTOM_PAD_X + col0.to_f32() * char_w), .Fixed(1.0))
+        v.rect("hl", ui.Box {
+            w: .Fixed(cells.to_f32() * char_w), h: .Fixed(line_h)
+            style: v.style(ui.Style { bg: .Some(cc_alpha(hex, alpha)) })
+        })
+        v.decorative()
+    }
+}
+
+/// Paint one visible line: gutter number, then a stack of layers
+/// (current-line, find, selection, tokens, squiggles, caret).
+priv fn custom_line_row<Msg>(
+    s: EditorPaneState,
+    line: u64,
+    starts: Vec<u64>,
+    spans: Vec<CustomSpan>,
+    diags: Vec<CustomDiagRange>,
+    styles: CustomStyles,
+    mut v: ui.View<Msg>,
+) {
+    let source = s.custom_source
+    let char_w = custom_char_w(s.font_size)
+    let line_h = custom_line_h(s.font_size)
+    let line_start = starts[line]
+    let line_end = custom_line_end(source, starts, line)
+    let (caret_line, _) = custom_offset_to_line_col(source, s.custom_caret)
+    let sel_lo = if s.custom_caret < s.custom_anchor { s.custom_caret } else { s.custom_anchor }
+    let sel_hi = if s.custom_caret < s.custom_anchor { s.custom_anchor } else { s.custom_caret }
+    v.row("line-${line}", ui.Box { gap: 0.0, h: .Fixed(line_h) }) { mut v =>
+        v.text_box("ln", "${line + 1}", .Fixed(CUSTOM_GUTTER_W), .Fixed(line_h),
+            if line == caret_line { styles.gutter_caret } else { styles.gutter })
+        v.stack("code-${line}", ui.Box { w: .Fill, h: .Fixed(line_h) }) { mut v =>
+            if line == caret_line {
+                v.row("cur-line", ui.Box { gap: 0.0, h: .Fixed(line_h) }) { mut v =>
+                    v.rect("cur-bg", ui.Box {
+                        w: .Fill, h: .Fixed(line_h)
+                        style: v.style(ui.Style { bg: .Some(cc_alpha(0x8b5cf6u32, 0.08)) })
+                    })
+                    v.decorative()
+                }
+            }
+            // Find-match highlights (current match stronger).
+            let find_shown: u64 = 0
+            for i in 0..s.custom_find.len() {
+                if find_shown >= CUSTOM_MAX_FIND_PER_LINE { break }
+                let m = s.custom_find[i].clone()
+                if m.end > line_start && m.start < line_end {
+                    let lo = if m.start > line_start { m.start } else { line_start }
+                    let hi = if m.end < line_end { m.end } else { line_end }
+                    custom_rect_layer(
+                        "find-${i}",
+                        custom_display_col(source, line_start, lo),
+                        custom_display_col(source, line_start, hi),
+                        char_w, line_h, 0xffce62u32,
+                        if i == s.find_index { 0.45 } else { 0.22 },
+                        mut v,
+                    )
+                    find_shown += 1
+                }
+            }
+            // Selection.
+            if sel_hi > sel_lo && sel_hi > line_start && sel_lo <= line_end {
+                let lo = if sel_lo > line_start { sel_lo } else { line_start }
+                let hi = if sel_hi < line_end { sel_hi } else { line_end }
+                custom_rect_layer(
+                    "selection",
+                    custom_display_col(source, line_start, lo),
+                    custom_display_col(source, line_start, hi),
+                    char_w, line_h, 0x8b5cf6u32, 0.38, mut v,
+                )
+            }
+            // Token text: one fixed-width mono node per span slice.
+            v.row("tokens", ui.Box { gap: 0.0, h: .Fixed(line_h) }) { mut v =>
+                v.spacer("pad", .Fixed(CUSTOM_PAD_X), .Fixed(1.0))
+                let shown: u64 = 0
+                for i in 0..spans.len() {
+                    if shown >= CUSTOM_MAX_SPANS_PER_LINE { break }
+                    let span = spans[i].clone()
+                    if span.start >= line_end && line_end > line_start { break }
+                    if span.end > line_start {
+                        let lo = if span.start > line_start { span.start } else { line_start }
+                        let hi = if span.end < line_end { span.end } else { line_end }
+                        if hi > lo {
+                            let col0 = custom_display_col(source, line_start, lo)
+                            let col1 = custom_display_col(source, line_start, hi)
+                            let cells = if col1 > col0 { col1 - col0 } else { 1 }
+                            v.text_box(
+                                "tok-${i}",
+                                custom_display_text(source, lo, hi, col0),
+                                .Fixed(cells.to_f32() * char_w), .Fixed(line_h),
+                                custom_span_style(span, styles, s.font_size, mut v),
+                            )
+                            shown += 1
+                        }
+                    }
+                }
+            }
+            // Diagnostic squiggles (canvas strokes under the text).
+            let segs: Vec<CustomSeg> = []
+            for i in 0..diags.len() {
+                let d = diags[i].clone()
+                if d.end > line_start && d.start <= line_end {
+                    let lo = if d.start > line_start { d.start } else { line_start }
+                    let hi = if d.end < line_end { d.end } else { line_end }
+                    let x0 = custom_display_col(source, line_start, lo).to_f32() * char_w
+                    let x1 = custom_display_col(source, line_start, hi).to_f32() * char_w
+                    let wave = custom_squiggle_segments(x0, x1, line_h - 4.6, d.severity)
+                    for k in 0..wave.len() {
+                        if segs.len() < 240 { segs.push(wave[k].clone()) }
+                    }
+                }
+            }
+            if segs.len() > 0 {
+                let line_cols = custom_display_col(source, line_start, line_end)
+                v.row("squiggles", ui.Box { gap: 0.0, h: .Fixed(line_h) }) { mut v =>
+                    v.spacer("pad", .Fixed(CUSTOM_PAD_X), .Fixed(1.0))
+                    v.canvas("squiggle-${line}",
+                        ui.Size { w: (line_cols + 2).to_f32() * char_w, h: line_h },
+                        |mut c, _| { custom_paint_squiggles(segs, mut c) })
+                    v.decorative()
+                }
+            }
+            // Caret.
+            if line == caret_line {
+                let col = custom_display_col(source, line_start, s.custom_caret)
+                v.row("caret-row", ui.Box { gap: 0.0, h: .Fixed(line_h) }) { mut v =>
+                    v.spacer("pad", .Fixed(CUSTOM_PAD_X + col.to_f32() * char_w), .Fixed(1.0))
+                    v.rect("caret", ui.Box {
+                        w: .Fixed(2.0), h: .Fixed(line_h)
+                        style: v.style(ui.Style { bg: .Some(cc_rgb(0x38e1ffu32)) })
+                    })
+                    v.decorative()
+                }
+            }
+        }
+    }
+}
+
+/// Translate one raw input event into a pane message. Completion
+/// popup keys (Tab/Escape/Up/Down while open) keep Rune behaviour;
+/// everything else is surface input for `custom_apply`. Committed
+/// text arrives as InputKind.Text (Space included), named keys as
+/// InputKind.Key; IME composition is consumed and dropped.
+priv fn custom_input_reply<Msg>(
+    ev: ui.InputEvent,
+    completion_len: u64,
+    completion_selected: u64,
+    send: |move EditorPaneMsg| -> Msg,
+) -> ui.Reply<Msg> {
+    // Copy scalars out before the move-match on kind (Text owns a str).
+    let ex = ev.x
+    let ey = ev.y
+    let shift = ev.mods.shift
+    let word_mod = ev.mods.cmd || ev.mods.ctrl || ev.mods.opt
+    let cmd_ctrl = ev.mods.cmd || ev.mods.ctrl
+    match move ev.kind {
+        .Down { button, clicks } => {
+            if button is .Left {
+                .Send(send(.Custom(.PointerDown {
+                    x: ex, y: ey, extend: shift, clicks: clicks
+                })))
+            } else { .Pass }
+        }
+        .Move => .Send(send(.Custom(.PointerMove { x: ex, y: ey })))
+        .Up { .. } => .Send(send(.Custom(.PointerUp)))
+        .Cancel => .Send(send(.Custom(.PointerUp)))
+        .Leave => .Send(send(.Custom(.PointerLeave)))
+        .Wheel { dy, .. } => .Send(send(.Custom(.Wheel { dy: dy })))
+        .Text { text } => .Send(send(.Custom(.InsertText(move text))))
+        .Composing { .. } => .Take
+        .Key { key, .. } => {
+            let extend = shift
+            let word = word_mod
+            match key {
+                .Tab => if completion_len > 0 {
+                    .Send(send(.CompletionAccept))
+                } else {
+                    .Send(send(.Custom(.Key { key: .Tab, extend: extend, word: word })))
+                }
+                .Escape => if completion_len > 0 {
+                    .Send(send(.CompletionDismiss))
+                } else { .Pass }
+                .Up => if completion_len > 0 && !extend {
+                    .Send(send(.CompletionSelect(
+                        if completion_selected > 0 { completion_selected - 1 }
+                        else { completion_len - 1 })))
+                } else {
+                    .Send(send(.Custom(.Key { key: .Up, extend: extend, word: word })))
+                }
+                .Down => if completion_len > 0 && !extend {
+                    .Send(send(.CompletionSelect(
+                        if completion_selected + 1 < completion_len {
+                            completion_selected + 1
+                        } else { 0 })))
+                } else {
+                    .Send(send(.Custom(.Key { key: .Down, extend: extend, word: word })))
+                }
+                .Left => .Send(send(.Custom(.Key { key: .Left, extend: extend, word: word })))
+                .Right => .Send(send(.Custom(.Key { key: .Right, extend: extend, word: word })))
+                .Home => .Send(send(.Custom(.Key { key: .Home, extend: extend, word: word })))
+                .End => .Send(send(.Custom(.Key { key: .End, extend: extend, word: word })))
+                .PageUp => .Send(send(.Custom(.Key { key: .PageUp, extend: extend, word: word })))
+                .PageDown => .Send(send(.Custom(.Key { key: .PageDown, extend: extend, word: word })))
+                .Backspace => .Send(send(.Custom(.Key { key: .Backspace, extend: extend, word: word })))
+                .Delete => .Send(send(.Custom(.Key { key: .Delete, extend: extend, word: word })))
+                .Enter => .Send(send(.Custom(.Key { key: .Enter, extend: extend, word: word })))
+                .Char { ch } => if cmd_ctrl && ch == 97u32 {
+                    .Send(send(.Custom(.Key { key: .SelectAll, extend: false, word: false })))
+                } else { .Pass }
+                _ => .Pass
+            }
+        }
+        _ => .Pass
+    }
+}
+
+/// The custom surface: visible lines only (scroll_line window),
+/// scrollbar thumb with drag, hover/completion popups anchored
+/// in-flow under their line, raw input via on_input. Pure view.
+pub fn custom_editor_view<Msg>(
+    s: EditorPaneState,
+    send: |move EditorPaneMsg| -> Msg,
+    mut v: ui.View<Msg>,
+) {
+    let source = s.custom_source
+    let starts = custom_line_starts(source)
+    let total = starts.len()
+    let spans = custom_tokenize(source)
+    let diags = custom_diag_ranges(s)
+    let styles = custom_styles(s.font_size, mut v)
+    let line_h = custom_line_h(s.font_size)
+    let view_lines = if s.custom_viewport_lines == 0 { 40 }
+        else if s.custom_viewport_lines > CUSTOM_MAX_VIEWPORT { CUSTOM_MAX_VIEWPORT }
+        else { s.custom_viewport_lines }
+    let first = if s.custom_scroll_line < total { s.custom_scroll_line }
+        else if total > 0 { total - 1 } else { 0 }
+    let last = if first + view_lines < total { first + view_lines } else { total }
+    let (caret_line, _) = custom_offset_to_line_col(source, s.custom_caret)
+    let hover_line: Option<u64> = match s.custom_hover_offset {
+        .Some(off) => {
+            let (hl, _) = custom_offset_to_line_col(source, off)
+            .Some(hl)
+        }
+        .None => .None
+    }
+    let bg_st = v.style(ui.Style { bg: .Some(cc_rgb(0x090c1au32)), clip_children: true })
+    v.stack("editor-${s.active_id}", ui.Box { style: bg_st, w: .Fill, h: .Fill }) { mut v =>
+        v.col("custom-lines", ui.Box {
+            gap: 0.0, h: .Fill, pad: ui.Insets.xy(0.0, CUSTOM_PAD_Y)
+        }) { mut v =>
+            for line in first..last {
+                custom_line_row(s, line, starts, spans, diags, styles, mut v)
+                // Caret-anchored completion (in-flow under caret line).
+                if line == caret_line && s.completion.len() > 0 {
+                    completion_popup(s, send, mut v)
+                }
+                // Hover anchored under the hovered line.
+                if s.hover != "" && hover_line is .Some(hl) && line == hl {
+                    hover_section(s, mut v)
+                }
+            }
+            if s.hover != "" && hover_line is .None {
+                hover_section(s, mut v)
+            }
+        }
+        // Scrollbar: thumb sized/placed by the scroll readout,
+        // drag jumps by ratio (minimap drag idiom).
+        if total > view_lines {
+            let track_h = view_lines.to_f32() * line_h
+            let thumb_h_raw = track_h * view_lines.to_f32() / total.to_f32()
+            let thumb_h = if thumb_h_raw < 24.0 { 24.0 } else { thumb_h_raw }
+            let max_scroll = total - view_lines
+            let thumb_top = (track_h - thumb_h)
+                * (if first < max_scroll { first } else { max_scroll }).to_f32()
+                / max_scroll.to_f32()
+            v.row("scrollbar-row", ui.Box { gap: 0.0, h: .Fill, justify: .End }) { mut v =>
+                v.col("scrollbar", ui.Box { gap: 0.0, w: .Fixed(10.0), h: .Fill }) { mut v =>
+                    if thumb_top > 0.0 {
+                        v.spacer("thumb-pad", .Fixed(1.0), .Fixed(thumb_top))
+                    }
+                    v.rect("thumb", ui.Box {
+                        w: .Fixed(6.0), h: .Fixed(thumb_h)
+                        style: v.style(ui.Style {
+                            radius: 3.0, bg: .Some(cc_alpha(0xa8b0ccu32, 0.35))
+                        })
+                    })
+                    v.decorative()
+                }
+                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                    if ev.kind is .Cancel { .None } else {
+                        let target = (ev.ratio_y() * total.to_f32()).to_u64()
+                        .Some(send(.Custom(.ScrollToLine(target))))
+                    }
+                })
+            }
+        }
+    }
+    let completion_len = s.completion.len()
+    let completion_selected = s.completion_selected
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        custom_input_reply(move ev, completion_len, completion_selected, send)
+    })
+    v.describe(0u8, "PrismScript editor")
+}
+
+// ---------------------------------------------------------------------------
+// Pure-logic tests (CI: blood test). No view construction here.
+// ---------------------------------------------------------------------------
+
+test "custom tokenizer: kinds, covering spans, hex own colour" {
+    let source = "scene \"A\" { let x = fbm(uv, 1.5); // hi\n    color = #0BFF9E; }"
+    let spans = custom_tokenize(source)
+    // Covering + contiguous: every byte in exactly one span.
+    let at: u64 = 0
+    for i in 0..spans.len() {
+        assert spans[i].start == at
+        assert spans[i].end > spans[i].start
+        at = spans[i].end
+    }
+    assert at == source.len()
+    assert spans[0].kind == .Keyword
+    assert custom_slice(source, spans[0].start, spans[0].end) == "scene"
+    let seen_str = false
+    let seen_builtin = false
+    let seen_var = false
+    let seen_number = false
+    let seen_comment = false
+    let seen_type = false
+    let seen_hex = false
+    for i in 0..spans.len() {
+        match spans[i].kind {
+            .Str => { seen_str = true }
+            .Builtin => { seen_builtin = true }
+            .BuiltinVar => { seen_var = true }
+            .Number => { seen_number = true }
+            .Comment => { seen_comment = true }
+            .TypeName => { seen_type = true }
+            .HexColor => {
+                seen_hex = true
+                assert spans[i].hex == 0x0bff9eu32
+            }
+            _ => {}
+        }
+    }
+    assert seen_str && seen_builtin && seen_var && seen_number
+    assert seen_comment && seen_type && seen_hex
+}
+
+test "custom tokenizer: range, call, namespace, dark hex fallback" {
+    let spans = custom_tokenize("for i in 1..3 { math.sin(x); mine(y); #010203 }")
+    let numbers: u64 = 0
+    let calls: u64 = 0
+    let builtins: u64 = 0
+    for i in 0..spans.len() {
+        if spans[i].kind == .Number { numbers += 1 }
+        if spans[i].kind == .Call { calls += 1 }
+        if spans[i].kind == .Builtin { builtins += 1 }
+        if spans[i].kind == .HexColor { assert spans[i].hex == 0u32 }
+    }
+    assert numbers == 2
+    assert calls == 1
+    assert builtins == 2
+    let types = custom_tokenize("float layer true alpha")
+    assert types[0].kind == .TypeName
+    assert types[2].kind == .Keyword
+    assert types[4].kind == .Keyword
+    assert types[6].kind == .BuiltinVar
+}
+
+test "custom geometry: offset line col, tabs, word, find, squiggle" {
+    let source = "ab\ncde\n\nf"
+    let (line, col) = custom_offset_to_line_col(source, 5)
+    assert line == 1 && col == 2
+    assert custom_line_col_to_offset(source, 1, 2) == 5
+    assert custom_line_col_to_offset(source, 99, 99) == source.len()
+    assert custom_line_count(source) == 4
+    assert custom_line_count("x\n") == 2
+    // Tab stops every 4 cells.
+    assert custom_display_col("a\tb", 0, 2) == 4
+    assert custom_display_col("a\tb", 0, 3) == 5
+    assert custom_offset_at_display_col("a\tb", 0, 4) == 2
+    assert custom_offset_at_display_col("a\tb", 0, 3) == 2
+    let (lo, hi) = custom_word_at("let total = 1;", 6)
+    assert lo == 4 && hi == 9
+    let hits = custom_find_ranges("uv uvx uv", "uv")
+    assert hits.len() == 3
+    assert hits[2].start == 7 && hits[2].end == 9
+    let wave = custom_squiggle_segments(0.0, 30.0, 10.0, 1)
+    assert wave.len() == 10
+    assert wave[0].y0 == 10.0 && wave[0].y1 == 11.6
+    assert wave[1].y0 == 11.6 && wave[1].y1 == 10.0
+    assert custom_squiggle_segments(5.0, 5.0, 0.0, 2).len() >= 1
+}
+
+test "custom edit: typing syncs, selection replace, utf8 backspace" {
+    let s = CustomEditorState { source: "ab", caret: 1, anchor: 1 }
+    let r = custom_apply(s, .InsertText("X"))
+    assert r.text_changed
+    assert r.state.source == "aXb"
+    assert r.state.caret == 2 && r.state.anchor == 2
+    let sel = CustomEditorState { source: "hello", caret: 5, anchor: 1 }
+    let r2 = custom_apply(sel, .InsertText("i"))
+    assert r2.state.source == "hi"
+    assert r2.state.caret == 2
+    let uni = CustomEditorState { source: "aé b", caret: 3, anchor: 3 }
+    let r3 = custom_apply(uni, .Key { key: .Backspace, extend: false, word: false })
+    assert r3.state.source == "a b"
+    assert r3.state.caret == 1
+    let del = CustomEditorState { source: "ab", caret: 0, anchor: 0 }
+    let r4 = custom_apply(del, .Key { key: .Delete, extend: false, word: false })
+    assert r4.state.source == "b"
+}
+
+test "custom edit: enter auto-indent, tab, select all" {
+    let s = CustomEditorState { source: "    let x", caret: 9, anchor: 9 }
+    let r = custom_apply(s, .Key { key: .Enter, extend: false, word: false })
+    assert r.state.source == "    let x\n    "
+    assert r.state.caret == 14
+    let r2 = custom_apply(r.state, .Key { key: .Tab, extend: false, word: false })
+    assert r2.state.source == "    let x\n        "
+    let r3 = custom_apply(r2.state, .Key { key: .SelectAll, extend: false, word: false })
+    assert r3.state.anchor == 0
+    assert r3.state.caret == r3.state.source.len()
+    assert !r3.text_changed
+}
+
+test "custom move: collapse, extend, word jump, home toggle, goal col" {
+    let s = CustomEditorState { source: "abcd\nx\nabcd", caret: 4, anchor: 1 }
+    let r = custom_apply(s, .Key { key: .Left, extend: false, word: false })
+    assert r.state.caret == 1 && r.state.anchor == 1
+    let r2 = custom_apply(r.state, .Key { key: .Right, extend: true, word: false })
+    assert r2.state.caret == 2 && r2.state.anchor == 1
+    let words = CustomEditorState { source: "let total = 1;", caret: 0, anchor: 0 }
+    let r3 = custom_apply(words, .Key { key: .Right, extend: false, word: true })
+    assert r3.state.caret == 3
+    let r4 = custom_apply(r3.state, .Key { key: .Right, extend: false, word: true })
+    assert r4.state.caret == 9
+    let indented = CustomEditorState { source: "    let x", caret: 9, anchor: 9 }
+    let r5 = custom_apply(indented, .Key { key: .Home, extend: false, word: false })
+    assert r5.state.caret == 4
+    let r6 = custom_apply(r5.state, .Key { key: .Home, extend: false, word: false })
+    assert r6.state.caret == 0
+    // Goal column survives a short middle line.
+    let goal = CustomEditorState { source: "abcd\nx\nabcd", caret: 2, anchor: 2 }
+    let d1 = custom_apply(goal, .Key { key: .Down, extend: false, word: false })
+    assert d1.state.caret == 6
+    let d2 = custom_apply(d1.state, .Key { key: .Down, extend: false, word: false })
+    assert d2.state.caret == 9
+    let d3 = custom_apply(d2.state, .Key { key: .PageUp, extend: false, word: false })
+    assert d3.state.caret == 2
+}
+
+test "custom pointer: click caret, hover offset, drag select, word select" {
+    let s = CustomEditorState {
+        source: "abcd\nefgh", caret: 0, anchor: 0, viewport_lines: 10
+    }
+    let char_w = custom_char_w(14.0)
+    let line_h = custom_line_h(14.0)
+    let click = custom_apply(s, .PointerDown {
+        x: CUSTOM_GUTTER_W + CUSTOM_PAD_X + char_w * 2.0
+        y: CUSTOM_PAD_Y + 1.0, extend: false, clicks: 1u32
+    })
+    assert click.state.caret == 2 && click.state.anchor == 2
+    assert click.state.dragging
+    let drag = custom_apply(click.state, .PointerMove {
+        x: CUSTOM_GUTTER_W + CUSTOM_PAD_X
+        y: CUSTOM_PAD_Y + line_h + 1.0
+    })
+    assert drag.state.caret == 5 && drag.state.anchor == 2
+    let up = custom_apply(drag.state, .PointerUp)
+    assert !up.state.dragging
+    // Hover: move without drag reports the byte offset, caret stays.
+    let hover = custom_apply(up.state, .PointerMove {
+        x: CUSTOM_GUTTER_W + CUSTOM_PAD_X + char_w * 3.0
+        y: CUSTOM_PAD_Y + line_h + 1.0
+    })
+    assert match hover.hover_offset { .Some(off) => off == 8, .None => false }
+    assert hover.state.caret == 5
+    let word = custom_apply(s, .PointerDown {
+        x: CUSTOM_GUTTER_W + CUSTOM_PAD_X + char_w
+        y: CUSTOM_PAD_Y + 1.0, extend: false, clicks: 2u32
+    })
+    assert word.state.anchor == 0 && word.state.caret == 4
+}
+
+test "custom scroll: wheel remainder, scroll-to clamp, caret follow" {
+    let source: str = ""
+    for _i in 0..19 { source.push("x\n") }
+    source.push("x")
+    let s = CustomEditorState {
+        source: source, caret: 0, anchor: 0, viewport_lines: 5
+    }
+    let line_h = custom_line_h(14.0)
+    let r = custom_apply(s, .Wheel { dy: line_h * 2.5 })
+    assert r.state.scroll_line == 2
+    assert (r.state.scroll_frac - 0.5).abs() < 0.001
+    let r2 = custom_apply(r.state, .ScrollToLine(999))
+    assert r2.state.scroll_line == 15
+    // Goto end: caret follow scrolls the last line into view.
+    let r3 = custom_apply(s, .SetCaret { offset: 39, extend: false })
+    assert r3.state.caret == 39
+    assert r3.state.scroll_line == 15
+    let r4 = custom_apply(s, .SelectRange { start: 2, end: 6 })
+    assert r4.state.anchor == 2 && r4.state.caret == 6
+    // Caret anchor point round-trips through the hit test.
+    let anchored = CustomEditorState {
+        source: "ab\ncd", caret: 4, anchor: 4, viewport_lines: 10
+    }
+    let (px, py) = custom_caret_point(anchored)
+    assert custom_offset_at_point(anchored, px, py + 1.0) == 4
+}

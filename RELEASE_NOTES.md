@@ -1,3 +1,37 @@
+# PrismForge v2.2.0
+
+Blood IDE 1:1 gap-close: the Blood IDE (`prismforge-ide-blood`)
+now matches the Rune IDE feature for feature, proven by CI scene
+pixels, tree JSON, typing-sync, zenity-shim and HTTP probes
+(parity matrix: `docs/blood-ide.md`).
+
+- Custom editor: syntax highlighting, diagnostic squiggles,
+  hover by byte offset, caret/selection, find, minimap, goto,
+  completion at the real caret. Document truth is the tab source;
+  typing syncs to the engine and re-renders.
+- Native Linux file dialogs (zenity, then kdialog) with in-app
+  picker fallback. `--file-dialog-probe open|save` for scripts.
+- MCP over loopback HTTP from Blood: `--mcp-port <port>` headless
+  (prints `url:`/`token:`, Bearer required) and palette
+  `mcp-start`/`mcp-stop` in the live window.
+- Gallery grade controls (exposure/contrast/saturation/vignette/
+  bloom/tone/quality/resolution) change real catalog pixels via
+  the new `set_grade` MCP tool.
+- IR/bytecode panels backed by new `inspect_ir`,
+  `optimize_report`, `bytecode_info` tools — 35 MCP tools total.
+- Headless scenes `highlight hover picker gallery-grade`,
+  `--tree` JSON, `--script` input replay with `--dump-source`.
+
+Honest limits: editor monospace-cell geometry (wide glyphs
+misalign), no IME composition; Blood `--mcp-port` opens no window
+(Rune's does; Blood palette start is the live equivalent);
+thumbnail supersampling capped at 4 samples; real-GPU/window
+appearance is the user's verdict. Deferred from earlier releases,
+unchanged: 2x VM goal (measured 1.22x), batch throughput, 3D
+GPU/JIT/mesh.
+
+---
+
 # PrismForge v2.1.0
 
 Deterministic procedural image creation in Rust — every pixel mathematically
