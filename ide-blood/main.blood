@@ -2413,7 +2413,6 @@ priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
     }
 }
 
-}
 
 // --- Between-turns pump: outbox, clients, seams, playback ---
 
