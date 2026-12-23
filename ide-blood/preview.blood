@@ -339,8 +339,42 @@ priv fn preview_card<Msg: std.Clone>(
     }
 }
 
+/// One parameter row (slider / toggle / fixed value). Index + param
+/// arrive as parameters (sidebar `recent_row` pattern) so the slider
+/// callback closure borrows parameters, not the loop local `i` — a
+/// borrowed loop local escapes via `v` (view_escapes at the
+/// params_card col). Slider row geometry per 07 §4: label 88, slider
+/// centre, value chip 52.
+priv fn param_row<Msg: std.Clone>(
+    i: u64, p: Param, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+) {
+    if p.kind == .Slider {
+        v.row("param_${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let ls = label_st(mut v, 12.5, PREVIEW_TEXT_SECONDARY)
+            v.text_box("label", p.label, .Fixed(88.0), .Hug, ls)
+            let spec = ui.kit.SliderSpec {
+                min: p.min, max: p.max, step: p.step
+                width: inner - 88.0 - 52.0 - 16.0
+            }
+            ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(i, value)))
+            let chip_st = v.style(ui.Style {
+                bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 6.0, corners: .Rounded
+                border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
+                pad: ui.Insets.xy(6.0, 3.0)
+            })
+            v.row("value_chip", ui.Box { w: .Fixed(52.0), h: .Hug, justify: .Center, style: chip_st }) { mut v =>
+                let vs = mono_st(mut v, 11.5, PREVIEW_TEXT_PRIMARY)
+                v.text("value", p.display, vs)
+            }
+        }
+    } else if p.kind == .Toggle {
+        ui.kit.switch(mut v, "param_${i}", p.label, p.value > 0.5, lift(move .ParamToggled(i)), .Dark)
+    } else {
+        kv(mut v, "param_${i}", p.name, p.display)
+    }
+}
+
 /// Parameter sliders / toggles / fixed values, then the seed row.
-/// Slider row geometry per 07 §4: label 88, slider centre, value chip 52.
 priv fn params_card<Msg: std.Clone>(
     s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
 ) {
@@ -352,31 +386,7 @@ priv fn params_card<Msg: std.Clone>(
             v.text("params_empty", "Declare a param with a range to get live sliders here.", st)
         }
         for i in 0..s.params.len() {
-            let p = s.params[i].clone()
-            if p.kind == .Slider {
-                v.row("param_${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    let ls = label_st(mut v, 12.5, PREVIEW_TEXT_SECONDARY)
-                    v.text_box("label", p.label, .Fixed(88.0), .Hug, ls)
-                    let spec = ui.kit.SliderSpec {
-                        min: p.min, max: p.max, step: p.step
-                        width: inner - 88.0 - 52.0 - 16.0
-                    }
-                    ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(i, value)))
-                    let chip_st = v.style(ui.Style {
-                        bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 6.0, corners: .Rounded
-                        border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
-                        pad: ui.Insets.xy(6.0, 3.0)
-                    })
-                    v.row("value_chip", ui.Box { w: .Fixed(52.0), h: .Hug, justify: .Center, style: chip_st }) { mut v =>
-                        let vs = mono_st(mut v, 11.5, PREVIEW_TEXT_PRIMARY)
-                        v.text("value", p.display, vs)
-                    }
-                }
-            } else if p.kind == .Toggle {
-                ui.kit.switch(mut v, "param_${i}", p.label, p.value > 0.5, lift(move .ParamToggled(i)), .Dark)
-            } else {
-                kv(mut v, "param_${i}", p.name, p.display)
-            }
+            param_row(i, s.params[i].clone(), inner, mut v, lift)
         }
         // Seed: mono field + reroll. Update parses `SeedEdited` text;
         // invalid text is its call (keep last seed, show status).

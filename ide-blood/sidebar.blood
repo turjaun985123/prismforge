@@ -448,6 +448,18 @@ pub fn draw_sidebar<Msg>(
     let st = sidebar_styles(mut v, ide_blood.theme.accent_color(s.accent))
     let panel = v.style(ui.Style { bg: .Some(sb_panel()) })
     let divider = v.style(ui.Style { bg: .Some(sb_line()) })
+    sidebar_root(s, mut v, st, panel, divider, send)
+}
+
+/// Sidebar root row. Styles arrive as parameters (like
+/// `recent_row`) so the row closure borrows parameters, not
+/// `draw_sidebar` locals — a borrowed local would escape via `v`
+/// when handed to the body helpers below.
+priv fn sidebar_root<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
+    panel: ui.StyleId, divider: ui.StyleId,
+    send: |move SidebarMsg| -> Msg,
+) {
     v.row("sidebar", ui.Box { w: .Fixed(s.width), h: .Fill, gap: 0.0 }) { mut v =>
         v.col("sidebar_body", ui.Box { style: panel, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             v.row("sidebar_head", ui.Box {
