@@ -300,7 +300,7 @@ priv fn preview_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
                 let img_h = frame_h * zoom
                 let off_x = (frame_w - img_w) * 0.5 + s.pan_x
                 let off_y = (frame_h - img_h) * 0.5 + s.pan_y
-                v.col("image_wrap", ui.Box { w: .Fill, h: .Fill, clip_children: true }) { mut v =>
+                v.col("image_wrap", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                     if off_y > 0.0 { v.spacer("image_top", .Fixed(1.0), .Fixed(off_y)) }
                     v.row("image_row", ui.Box { gap: 0.0 }) { mut v =>
                         if off_x > 0.0 { v.spacer("image_left", .Fixed(off_x), .Fixed(1.0)) }

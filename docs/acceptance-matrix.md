@@ -6,7 +6,7 @@ in the same release (Rune IDE, generators-are-examples).
 Evidence is measured CI output only; anything not proven is
 marked DEFERRED or USER VERDICT, never rounded up to pass.
 
-**Summary: 11 PASS, 3 DEFERRED, 2 USER VERDICT (16 gates).**
+**Summary: 11 PASS, 3 DEFERRED, 2 USER VERDICT (16 gates) + Blood IDE row below.**
 
 ## V3 release acceptance (plan §10)
 
@@ -43,3 +43,5 @@ marked DEFERRED or USER VERDICT, never rounded up to pass.
 | 14 | 3D GPU/JIT parity + mesh pipeline | DEFERRED | Per plan §7: 2D parity first. CPU SDF 3D works; GPU/JIT reject 3D/material-texture scenes with explicit capability errors. Mesh import/rasterization is separate V3.x work |
 | 15 | Real-GPU speed/appearance | USER VERDICT | CI GPU proof is llvmpipe (software Vulkan). Real hardware (user's Vega 7) speed and appearance are unmeasured until the user runs it |
 | 16 | IDE/Studio real-window interaction | USER VERDICT | IDE proven headless (scenes, scripted input, smoke); egui Studio headless-smoke-tested. Window interaction on a real display is the user's verdict |
+
+| 17 | Blood IDE (`prismforge-ide-blood`, Blood 0.0.19) | CI-gated | Engine spawn/pump, real preview/catalog pixels, CLI parity (`--smoke`/`--mcp`/`--list-scenes`/`--snap`) asserted in ci-blood; dual-asset fresh-download smoke in release workflow. Known gaps: highlight spans/squiggles/hover-offset (pkg/ui), native Linux dialogs, MCP HTTP — see docs/blood-ide.md |

@@ -95,7 +95,7 @@ priv fn make_tab(id: u64, title: str, path: Option<str>, source: str, shadow: st
             return .Some(ide_blood.state.Tab {
                 id: id
                 title: title.clone()
-                path: path
+                path: path.clone()
                 doc: move doc
                 pane: owner
                 shadow_source: shadow.clone()
@@ -728,7 +728,7 @@ priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
                     let owner: Option<ui.authority.Owner> = if active_ix(s) is .Some(i) {
                         .Some(s.ide.tabs[i].pane)
                     } else { .None }
-                    editor_pane(editor_vm(s), |m: EditorPaneMsg| -> RootMsg { RootMsg.Editor(m) }, doc, owner, mut v)
+                    editor_pane(editor_vm(s), |move m: EditorPaneMsg| -> RootMsg { RootMsg.Editor(move m) }, doc, owner, mut v)
                     if timeline_vm(s) is .Some(timeline) {
                         ide_blood.panels.timeline(mut v, timeline, |move e| .Panels(move e))
                     }
@@ -1138,7 +1138,7 @@ priv fn parse_diags(v: std.json.Value) -> Vec<ide_blood.state.Diag> {
                 col: json_u64(d, "column")
                 offset: json_u64(span, "start")
                 severity: if json_str(d, "severity") == "error" { 1 } else { 2 }
-                fix_label: if fix_title == "" { .None } else { .Some(fix_title) }
+                fix_label: if fix_title == "" { .None } else { .Some(fix_title.clone()) }
                 fix_text: if fix_title == "" { .None } else { .Some(json_str(fix, "replacement")) }
             })
         }
@@ -1387,7 +1387,7 @@ priv fn outline_of(source: str) -> Vec<ide_blood.state.OutlineSymbol> {
 // the editor pane cannot report its caret yet, so Ctrl+Space completes
 // at the end of the shadow source.
 
-priv const COMPLETION_WORDS: [str; 48] = [
+priv const COMPLETION_WORDS: [str; 49] = [
     "scene", "layer", "fn", "pub", "param", "const", "material",
     "struct", "palette", "let", "var", "if", "else", "for", "in",
     "return", "match", "while", "resolution", "seed", "background",
@@ -1545,7 +1545,7 @@ priv fn send_event(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootS
 }
 
 priv fn send_log(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: RootState, text: str) needs { ui.WindowHost } {
-    send_event(mut runner, mut s, .Log(text))
+    send_event(mut runner, mut s, .Log(text.clone()))
 }
 
 // --- Job action building: EngineRequest -> MCP tool sequence ---
@@ -1740,7 +1740,7 @@ priv fn build_actions(s: RootState, mut eng: Engine, catalog: bool, mut job: Job
                     for sp in (if catalog { eng.catalog.params } else { eng.main.params }) {
                         if sp.name == p.name { synced = .Some(sp.value) }
                     }
-                    if synced is .None || synced ?? 0.0 != p.value {
+                    if synced is .None || (synced ?? 0.0) != p.value {
                         let value = if p.kind is .Bool {
                             bool_value(p.value != 0.0)
                         } else {
@@ -1848,7 +1848,7 @@ priv fn open_source_tab(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, mut s: 
 
 /// A job finished (all actions answered, or `error` from the failed
 /// action). Translate results into EngineEvents / tab opens / uploads.
-priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move job: Job, error: Option<str>) needs { ui.WindowHost } {
+priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move job: Job, error: Option<str>) needs { ui.WindowHost, std.sys.Process } {
     match job.kind {
         .Hello => {
             if error is .Some(message) {
@@ -2072,7 +2072,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
 // --- Routing: outbox requests -> client queues / local answers ---
 
 priv fn queue_job(mut slot: ClientSlot, kind: JobKind, move req: ide_blood.state.EngineRequest) {
-    slot.queue.push(Job { kind: kind, req: move req })
+    slot.queue.push(Job { kind: kind.clone(), req: move req })
 }
 
 priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>, move req: ide_blood.state.EngineRequest) needs { ui.WindowHost, std.sys.Process } {
@@ -2281,11 +2281,18 @@ priv fn take_client(mut eng: Engine, catalog: bool) -> Option<McpClient> {
     }
 }
 
-priv fn put_client(mut eng: Engine, catalog: bool, move client: McpClient) {
-    if catalog {
-        eng.catalog.client = .Some(move client)
+priv fn put_client(mut eng: Engine, catalog: bool, move client: McpClient) needs { std.sys.Process } {
+    // Swap rather than assign: overwriting the linear client field
+    // would drop any previous client unconsumed. Callers took the
+    // client out first, so `old` is .None in practice; shut it down
+    // gracefully if one is somehow still seated.
+    let old = if catalog {
+        std.mem.replace<Option<McpClient>>(mut eng.catalog.client, .Some(move client))
     } else {
-        eng.main.client = .Some(move client)
+        std.mem.replace<Option<McpClient>>(mut eng.main.client, .Some(move client))
+    }
+    if move old is .Some(old_client) {
+        shutdown_client(move old_client)
     }
 }
 
@@ -2452,7 +2459,7 @@ priv fn save_recent(s: RootState) needs { std.sys.Env, std.sys.Fs } {
         }
         let bytes: Vec<u8> = []
         for i in 0..text.len() { bytes.push(text.byte(i)) }
-        let _ = try { std.sys.Fs.write(path, move bytes)? } catch { _ => {} }
+        let _ = try { std.sys.Fs.write(path, bytes.view_of())? } catch { _ => {} }
     }
 }
 
@@ -2460,7 +2467,7 @@ priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
     let bytes: Vec<u8> = []
     for i in 0..text.len() { bytes.push(text.byte(i)) }
     try {
-        std.sys.Fs.write(path, move bytes)?
+        std.sys.Fs.write(path, bytes.view_of())?
         true
     } catch {
         _ => false,
@@ -2646,7 +2653,7 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool) -> u8 nee
         // 16ms tick while engine/playback/debounce work is in flight,
         // 500ms idle heartbeat otherwise (Shell.every redeclared per
         // turn, so the interval follows the load).
-        let tick_ms: u64 = if engine_busy(eng, s) { 16 } else { 500 }
+        let tick_ms: i64 = if engine_busy(eng, s) { 16 } else { 500 }
         let w = win_w.to_f32()
         let h = win_h.to_f32()
         let alive = runner.next(mut s,

@@ -25,7 +25,7 @@ End-to-end documentation — how it works, how to code PrismScript
 
 ## Status
 
-**v2.1.0 — live MCP control for AI agents + IDE design round** (on the v2.0.0 V3
+**v2.1.0 — dual IDE (Rune + Blood), live MCP control, IDE design round** (on the v2.0.0 V3
 PrismScript compiler, flagship Rune IDE, and generators-as-examples): write `.pf`
 programs, compile to `.pfc` bytecode v4, render on CPU VM, Cranelift JIT
 or GPU (WGSL) with full 2D parity. The 100 designs are editable

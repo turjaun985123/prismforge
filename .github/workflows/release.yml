@@ -13,6 +13,16 @@ on:
 permissions:
   contents: write
 
+# Dual-IDE release: Rune IDE (Cargo) + Blood IDE (ide-blood/, Blood
+# 0.0.19 pinned, wgpu-native v29 bundled). Pins mirror ci-blood.yml /
+# ci-compare.yml / ide-blood/package.blood — bump all together.
+env:
+  BLOOD_VERSION: "0.0.19"
+  BLOOD_TOOLCHAIN_AUTO: "0"
+  WGPU_NATIVE_TAG: "v29.0.1.1"
+  WGPU_NATIVE_ASSET: "wgpu-linux-x86_64-release.zip"
+  WGPU_NATIVE_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+
 jobs:
   release:
     name: build and publish release assets
@@ -60,11 +70,70 @@ jobs:
             --resolution 320x180 --seed 82931 \
             --output /tmp/pf-smoke --overwrite
           ls /tmp/pf-smoke/*.jpg
+
+      - name: Assert x86-64-v3 runner (Blood asset baseline, no silent generic)
+        run: grep -qm1 avx2 /proc/cpuinfo && grep -qm1 bmi2 /proc/cpuinfo
+      - name: Install Blood UI dependencies (Clang 19+, dev libraries)
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libfreetype-dev libharfbuzz-dev \
+            libfontconfig-dev libxkbcommon-dev libxcb1-dev \
+            libxcb-randr0-dev libdbus-1-dev pkg-config unzip patchelf
+          clang_major() { "$1" --version | head -1 | sed -E 's/.*clang version ([0-9]+).*/\1/'; }
+          CLANG=""
+          if command -v clang >/dev/null && [ "$(clang_major clang)" -ge 19 ]; then CLANG=clang;
+          else for v in 21 20 19; do if apt-cache show "clang-$v" >/dev/null 2>&1; then sudo apt-get install -y --no-install-recommends "clang-$v"; CLANG="clang-$v"; break; fi; done; fi
+          test -n "$CLANG" && test "$(clang_major "$CLANG")" -ge 19
+          echo "BLOOD_CLANG=$CLANG" >> "$GITHUB_ENV"
+      - name: Install wgpu-native v29 (pinned, SHA-256 verified)
+        run: |
+          curl -fsSLO "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_NATIVE_TAG/$WGPU_NATIVE_ASSET"
+          echo "$WGPU_NATIVE_SHA256  $WGPU_NATIVE_ASSET" | sha256sum -c -
+          sudo unzip -o -q "$WGPU_NATIVE_ASSET" -d /usr/local
+          sudo ldconfig
+          test -f /usr/local/lib/libwgpu_native.so
+      - name: Write BLOOD_CC wrapper (UI_LINUX_HAS_WGPU=1)
+        run: |
+          cat > "$RUNNER_TEMP/wgpu-cc" <<EOF
+          #!/bin/sh
+          seen_dd=0; for a in "\$@"; do if [ "\$a" = "--" ]; then seen_dd=1; fi; done
+          if [ "\$seen_dd" = 1 ]; then for a in "\$@"; do shift; if [ "\$a" = "--" ]; then set -- "\$@" -fgnu-inline-asm --; else set -- "\$@" "\$a"; fi; done; fi
+          if [ "\$seen_dd" = 0 ]; then set -- "\$@" -fgnu-inline-asm; fi
+          exec $BLOOD_CLANG -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib "\$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/wgpu-cc"
+          echo "BLOOD_CC=$RUNNER_TEMP/wgpu-cc" >> "$GITHUB_ENV"
+      - name: Install Blood toolchain (pinned)
+        run: |
+          curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version | grep -q "blood $BLOOD_VERSION"
+      - name: Build + bundle Blood IDE
+        env:
+          PRISMFORGE_ENGINE: ${{ github.workspace }}/dist/prismforge-linux-x86_64
+        run: |
+          (cd ide-blood && blood pkg lock && BLOOD_OFFLINE=1 blood check && BLOOD_OFFLINE=1 blood lint && BLOOD_OFFLINE=1 blood test && BLOOD_OFFLINE=1 blood build ide_blood.main -o ../stage/prismforge-ide-blood)
+          mkdir -p stage/prismforge-ide-blood-linux-x86_64/lib
+          cp stage/prismforge-ide-blood stage/prismforge-ide-blood-linux-x86_64/
+          cp /usr/local/lib/libwgpu_native.so stage/prismforge-ide-blood-linux-x86_64/lib/
+          cp /usr/local/LICENSE* stage/prismforge-ide-blood-linux-x86_64/LICENSE-wgpu-native 2>/dev/null || true
+          patchelf --set-rpath '$ORIGIN/lib' stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood
+          ldd stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood | tee /tmp/blood-ldd.txt
+          grep -q 'libwgpu_native.so => .*/prismforge-ide-blood-linux-x86_64/lib/' /tmp/blood-ldd.txt
+          ! grep -q 'not found' /tmp/blood-ldd.txt
+          ./stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood --version | grep -qx "prismforge-ide-blood 2.1.0"
+          ./stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood --smoke | tee /tmp/blood-smoke.txt
+          grep -q "smoke ok: preview 640x360" /tmp/blood-smoke.txt
+          grep -q "100 generator examples" /tmp/blood-smoke.txt
+          python3 .github/scripts/mcp-smoke.py ./stage/prismforge-ide-blood-linux-x86_64/prismforge-ide-blood --mcp
+          tar -czf dist/prismforge-ide-blood-linux-x86_64.tar.gz -C stage prismforge-ide-blood-linux-x86_64
+          ls -lh dist
       - name: Package examples, skill and checksums
         run: |
           test "$(find examples/generators -name '*.pf' | wc -l)" -eq 100
           test -f examples/generators/index.toml
-          zip -qr dist/prismforge-examples.zip examples docs skills README.md CHANGELOG.md LICENSE
+          zip -qr dist/prismforge-examples.zip examples docs skills ide-blood README.md CHANGELOG.md LICENSE
           zip -qr dist/prismforge-skill.zip skills/prismforge
           unzip -l dist/prismforge-examples.zip | grep -c 'examples/generators/.*\.pf'
           cd dist && sha256sum prismforge-* > SHA256SUMS && cat SHA256SUMS
@@ -82,6 +151,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          # Remove build-time wgpu so the Blood bundle must prove itself.
+          sudo rm -f /usr/local/lib/libwgpu_native.so && sudo ldconfig
           mkdir -p /tmp/pf-download && cd /tmp/pf-download
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
           ls -lh
@@ -101,4 +172,18 @@ jobs:
           test "$(find examples-check/examples/generators -name '*.pf' | wc -l)" -eq 100
           test -f examples-check/examples/generators/index.toml
           unzip -l prismforge-skill.zip | grep -q 'skills/prismforge/SKILL.md'
-          echo "fresh-download smoke ok"
+          tar -xzf prismforge-ide-blood-linux-x86_64.tar.gz
+          BLOOD=./prismforge-ide-blood-linux-x86_64/prismforge-ide-blood
+          chmod +x "$BLOOD"
+          ldd "$BLOOD" | tee /tmp/blood-download-ldd.txt
+          grep -q 'libwgpu_native.so => .*/prismforge-ide-blood-linux-x86_64/lib/' /tmp/blood-download-ldd.txt
+          ! grep -q 'not found' /tmp/blood-download-ldd.txt
+          "$BLOOD" --version | grep -qx "prismforge-ide-blood 2.1.0"
+          PRISMFORGE_ENGINE="$PWD/prismforge-linux-x86_64" "$BLOOD" --smoke | tee /tmp/blood-download-smoke.txt
+          grep -q "smoke ok: preview 640x360" /tmp/blood-download-smoke.txt
+          grep -q "100 generator examples" /tmp/blood-download-smoke.txt
+          "$BLOOD" --list-scenes | grep -qx "script"
+          PRISMFORGE_ENGINE="$PWD/prismforge-linux-x86_64" python3 "$GITHUB_WORKSPACE/.github/scripts/mcp-smoke.py" "$BLOOD" --mcp
+          PRISMFORGE_ENGINE="$PWD/prismforge-linux-x86_64" "$BLOOD" --headless-render /tmp/ide-blood-download.png --frames 20
+          ls -lh /tmp/ide-blood-download.png
+          echo "fresh-download smoke ok (Rune + Blood)"

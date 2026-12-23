@@ -306,14 +306,14 @@ pub fn editor_pane<Msg>(
 // as messages; state.find owns query/replace/count/index.
 // ---------------------------------------------------------------------------
 
-priv fn find_chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, msg: Msg) {
+priv fn find_chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let st = v.style(ui.Style {
         bg: .Some(c_panel_2()), hover_bg: .Some(c_alpha(0xffffffu32, 0.06))
         border_w: 1.0, border: .Some(c_line()), corners: .Capsule
         pad: ui.Insets.xy(10.0, 4.0)
         color: .Some(c_muted()), font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
     })
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, move msg)
 }
 
 priv fn find_bar<Msg>(s: EditorPaneState, send: |move EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {

@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased — halftone animation + video export + icon/object examples (blood-port branch)
+## v2.1.0 — dual IDE (Rune + Blood), live MCP, halftone/video, icons/objects
 
-Not in a release yet; unverified until CI on this branch.
+- **Blood IDE 1:1 port** (`ide-blood/`, Blood 0.0.19 + `pkg/ui`): engine
+  spawn/pump over `prismforge mcp`, real preview/catalog/thumbnail pixels,
+  editor/find/minimap/completion/signature/hover sections, shortcuts,
+  in-app file picker, `--smoke`/`--mcp`/`--list-scenes`/`--snap` CLI parity.
+  Ships beside the Rune IDE in the same release. Honest limits in
+  RELEASE_NOTES / docs/blood-ide.md (highlight spans, squiggles,
+  hover-offset, native Linux dialogs, MCP HTTP are Rune-only today).
 
 - **Icon/object examples**: 22 icons in `examples/icons/`
   (compass, location-pin, chevrons, target, route, map,

@@ -38,6 +38,20 @@ calculated. No image models, no stock photos, no network.
   `examples/generators/<category>/<id>.pf`. `prismforge generate <id>`
   renders that source; edit the `.pf`, re-render. Fidelity vs the old
   built-ins: mean |delta luminance| 0.0076.
+- **Two IDEs, same product (new)** — `prismforge-ide` (Rune UI) and
+  `prismforge-ide-blood` (Blood language + `pkg/ui`, engine = `prismforge mcp`
+  subprocess; put the CLI on PATH or set `PRISMFORGE_ENGINE`). Both ship in
+  this release with the same workspaces, editor, live preview, generator
+  browser, panels, timeline, command palette and MCP surface. Honest
+  Blood limits: no syntax-highlight spans / diagnostic squiggles /
+  hover-by-offset in `pkg/ui` yet (plain editor + Problems panel +
+  signature/hover sections), editor typing syncs via shadow source,
+  Linux file open/save uses an in-app picker (no native dialogs),
+  MCP HTTP live control is Rune-only (`--mcp` stdio works in both),
+  x86-64-v3 CPU required. Blood runtime libs: libwayland-client0,
+  libxkbcommon0, libxcb1, libfreetype6, libharfbuzz0b, libfontconfig1,
+  libdbus-1-3, libvulkan1 + a Vulkan driver (mesa-vulkan-drivers);
+  wgpu-native is bundled in the tarball (`lib/`).
 - **PrismForge IDE** (`prismforge-ide`, Rune UI) — multi-tab editor with
   completion/hover/inline diagnostics, live preview + parameter sliders,
   animation timeline, generator browser, problems/IR/profile/export
@@ -53,7 +67,8 @@ calculated. No image models, no stock photos, no network.
 | `prismforge-linux-x86_64` | CLI, default features (incl. `mcp` stdio/HTTP server) |
 | `prismforge-linux-x86_64-gpu-jit` | CLI with GPU + JIT backends |
 | `prismforge-studio-linux-x86_64` | Native egui desktop Studio |
-| `prismforge-ide-linux-x86_64` | Flagship Rune IDE (incl. `--mcp` / `--mcp-port`) |
+| `prismforge-ide-linux-x86_64` | Rune IDE (incl. `--mcp` / `--mcp-port`) |
+| `prismforge-ide-blood-linux-x86_64.tar.gz` | Blood IDE bundle (binary + bundled wgpu-native; needs CLI on PATH, x86-64-v3) |
 | `prismforge-examples.zip` | All examples incl. 100 generator .pf + index, docs |
 | `prismforge-skill.zip` | AI-agent skill (skills/prismforge) |
 | `SHA256SUMS` | Checksums for all assets |

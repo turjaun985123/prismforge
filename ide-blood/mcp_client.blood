@@ -550,6 +550,7 @@ pub fn McpClient.poll_response(mut c: McpClient) -> Option<std.json.Value> fails
                     c.pending_id = 0
                     fail McpError { code, message }
                 },
+                _ => ?,
             }
             if answered is .Some(result) {
                 c.pending_id = 0
