@@ -83,7 +83,10 @@ impl VideoSpec {
     pub fn validate(&self) -> Result<()> {
         validate_fps(self.fps)?;
         if self.frames == 0 || self.frames > MAX_VIDEO_FRAMES {
-            bail!("--frames must be in 1..={MAX_VIDEO_FRAMES}, got {}", self.frames);
+            bail!(
+                "--frames must be in 1..={MAX_VIDEO_FRAMES}, got {}",
+                self.frames
+            );
         }
         if self.width == 0 || self.height == 0 {
             bail!(
@@ -361,7 +364,9 @@ fn resolve_ffmpeg_candidate(path: &Path) -> Option<PathBuf> {
         .parent()
         .is_none_or(|parent| parent.as_os_str().is_empty());
     if bare_name {
-        return path.file_name().and_then(|name| search_path(&name.to_string_lossy()));
+        return path
+            .file_name()
+            .and_then(|name| search_path(&name.to_string_lossy()));
     }
     None
 }
@@ -621,7 +626,10 @@ where
             output.display()
         );
     }
-    if let Some(parent) = output.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }

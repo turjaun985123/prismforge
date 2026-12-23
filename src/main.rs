@@ -2395,7 +2395,11 @@ fn script_export_video(
         report.elapsed_ms
     );
     if let Some(dir) = keep_frames {
-        println!("kept {} frame(s) in {}", report.frames_written, dir.display());
+        println!(
+            "kept {} frame(s) in {}",
+            report.frames_written,
+            dir.display()
+        );
     }
     let closure = report.loop_closure;
     if closure.is_seamless() {
