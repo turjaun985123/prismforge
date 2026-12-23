@@ -2344,7 +2344,8 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     return
                 }
                 let info = parse_info(meta)
-                if move info is .Some(merged) {
+                let info = match move info {
+                    .Some(merged) => {
                     // IR/HIR/optimize/bytecode from inspect_ir +
                     // bytecode_info (optional actions: empty when
                     // the program does not compile).
@@ -2364,7 +2365,9 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     if merged.bytecode_bytes == 0 {
                         merged.bytecode_bytes = json_u64(bytecode, "bytes")
                     }
-                    info = .Some(move merged)
+                    .Some(move merged)
+                    }
+                    .None => .None,
                 }
                 send_event(mut runner, mut s, .RenderDone(ide_blood.state.RenderDone {
                     tab: r.tab
@@ -3249,8 +3252,9 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
         }
         send_msg(mut runner, mut s, .Ide(.File(.FileDone)))
     }
-    if s.ide.pending_entry_source is .Some(done) {
-        s.ide.pending_entry_source = .None
+    let taken_entry = std.mem.replace<Option<ide_blood.state.EntrySourceDone>>(
+        mut s.ide.pending_entry_source, .None)
+    if move taken_entry is .Some(done) {
         open_source_tab(mut runner, mut s, done.title.clone(), done.source.clone(), true)
     }
     if s.ide.pending_completion {
