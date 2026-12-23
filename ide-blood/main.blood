@@ -3484,7 +3484,6 @@ priv fn parse_script_events(text: str) -> Vec<ScriptEvent> {
         std.json.decode_value_bytes(text, std.json.MAX_DEPTH)?
     } catch {
         std.json.Bad { .. } => return events,
-        std.Malformed { .. } => return events,
     }
     for i in 0..json_len(decoded) {
         let item = json_at(decoded, i) ?? empty_obj()
