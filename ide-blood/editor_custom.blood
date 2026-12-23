@@ -690,21 +690,27 @@ priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool,
         }
         .Backspace => {
             if s.caret != s.anchor {
-                s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), "")
+                let lo = custom_sel_lo(s)
+                let hi = custom_sel_hi(s)
+                s = custom_replace(move s, lo, hi, "")
                 changed = true
             } else if s.caret > 0 {
                 let lo = custom_prev_char(s.source, s.caret)
-                s = custom_replace(move s, lo, s.caret, "")
+                let hi = s.caret
+                s = custom_replace(move s, lo, hi, "")
                 changed = true
             }
         }
         .Delete => {
             if s.caret != s.anchor {
-                s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), "")
+                let lo = custom_sel_lo(s)
+                let hi = custom_sel_hi(s)
+                s = custom_replace(move s, lo, hi, "")
                 changed = true
             } else if s.caret < s.source.len() {
                 let hi = custom_next_char(s.source, s.caret)
-                s = custom_replace(move s, s.caret, hi, "")
+                let lo = s.caret
+                s = custom_replace(move s, lo, hi, "")
                 changed = true
             }
         }
@@ -721,11 +727,15 @@ priv fn custom_apply_key(mut s: CustomEditorState, key: CustomKey, extend: bool,
             let indent = custom_slice(s.source, starts[line], first)
             let text: str = "\n"
             text.push(indent)
-            s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), text)
+            let lo = custom_sel_lo(s)
+            let hi = custom_sel_hi(s)
+            s = custom_replace(move s, lo, hi, text)
             changed = true
         }
         .Tab => {
-            s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), "    ")
+            let lo = custom_sel_lo(s)
+            let hi = custom_sel_hi(s)
+            s = custom_replace(move s, lo, hi, "    ")
             changed = true
         }
         .SelectAll => {
@@ -804,7 +814,9 @@ pub fn custom_apply(s_in: CustomEditorState, msg: CustomEditorMsg) -> CustomEdit
         }
         .InsertText(text) => {
             if text.len() > 0 {
-                s = custom_replace(move s, custom_sel_lo(s), custom_sel_hi(s), text)
+                let lo = custom_sel_lo(s)
+                let hi = custom_sel_hi(s)
+                s = custom_replace(move s, lo, hi, text)
                 text_changed = true
             }
         }

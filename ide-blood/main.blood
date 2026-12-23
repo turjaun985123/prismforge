@@ -3659,7 +3659,7 @@ priv fn run_window(scene: str, win_w: u64, win_h: u64, headless: bool, script_ev
     for t in s.ide.gallery.thumbs {
         release_image(mut runner, t.image)
     }
-    stop_http(mut eng)
+    stop_http(mut eng, mut s, mut runner)
     let taken_dialog = std.mem.replace<Option<ide_blood.dialog.DialogJob>>(mut eng.dialog, .None)
     if move taken_dialog is .Some(job) {
         ide_blood.dialog.DialogJob.abort(move job)
@@ -4206,6 +4206,8 @@ priv fn run_mcp_port_headless(port: u64) -> u8
             }
         }
     }
+    ide_blood.http_mcp.HttpMcpServer.stop(move server)
+    shutdown_client(move client)
     1
 }
 
