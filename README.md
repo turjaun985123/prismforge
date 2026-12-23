@@ -25,7 +25,8 @@ End-to-end documentation — how it works, how to code PrismScript
 
 ## Status
 
-**v2.0.0 — V3 PrismScript compiler, flagship Rune IDE, and generators-as-examples:** write `.pf`
+**v2.1.0 — live MCP control for AI agents + IDE design round** (on the v2.0.0 V3
+PrismScript compiler, flagship Rune IDE, and generators-as-examples): write `.pf`
 programs, compile to `.pfc` bytecode v4, render on CPU VM, Cranelift JIT
 or GPU (WGSL) with full 2D parity. The 100 designs are editable
 examples, not hardcoded code. See `docs/language-reference.md`,
@@ -280,7 +281,7 @@ PrismForge speaks the [Model Context Protocol](https://modelcontextprotocol.io)
 (JSON-RPC 2.0, protocol 2025-03-26) so an agent can drive the document
 live: open examples/generators/files, edit source, read diagnostics,
 tune params/seed/palette/profile/resolution/backend, render previews
-(PNG image content), and export images/sequences — 32 tools plus
+(PNG image content), and export images/sequences — 31 tools plus
 `prismforge://source|diagnostics|preview|status` resources.
 
 ```sh

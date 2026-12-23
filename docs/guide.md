@@ -643,7 +643,7 @@ Connect to the live IDE window (HTTP):
 }
 ```
 
-Tools (32): `ide_status`, `list_examples`, `list_generators`
+Tools (31): `ide_status`, `list_examples`, `list_generators`
 (categories + counts), `list_palettes`, `list_profiles`,
 `open_example` (embedded example, generator id, or
 `examples/<name>.pf`), `open_file`, `new_scene`, `get_source`,

@@ -384,7 +384,11 @@ fn top_bar(state: &IdeState, win_w: f32) -> El {
         )
         .child(txt("PrismForge".to_string(), theme::title(), theme::text()))
         .child(
-            txt("v2.0.0".to_string(), theme::mono_small(), theme::faint())
+            txt(
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                theme::mono_small(),
+                theme::faint(),
+            )
                 .padding(2.0)
                 .px(6.0)
                 .radius(6.0)

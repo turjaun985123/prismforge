@@ -1,4 +1,4 @@
-# PrismForge v2.0.0
+# PrismForge v2.1.0
 
 Deterministic procedural image creation in Rust — every pixel mathematically
 calculated. No image models, no stock photos, no network.
@@ -8,6 +8,20 @@ calculated. No image models, no stock photos, no network.
 
 ## Highlights
 
+- **Live MCP control for AI agents (new)** — PrismForge is a Model Context
+  Protocol server (JSON-RPC 2.0, protocol 2025-03-26) with 31 tools plus
+  `prismforge://source|diagnostics|preview|status` resources: open
+  examples/generators/files, edit source, read diagnostics, tune
+  params/seed/palette/profile/resolution/backend, render previews (PNG
+  image content), export images/sequences. `prismforge mcp` serves a
+  headless core over stdio; `prismforge-ide --mcp-port 8765` hosts MCP from
+  the IDE window over loopback HTTP with a per-session token, sharing the
+  window's document live (MCP edits appear in the editor/preview next
+  frame; UI edits are visible to MCP). Connect config and the full tool
+  table: README, `docs/guide.md`, `skills/prismforge/references/mcp.md`.
+- **IDE design round (new)** — violet-cyan glass design system matching
+  the approved concept references, verified scene-by-scene with headless
+  CI screenshots; command palette includes Start/Stop MCP Server.
 - **V3 PrismScript compiler** — allocation-free VM hot path, CFG optimizer
   with distinct -O0..-O3, typed frontend (builtin signatures, named
   arguments, enforced parameter ranges), real modules with incremental
@@ -36,10 +50,10 @@ calculated. No image models, no stock photos, no network.
 
 | Asset | Contents |
 |---|---|
-| `prismforge-linux-x86_64` | CLI, default features |
+| `prismforge-linux-x86_64` | CLI, default features (incl. `mcp` stdio/HTTP server) |
 | `prismforge-linux-x86_64-gpu-jit` | CLI with GPU + JIT backends |
 | `prismforge-studio-linux-x86_64` | Native egui desktop Studio |
-| `prismforge-ide-linux-x86_64` | Flagship Rune IDE |
+| `prismforge-ide-linux-x86_64` | Flagship Rune IDE (incl. `--mcp` / `--mcp-port`) |
 | `prismforge-examples.zip` | All examples incl. 100 generator .pf + index, docs |
 | `prismforge-skill.zip` | AI-agent skill (skills/prismforge) |
 | `SHA256SUMS` | Checksums for all assets |
@@ -51,6 +65,16 @@ chmod +x prismforge-linux-x86_64
 ./prismforge-linux-x86_64 generate obsidian-gold --resolution 3840x2160
 ./prismforge-linux-x86_64 run examples/generators/luxury/obsidian-gold.pf
 ./prismforge-ide-linux-x86_64 --smoke   # headless check, then run without args for the window
+```
+
+Agent config (stdio MCP):
+
+```json
+{
+  "mcpServers": {
+    "prismforge": { "command": "prismforge", "args": ["mcp"] }
+  }
+}
 ```
 
 Or build from source: `cargo build --release`
@@ -69,6 +93,11 @@ Or build from source: `cargo build --release`
 - GPU proof in CI runs on llvmpipe (software Vulkan); real-GPU speed and
   appearance, and IDE/Studio window interaction, need a real-hardware
   verdict.
+- MCP HTTP is single-endpoint `POST /mcp` request/response (no SSE
+  stream, server notifications or batching); `screenshot_ide` is not
+  available through MCP — it returns guidance to the Rune headless
+  tooling (`prismforge-ide --snap out.png --scene script`). Use
+  `render_preview` for the scene image.
 - Refraction is single-bounce (no caustics/dispersion); material height is
   bump shading, not displacement.
 

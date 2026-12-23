@@ -1,5 +1,16 @@
 # Development Status
 
+## v2.1.0 released (2026-12-23)
+
+Live MCP control (31 tools, stdio `prismforge mcp` /
+`prismforge-ide --mcp`, loopback HTTP `--mcp-port` with
+per-session token sharing the IDE window's document) and the IDE
+design round (violet-cyan glass system matching the approved
+concept references, headless CI scene PNGs) ship on top of
+v2.0.0. `screenshot_ide` is guidance-only through MCP (Rune
+`--snap` tooling); real-window/real-GPU verdicts remain the
+user's. Detail: CHANGELOG 2.1.0.
+
 ## v2.0.0 released (2026-12-23)
 
 V3 compiler upgrade (PR1-5, P1, P2, P3), Rune IDE

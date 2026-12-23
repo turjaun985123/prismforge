@@ -1,5 +1,50 @@
 # Changelog
 
+## 2.1.0 — Live MCP control + IDE design round (2026-12-23)
+
+- **Live MCP control for AI agents**: PrismForge is a Model Context
+  Protocol server (JSON-RPC 2.0, protocol 2025-03-26; 2025-06-18 /
+  2024-11-05 clients also accepted) with 31 tools plus
+  `prismforge://source|diagnostics|preview|status` resources. An
+  agent can open examples/generators/files, edit source, read
+  diagnostics, tune params/seed/palette/profile/resolution/backend,
+  render previews (PNG image content) and export images/sequences
+  without shelling out per change. Transports: `prismforge mcp`
+  (headless core over stdio), `prismforge mcp --http-port <port>`
+  (headless core, loopback HTTP + per-session token),
+  `prismforge-ide --mcp` (same stdio server from the IDE binary),
+  and `prismforge-ide --mcp-port <port>` — the IDE window hosts MCP
+  over loopback HTTP sharing the window's document: MCP edits appear
+  in the editor/preview on the next frame, UI edits are visible to
+  MCP. Command palette (Ctrl+P → "Start MCP Server", default port
+  8765) does the same from a running window; the status bar shows
+  `MCP 127.0.0.1:<port> · token …`. Security: HTTP binds 127.0.0.1
+  only, requires the per-session bearer token, rejects non-loopback
+  Host/Origin, caps payloads (4 MiB) and source (1 MiB); file tools
+  are confined to the working directory plus `--root` directories
+  (traversal/symlink escapes rejected). Honest limits: HTTP is
+  single-endpoint `POST /mcp` request/response (no SSE stream,
+  server notifications or batching); `screenshot_ide` is not
+  available through MCP and returns guidance to the Rune headless
+  tooling (`prismforge-ide --snap out.png --scene script`); headless
+  `animation_play` records state while the live window advances
+  frames. Connect config and the full tool table: README,
+  `docs/guide.md`, `skills/prismforge/references/mcp.md`.
+- **IDE design round**: violet-cyan glass design system matching
+  the approved concept references, with critique/polish rounds;
+  every scene verified headlessly in CI (`ci-ide.yml` PNG
+  artifacts; the site screenshot is rendered by CI at deploy time,
+  never committed). Real-window and real-GPU verdicts remain the
+  user's. The top-bar version chip now reads the crate version
+  (`env!("CARGO_PKG_VERSION")`) so it cannot drift from the release.
+- **Docs/skill**: README, site, guide and agent skill refreshed for
+  MCP + design round; tool count corrected to the verified 31
+  (`tool_definitions()`), previously misstated as 32.
+- **Release proof**: the release workflow now smokes MCP headlessly
+  on both the packaged and the fresh-downloaded binaries
+  (initialize, `tools/list` count, `open_example` +
+  `render_preview`) alongside IDE `--version`/`--smoke`.
+
 ## 2.0.0 — V3 PrismScript + Rune IDE + generators are examples (2026-12-23)
 
 The V3 compiler upgrade (PR1-5, P1, P2, P3 — detail sections

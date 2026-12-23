@@ -31,7 +31,7 @@ Agent config:
 }
 ```
 
-## Tools (32)
+## Tools (31)
 
 Document: `ide_status`, `list_examples`, `list_generators`
 (categories+counts, optional `category`), `list_palettes`,

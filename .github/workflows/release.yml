@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.0)"
+        description: "Release tag (e.g. v2.1.0)"
         required: true
-        default: "v2.0.0"
+        default: "v2.1.0"
 
 permissions:
   contents: write
@@ -52,6 +52,10 @@ jobs:
           ./dist/prismforge-ide-linux-x86_64 --smoke | tee /tmp/ide-smoke.txt
           grep -q "smoke ok: preview 640x360" /tmp/ide-smoke.txt
           grep -q "100 generator examples" /tmp/ide-smoke.txt
+          ./dist/prismforge-linux-x86_64 --version | grep -q "2.1.0"
+          ./dist/prismforge-ide-linux-x86_64 --version | grep -q "2.1.0"
+          python3 .github/scripts/mcp-smoke.py ./dist/prismforge-linux-x86_64 mcp
+          python3 .github/scripts/mcp-smoke.py ./dist/prismforge-ide-linux-x86_64 --mcp
           ./dist/prismforge-linux-x86_64 generate obsidian-gold \
             --resolution 320x180 --seed 82931 \
             --output /tmp/pf-smoke --overwrite
@@ -83,8 +87,12 @@ jobs:
           ls -lh
           sha256sum -c SHA256SUMS
           chmod +x prismforge-linux-x86_64 prismforge-ide-linux-x86_64
-          ./prismforge-linux-x86_64 --version
-          ./prismforge-ide-linux-x86_64 --version
+          ./prismforge-linux-x86_64 --version | grep -q "2.1.0"
+          ./prismforge-ide-linux-x86_64 --version | grep -q "2.1.0"
+          ./prismforge-ide-linux-x86_64 --smoke | tee /tmp/ide-download-smoke.txt
+          grep -q "smoke ok: preview 640x360" /tmp/ide-download-smoke.txt
+          python3 "$GITHUB_WORKSPACE/.github/scripts/mcp-smoke.py" ./prismforge-linux-x86_64 mcp
+          python3 "$GITHUB_WORKSPACE/.github/scripts/mcp-smoke.py" ./prismforge-ide-linux-x86_64 --mcp
           ./prismforge-linux-x86_64 generate obsidian-gold \
             --resolution 320x180 --seed 82931 \
             --output /tmp/pf-download/out --overwrite
