@@ -810,7 +810,14 @@ priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
                     let next = if d < 0 {
                         if c.selected == 0 { n - 1 } else { c.selected - 1 }
                     } else if c.selected + 1 >= n { 0 } else { c.selected + 1 }
-                    s.completion = .Some(Completion { selected: next, ..c })
+                    // Rebuild whole: `..c` spread writes through the
+                    // borrowed pattern slot (BorrowedWrite). Clone the
+                    // owned fields into a fresh value, then assign it.
+                    let rebuilt = Completion {
+                        items: c.items.clone(), selected: next,
+                        replace_start: c.replace_start, rev: c.rev
+                    }
+                    s.completion = .Some(move rebuilt)
                 }
             }
         }
@@ -1198,7 +1205,13 @@ priv fn merge_params(mut s: IdeState, tab_ix: u64, move fresh: Vec<ParamState>) 
         for old in s.tabs[tab_ix].params {
             if old.name == p.name { value = old.value }
         }
-        merged.push(ParamState { value: clamp_f64(value, p.min, p.max), ..p })
+        // Rebuild whole: `..p` spread writes through the borrowed
+        // loop slot (BorrowedWrite). Clone/copy every field instead.
+        merged.push(ParamState {
+            name: p.name.clone(), kind: p.kind,
+            value: clamp_f64(value, p.min, p.max),
+            min: p.min, max: p.max, step: p.step
+        })
     }
     s.tabs[tab_ix].params = move merged
 }

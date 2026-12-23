@@ -3,15 +3,15 @@
 // subprocess. No new `engine-serve` sidecar, no FFI into the Rust crate.
 // Caps: Env (argv, main), Stdio (--version/--help/--smoke, main),
 // Process (mcp_client spawns `prismforge mcp`), Fs (forward-declared:
-// no std.sys.Fs use yet, own .pf files in later seats). Providing
-// `ui.WindowHost` (a foreign `extern service`) also costs Ffi + Unsafe;
-// neither is a manifest `caps:` variant (the manifest Cap enum is only
-// Fs/Net/Process/Env/Stdio/Tty/Clock/Random/Db/Scheduler, and no
-// manifest may grant Unsafe directly). The `ffi: Ffi {}` below is the
-// declaration that grants them: it stamps Cap.Ffi on this package and,
-// as a local (non-external) ffi package, admits Unsafe in its ceiling.
-// No C symbols or sources of our own — the native code is `ui`'s,
-// already approved by `allow_ffi` on its Dep.
+// no std.sys.Fs use yet, own .pf files in later seats). No own `ffi`
+// block and no `.Unsafe` cap (a manifest cannot grant Unsafe): root
+// `main` provides `ui.WindowHost` in its body, which Blood allows
+// without an own `ffi` block when a direct dependency owns the C
+// service and its Dep has `allow_ffi: true` (Blood
+// `docs/blood-defaults.md`, "Using a dependency's C service";
+// `pkg/ui/README.md` external manifest is exactly the `ui` Dep
+// below). An earlier `ffi: Ffi {}` did not grant Unsafe and the
+// `needs { ui.WindowHost }` entry shape was still refused.
 // `ui` is native code, hence allow_ffi + the live-relayout callback;
 // `ui.kit` (panels/preview) ships inside the `ui` package, and the
 // `.Dark` kit theme needs no `ui.tokens` dep. `ui.authority` is a
@@ -30,5 +30,4 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.authority", source: .Blood }
     ]
-    ffi: Ffi {}
 }

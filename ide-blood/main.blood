@@ -819,18 +819,12 @@ priv fn print_out(text: str) -> bool needs { std.sys.Stdio } {
     (try std.sys.Stdio.write_out(text)).is_ok()
 }
 
-// `needs`, not `provide { ui.WindowHost }`: WindowHost is an extern
-// service, and providing it from this package is refused
-// (`service_wiring` — it would need caps `.Ffi`/`.Unsafe`, and
-// `.Unsafe` cannot be granted in `package.blood`). Declaring the need
-// up to the eligible top-level `main` lets the default native-host
-// layer wire it (the `ui.examples` checklist shape).
 priv fn run_window() -> u8 needs { ui.WindowHost } {
     ui.run("PrismForge", ide_blood.theme.WINDOW_START_W, ide_blood.theme.WINDOW_START_H,
         root_new(), draw, on)
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, ui.WindowHost } {
+priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, ui.WindowHost } {
     match parse_args(std.os.args()) {
         .Version => if print_out("prismforge ide-blood ${VERSION}\n") { 0 } else { 1 }
         .Help => if print_out("prismforge ide-blood ${VERSION} — PrismForge IDE (Blood)\n\nUsage: ide-blood [--version | --help | --smoke | --headless-render <path> [--frames N]]\n  (no args)              open the IDE window; engine = `${ENGINE_CMD}` stdio subprocess\n  --version              print version and exit\n  --help                 print this help and exit\n  --smoke                print a smoke line and exit (no window, for CI)\n  --headless-render <p>  render offscreen through the native GPU, write PNG to <p>, exit\n  --frames N             presented-frame budget for --headless-render (default 20);\n                         alone, quit the live window after N frames\n") { 0 } else { 1 }
@@ -846,6 +840,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, ui.WindowHost } {
             run_window()
         }
         .Run => run_window()
+    }
+}
+
+// Root wiring (Blood `docs/blood-defaults.md`, "Using a dependency's
+// C service"; `pkg/ui/README.md` first app; `apps/bterm` main): the
+// root package may `provide` a direct dependency's C service in the
+// body of the root `main` when that Dep has `allow_ffi: true` — no
+// own `ffi` block, and `.Unsafe` is never granted in `package.blood`.
+// Declaring `needs { ui.WindowHost }` on `main` instead is refused
+// (`service_wiring`: cannot provide `ui.WindowHost`, package does not
+// declare `.Unsafe`), because an entry-point need is auto-provided
+// against this package's own caps, not through the dependency rule.
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, ui.WindowHost } {
+        run_cli()
     }
 }
 

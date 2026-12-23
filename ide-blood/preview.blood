@@ -200,13 +200,25 @@ priv fn preview_caption<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
     v.text(key, text, st)
 }
 
-/// Inspector card: bg.panel, hairline border, radius.lg, 12pt padding.
-priv fn preview_inspector_card<Msg>(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style {
+/// Inspector card chrome: bg.panel, hairline border, radius.lg, 12pt
+/// padding. Style only, no body closure: Blood closures are
+/// second-class, so a body literal capturing the `lift` closure param
+/// cannot be passed through a user fn (unsupported closure at the
+/// preview/params/palette/profile card call sites). Those cards inline
+/// `v.col(.., style: preview_card_style(..)) { mut v => caption; body }`
+/// so `lift` is captured only by `ui.View` closures, as in panels.blood.
+priv fn preview_card_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
         bg: .Some(preview_col(PREVIEW_BG_PANEL)), radius: 11.0, corners: .Rounded
         border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
         pad: ui.Insets.all(12.0)
     })
+}
+
+/// Inspector card for bodies that capture no closure (scene card only;
+/// see `preview_card_style` for why the lift-taking cards inline this).
+priv fn preview_inspector_card<Msg>(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = preview_card_style(mut v)
     v.col(key, ui.Box { gap: 10.0, style: st }) { mut v =>
         preview_caption(mut v, "title", title)
         body(mut v)
@@ -264,7 +276,9 @@ priv fn preview_card<Msg: std.Clone>(
 ) {
     let frame_w = inner
     let frame_h = frame_w * 9.0 / 16.0
-    preview_inspector_card(mut v, "preview_card", "LIVE PREVIEW") { mut v =>
+    let card_st = preview_card_style(mut v)
+    v.col("preview_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
+        preview_caption(mut v, "title", "LIVE PREVIEW")
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             let dot_hex = if s.error != "" { PREVIEW_STATUS_ERROR } else { PREVIEW_STATUS_OK }
             let dot_st = v.style(ui.Style { bg: .Some(preview_col(dot_hex)), corners: .Circle })
@@ -330,7 +344,9 @@ priv fn preview_card<Msg: std.Clone>(
 priv fn params_card<Msg: std.Clone>(
     s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
 ) {
-    preview_inspector_card(mut v, "params_card", "PARAMETERS") { mut v =>
+    let card_st = preview_card_style(mut v)
+    v.col("params_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
+        preview_caption(mut v, "title", "PARAMETERS")
         if s.params.len() == 0 {
             let st = label_st(mut v, 12.0, PREVIEW_TEXT_FAINT)
             v.text("params_empty", "Declare a param with a range to get live sliders here.", st)
@@ -385,7 +401,9 @@ priv fn palette_card<Msg: std.Clone>(
     s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
 ) {
     let selected_name = if s.palette_index < s.palettes.len() { s.palettes[s.palette_index].name.clone() } else { "" }
-    preview_inspector_card(mut v, "palette_card", if selected_name != "" { "PALETTE · ${selected_name}" } else { "PALETTE" }) { mut v =>
+    let card_st = preview_card_style(mut v)
+    v.col("palette_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
+        preview_caption(mut v, "title", if selected_name != "" { "PALETTE · ${selected_name}" } else { "PALETTE" })
         if s.palettes.len() == 0 {
             let st = label_st(mut v, 12.0, PREVIEW_TEXT_FAINT)
             v.text("palette_empty", "No palettes from the engine yet.", st)
@@ -428,7 +446,9 @@ priv fn palette_card<Msg: std.Clone>(
 priv fn profile_card<Msg: std.Clone>(
     s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
 ) {
-    preview_inspector_card(mut v, "profile_card", "PROFILE") { mut v =>
+    let card_st = preview_card_style(mut v)
+    v.col("profile_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
+        preview_caption(mut v, "title", "PROFILE")
         let chip_w = (inner - 16.0) / 3.0
         for r in 0..7u64 {
             v.row("profile_row_${r}", ui.Box { gap: 8.0 }) { mut v =>
