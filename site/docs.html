@@ -20,7 +20,7 @@
   <a href="playground.html">Playground</a>
   <span class="spacer"></span>
   <a href="https://github.com/turjaun985123/prismforge">GitHub</a>
-  <a class="btn primary" href="https://github.com/turjaun985123/prismforge/releases/latest">Download v1.1.0</a>
+  <a class="btn primary" href="https://github.com/turjaun985123/prismforge/releases/latest">Download v2.0.0</a>
 </nav></header>
 <main class="docs">
 <aside class="toc">
@@ -162,8 +162,12 @@ runaway programs.</li>
 <li>3D is ray-marched SDF — no triangle meshes. Refraction is
 single-bounce (no caustics); bump is a normal tilt, not displacement;
 sphere texture UVs seam at the back.</li>
-<li>The V3 upgrade (typed frontend, GPU/JIT parity, modules) is in
-progress — see DEVELOPMENT_STATUS.md.</li>
+<li>The V3 upgrade shipped in v2.0.0; deferred honestly: the 2x VM
+throughput goal (measured 1.22x geomean), batch speed of the 100
+generator examples (~18 min CI at 640x360 standard), and 3D
+GPU/JIT/mesh. Gate evidence: docs/acceptance-matrix.md in the repo.
+Real-GPU and IDE/Studio window behaviour await user verdicts —
+CI GPU proof is llvmpipe, IDE proof is headless scenes.</li>
 </ul></article>
 </section>
 
@@ -439,7 +443,8 @@ VS Code files ship in <code>editors/vscode</code>.</p></article>
 <section id="use">
 <h2>How to <span class="grad">use</span></h2>
 <article id="install"><h3>Install</h3>
-<p>Linux x86_64 binaries (default, gpu+jit, desktop studio) are on the
+<p>Linux x86_64 binaries (default, gpu+jit, desktop studio, Rune IDE,
+examples zip, skill zip) are on the
 <a href="https://github.com/turjaun985123/prismforge/releases/latest">releases page</a>
 with SHA256SUMS. Or build from source (Rust stable):</p>
 <div class="codeblock"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/turjaun985123/prismforge
@@ -447,6 +452,7 @@ cd prismforge
 cargo build --release                      # CPU VM + CLI + Studio web
 cargo build --release --features gpu,jit   # + GPU and JIT backends
 cargo build --release --features studio-desktop --bin prismforge-studio
+cargo build --release --features ide-rune --bin prismforge-ide   # flagship IDE
 ./target/release/prismforge doctor         # capabilities check</pre></div></article>
 
 <article id="cli"><h3>CLI reference</h3>
@@ -517,7 +523,7 @@ in the repo; 54 runnable examples in <code>examples/</code>.</p>
 </section>
 </div>
 </main>
-<footer>PrismForge v1.1.0 · MIT · Guide lessons are compile-checked in CI and open in the playground.</footer>
+<footer>PrismForge v2.0.0 · MIT · Guide lessons are compile-checked in CI and open in the playground.</footer>
 <script>
 function b64url(text) {
   const bytes = new TextEncoder().encode(text);

@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.0)"
+        description: "Release tag (e.g. v2.0.0)"
         required: true
-        default: "v1.1.0"
+        default: "v2.0.0"
 
 permissions:
   contents: write
@@ -17,13 +17,19 @@ jobs:
   release:
     name: build and publish release assets
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release
+      - name: Install Linux runtime libraries (Rune IDE dlopens xkbcommon/Wayland)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libx11-6 libxcursor1 libxrandr2 libxi6
       - name: Build binaries
         run: |
           mkdir -p dist
@@ -33,12 +39,32 @@ jobs:
           cp target/release/prismforge dist/prismforge-linux-x86_64-gpu-jit
           cargo build --release --features studio-desktop --bin prismforge-studio
           cp target/release/prismforge-studio dist/prismforge-studio-linux-x86_64
-          ./dist/prismforge-linux-x86_64 --version || ./dist/prismforge-linux-x86_64 doctor | head -3
+          cargo build --release --features ide-rune --bin prismforge-ide
+          cp target/release/prismforge-ide dist/prismforge-ide-linux-x86_64
           ls -lh dist
-      - name: Package examples and checksums
+      - name: Smoke packaged binaries
         run: |
+          ./dist/prismforge-linux-x86_64 --version
+          ./dist/prismforge-linux-x86_64 --help | head -5
+          ./dist/prismforge-linux-x86_64-gpu-jit --version
+          ./dist/prismforge-studio-linux-x86_64 --smoke
+          ./dist/prismforge-ide-linux-x86_64 --version
+          ./dist/prismforge-ide-linux-x86_64 --smoke | tee /tmp/ide-smoke.txt
+          grep -q "smoke ok: preview 640x360" /tmp/ide-smoke.txt
+          grep -q "100 generator examples" /tmp/ide-smoke.txt
+          ./dist/prismforge-linux-x86_64 generate obsidian-gold \
+            --resolution 320x180 --seed 82931 \
+            --output /tmp/pf-smoke --overwrite
+          ls /tmp/pf-smoke/*.jpg
+      - name: Package examples, skill and checksums
+        run: |
+          test "$(find examples/generators -name '*.pf' | wc -l)" -eq 100
+          test -f examples/generators/index.toml
           zip -qr dist/prismforge-examples.zip examples docs skills README.md CHANGELOG.md LICENSE
-          cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+          zip -qr dist/prismforge-skill.zip skills/prismforge
+          unzip -l dist/prismforge-examples.zip | grep -c 'examples/generators/.*\.pf'
+          cd dist && sha256sum prismforge-* > SHA256SUMS && cat SHA256SUMS
+          ls -lh
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -47,3 +73,24 @@ jobs:
           body_path: RELEASE_NOTES.md
           files: dist/*
           fail_on_unmatched_files: true
+      - name: Fresh-download smoke (published assets)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p /tmp/pf-download && cd /tmp/pf-download
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          ls -lh
+          sha256sum -c SHA256SUMS
+          chmod +x prismforge-linux-x86_64 prismforge-ide-linux-x86_64
+          ./prismforge-linux-x86_64 --version
+          ./prismforge-ide-linux-x86_64 --version
+          ./prismforge-linux-x86_64 generate obsidian-gold \
+            --resolution 320x180 --seed 82931 \
+            --output /tmp/pf-download/out --overwrite
+          ls out/*.jpg
+          unzip -q prismforge-examples.zip -d examples-check
+          test "$(find examples-check/examples/generators -name '*.pf' | wc -l)" -eq 100
+          test -f examples-check/examples/generators/index.toml
+          unzip -l prismforge-skill.zip | grep -q 'skills/prismforge/SKILL.md'
+          echo "fresh-download smoke ok"

@@ -1,15 +1,55 @@
 # Changelog
 
-## V3 P3 complete (slices 1-6)
+## 2.0.0 — V3 PrismScript + Rune IDE + generators are examples (2026-12-23)
 
-Bytecode v4, deterministic fuzzing, texture resources, render
-graph/passes, expanded 2D geometry and tooling are landed and
-CI-green. Perf remainder (predecoded/superinstructions/SIMD)
-and 3D GPU/JIT/mesh are deferred (V3.x); the 2x VM goal is
-not claimed — measured PR2 1.22x geomean + optimizer
-~1.0-1.19x same-runner.
+The V3 compiler upgrade (PR1-5, P1, P2, P3 — detail sections
+below), the flagship Rune IDE, and the generator migration ship
+together as 2.0.0. Acceptance evidence per V3 plan gate:
+`docs/acceptance-matrix.md` (11 pass, 3 deferred, 2 awaiting
+real-hardware/user verdicts).
 
-## Unreleased — V3 P3 slice 6: tooling
+- **V3 compiler**: allocation-free VM hot path (worker-local
+  register scratch, stack builtin arguments, id dispatch);
+  CFG optimizer with distinct -O0/-O1/-O2/-O3 semantics and
+  O-level equivalence tests; typed frontend (centralized builtin
+  signatures, named arguments, enforced parameter types/ranges);
+  shared compiler/LSP frontend; module graph with namespaces,
+  aliases, cycle detection and incremental content-hash cache;
+  typed HIR/CFG with verifier; stdlib namespaces; vec4/mat3/
+  mat4/swizzles/true int; structs + fixed arrays; `match`,
+  bounded `while`, break/continue; full 2D GPU (WGSL) and JIT
+  (Cranelift) parity with a declared capability matrix; GPU
+  context + pipeline cache; deterministic animation
+  (time/frame/fps, frame sequences); `.pfc` bytecode v4 with
+  verifier, v3 reader and `convert`; deterministic mutational
+  fuzzing (20,000 CI iterations, seed 42); texture resources;
+  render graph/passes; expanded 2D geometry; token formatter;
+  LSP/Studio tooling upgrades.
+- **Rune IDE** (`prismforge-ide`, feature `ide-rune`, Rune rev
+  d1ead15f pinned): multi-tab editor, completion/hover/inline
+  diagnostics, live preview + parameter sliders, animation
+  timeline, 100-generator browser, problems/IR/profile/export
+  panels, command palette. Headless scenes verified in CI
+  (run 51133977416); real-window verdict is the user's.
+- **Generators are examples**: the 100 built-in designs were
+  removed from the binary as code; each is now an editable
+  PrismScript program in `examples/generators/<category>/<id>.pf`
+  (embedded text pack + on-disk discovery, `index.toml` checked
+  in CI). `generate <id>` renders the example source. Fidelity
+  vs the old built-ins: mean |delta luminance| 0.0076.
+- **Honest limits / deferred**: the 2x VM throughput goal is
+  NOT reached — measured PR2 geomean 1.22x plus optimizer
+  ~1.0-1.19x same-runner; batch rendering of all 100 generator
+  examples at 640x360 standard quality takes ~18 min in CI
+  (VM-interpreted examples are slower than the old native
+  generators); 3D GPU/JIT/mesh deferred to V3.x (CPU 3D works,
+  GPU/JIT return explicit capability errors); GPU proof in CI
+  is llvmpipe software Vulkan — real-GPU and IDE/Studio window
+  behaviour await user verdicts on real hardware.
+
+### 2.0.0 detail (V3 slices, in landing order below)
+
+### V3 P3 slice 6: tooling
 
 - Formatter is token-based (replaces line trimming): canonical
   spacing/indentation from the lexer token stream, comments
@@ -31,7 +71,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   completes 20,000 iterations (4,000/target, 1,642 accepted,
   2.6 s, seed 42).
 
-## Unreleased — V3 P3 slice 5: expanded 2D geometry
+### V3 P3 slice 5: expanded 2D geometry
 
 - New builtins (ids 75-84, FEATURE_GEOMETRY, v3 rejects):
   `sd_bezier(p,a,b,c)` quadratic bezier path distance
@@ -45,7 +85,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   Namespaces: geometry (+ sdf for sd_*). Example
   `examples/geometry.pf`.
 
-## Unreleased — V3 P3 slice 4: render graph/passes
+### V3 P3 slice 4: render graph/passes
 
 - `render_target name;`, `pass name -> target|screen { .. }`
   with `depends`/`mask`/`blend`/`opacity`, reusable
@@ -63,7 +103,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   rejects. Example `examples/render-graph.pf` (ping-pong
   blur glow with mask).
 
-## Unreleased — V3 P3 slice 3: texture resources
+### V3 P3 slice 3: texture resources
 
 - `texture name { path "assets/x.png"; color_space srgb|linear;
   filter nearest|linear; wrap clamp|repeat|mirror; }` or
@@ -82,7 +122,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   assets); v3 rejects. Example `examples/textures.pf`; CI
   generates an asset with PrismForge itself and samples it.
 
-## Unreleased — V3 P3 slice 2: fuzzing
+### V3 P3 slice 2: fuzzing
 
 - Deterministic hand-rolled mutational fuzzer (`src/fuzz.rs`,
   no new deps): lexer, parser/compiler, `.pfc` v3+v4 decoder
@@ -96,7 +136,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   Bounded CI job `.github/workflows/ci-fuzz.yml` (relevant
   pushes, weekly schedule, manual dispatch).
 
-## Unreleased — V3 P3 slice 1: bytecode v4
+### V3 P3 slice 1: bytecode v4
 
 - `.pfc` v4 is the default `compile` format: 32-byte header
   (magic, format/compiler/language versions, feature flags,
@@ -118,7 +158,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   builtin ID/argc, member/comparison codes, resource
   cross-checks, source-map bounds.
 
-## Unreleased — V3 P2 slice 6: deterministic animation
+### V3 P2 slice 6: deterministic animation
 
 - `animation { fps 30; frames 90; }` + `export_sequence
   "frames/frame-{frame:04}.png";` scene declarations;
@@ -138,7 +178,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   `examples/animation.pf`; CI renders the 12-frame sequence
   (distinct hashes + repeat-identical frame 7).
 
-## Unreleased — V3 P2 slice 5: JIT 2D parity
+### V3 P2 slice 5: JIT 2D parity
 
 - Cranelift inline emission for the remaining common builtins:
   length, distance, dot (4 lanes), normalize, rotate, hsv,
@@ -152,7 +192,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   the P2 examples (vec4-matrices, structs-arrays, control-flow,
   gpu-parity, nebula).
 
-## Unreleased — V3 P2 slice 4: full 2D GPU parity
+### V3 P2 slice 4: full 2D GPU parity
 
 - WGSL emitter rewritten: all layers with blend modes/opacity
   over the background, arbitrary control flow via a pc state
@@ -175,7 +215,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   channel diff <= 0.02, measured max printed). Example
   `examples/gpu-parity.pf`.
 
-## Unreleased — V3 P2 slice 3: match, bounded while, break/continue
+### V3 P2 slice 3: match, bounded while, break/continue
 
 - `match` statement on int/float/bool with literal patterns,
   multi-pattern arms (`1 | 2 => { ... }`), required `_`
@@ -192,7 +232,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   `.pfc` v3 unchanged; O0-O3 equivalence asserted on the
   example. Example `examples/control-flow.pf`.
 
-## Unreleased — V3 P2 slice 2: structs + fixed arrays
+### V3 P2 slice 2: structs + fixed arrays
 
 - `struct Name { field: type, ... }` declarations (`pub struct`
   exports across modules, `alias.Name` qualified), struct
@@ -212,7 +252,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   identical tests). LSP struct symbols/completion.
   Example `examples/structs-arrays.pf`.
 
-## Unreleased — V3 P2 slice 1: vec4, matrices, swizzles, true int
+### V3 P2 slice 1: vec4, matrices, swizzles, true int
 
 - `vec4` type + constructors (`vec4(s)`, `vec4(x,y,z,w)`,
   `vec4(vec3,w)`, `vec4(color,a)`, `vec4(vec2,vec2)`,
@@ -233,7 +273,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   WGSL and `.pfc` v3 encoding unchanged (roundtrip + O0-O3
   pixel-identical tests). Example `examples/vec4-matrices.pf`.
 
-## Unreleased — V3 P1 slice 5: stdlib namespaces
+### V3 P1 slice 5: stdlib namespaces
 
 - Namespace-qualified builtin access with no import:
   `noise.fbm`, `math.sin`, `color.hsv`, `sdf.sd_circle`,
@@ -259,7 +299,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   qualified label as written. Example: `examples/namespaces.pf`.
   `.pfc` v3 unchanged.
 
-## Unreleased — V3 P1 slice 4: GPU context + pipeline cache
+### V3 P1 slice 4: GPU context + pipeline cache
 
 - `src/gpu.rs` rewritten around a long-lived `GpuContext`:
   instance/adapter/device/queue are created once and reused
@@ -284,7 +324,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   warm 0.648 ms (37.90x). Bench GPU stage now measures the
   shared-context path. `.pfc` v3 unchanged.
 
-## Unreleased — V3 P1 slice 3: typed HIR/CFG + verifier
+### V3 P1 slice 3: typed HIR/CFG + verifier
 
 - `src/compiler/cfg.rs`: shared control-flow graph over register
   IR (basic blocks, successor/predecessor edges, reachability,
@@ -304,7 +344,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   the typed HIR + verifier is their shared contract. No backend
   rewrite for its own sake; `.pfc` v3 unchanged.
 
-## Unreleased — V3 P1 slice 2: module graph + incremental cache
+### V3 P1 slice 2: module graph + incremental cache
 
 - Real modules (`src/compiler/modules.rs`): `import "lib/x.pf";`
   (unqualified), `import "lib/x.pf" as x;` (namespaced
@@ -339,7 +379,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
 - Example: `examples/module-alias.pf` (+ `pub` in
   `examples/lib/helpers.pf`). `.pfc` v3 unchanged.
 
-## Unreleased — V3 P1 slice 1: shared compiler/LSP frontend
+### V3 P1 slice 1: shared compiler/LSP frontend
 
 - New `src/compiler/` shared frontend: `source` (SourceFile/
   SourceManager over the compiler SourceMap), `lexer` (the exact
@@ -366,7 +406,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   smoke now also covers code actions, semantic tokens, document
   links and an incremental edit.
 
-## Unreleased — V3 sprint PR5: typed frontend contracts
+### V3 sprint PR5: typed frontend contracts
 
 - Centralized builtin signatures (parameter names/types/optionality/
   return type for all 53 builtins) now drive the typechecker and
@@ -397,7 +437,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   instead of cloning the variable map (inner bindings shadow
   without clobbering outer ones). `.pfc` v3 unchanged.
 
-## Unreleased — V3 sprint PR4: CFG optimizer + distinct O-levels
+### V3 sprint PR4: CFG optimizer + distinct O-levels
 
 - CFG/basic-block optimizer over register IR with a pass verifier
   (bytecode verifier after every pass; a failing pass rolls back
@@ -420,7 +460,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   programs; SCCP/CSE/copy-prop/algebraic/unreachable/unroll/
   compaction each have targeted tests. `.pfc` v3 unchanged.
 
-## Unreleased — V3 sprint PR3: JIT callback cleanup, cache, differential
+### V3 sprint PR3: JIT callback cleanup, cache, differential
 
 - No `Vec` anywhere in the JIT callback path: host-call argument
   emission uses a fixed-size stack array, `pf_builtin` already
@@ -451,7 +491,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   tolerance: 1e-4 max channel difference.
 - `.pfc` format v3 unchanged; no new dependencies.
 
-## Unreleased — documentation guide
+### documentation guide
 
 - `site/docs.html`: end-to-end guide on GitHub Pages — how it works
   (architecture, 100 generators, PrismScript pipeline, determinism,
@@ -464,7 +504,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   README; offline mirror at `docs/guide.md`. CI validates anchors
   and compiles every lesson before deploy.
 
-## Unreleased — V3 sprint PR2: VM allocation removal
+### V3 sprint PR2: VM allocation removal
 
 - Worker-local reusable register scratch (`VmScratch`, one per
   rayon task via `map_init`, reused across pixels/layers/texture
@@ -491,7 +531,7 @@ not claimed — measured PR2 1.22x geomean + optimizer
   (verified against the PR1 CI bench corpus hashes).
 - `.pfc` format v3 unchanged; no new dependencies.
 
-## Unreleased — V3 sprint PR1: baselines and correctness locks
+### V3 sprint PR1: baselines and correctness locks
 
 - `prismforge bench`: fixed benchmark corpus (embedded tiny +
   generated stress + examples first/energy/warp/aurora/nebula/

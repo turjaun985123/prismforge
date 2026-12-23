@@ -26,7 +26,7 @@ jobs:
   build:
     name: build site + WASM playground
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -108,6 +108,22 @@ jobs:
           PY
           cp target/wasm32-unknown-unknown/release/prismforge.wasm site/prismforge.wasm
           ls -lh site site/gallery | head -30
+      - name: Build Rune IDE and snap headless screenshot (CI-generated, never committed)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libx11-6 libxcursor1 libxrandr2 libxi6
+          cargo build --release --features ide-rune --bin prismforge-ide
+          ./target/release/prismforge-ide --version
+          ./target/release/prismforge-ide --snap site/ide-script.png \
+            --scene script --size 1600x1000 --scale 1 --settle
+          test -s site/ide-script.png
+          ls -lh site/ide-script.png
+          grep -q 'ide-script.png' site/index.html
+          grep -q 'v2.0.0' site/index.html
+          grep -q 'v2.0.0' site/docs.html
+          grep -q 'v2.0.0' site/playground.html
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

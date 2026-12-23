@@ -5,7 +5,7 @@ description: PrismForge — procedural image engine + PrismScript compiler. Use 
 
 # PrismForge Skill for AI Agents
 
-PrismForge v1.1.0 — deterministic procedural image creation engine in
+PrismForge v2.0.0 — deterministic procedural image creation engine in
 Rust, plus **PrismScript**, a statically typed graphics language that
 compiles `.pf` source → `.pfc` bytecode → register VM / Cranelift JIT /
 WGSL GPU. Every pixel is mathematically calculated; no AI image models,
@@ -17,7 +17,10 @@ no downloaded textures, fully offline.
 - Live playground: https://turjaun985123.github.io/prismforge/playground.html
   (real compiler in WebAssembly; param sliders, diagnostics, PNG download)
 - Releases: https://github.com/turjaun985123/prismforge/releases/latest
-  (Linux binaries: default, gpu+jit, desktop studio; examples zip; SHA256SUMS)
+  (Linux binaries: default, gpu+jit, desktop studio, Rune IDE;
+  examples zip incl. 100 generator .pf; skill zip; SHA256SUMS)
+- Acceptance matrix: `docs/acceptance-matrix.md` (V3 gates, measured
+  evidence, honest deferrals — 2x VM goal NOT reached, measured 1.22x)
 
 ## Skill folder map — kothay ki ache
 

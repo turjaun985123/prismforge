@@ -1,5 +1,16 @@
 # Development Status
 
+## v2.0.0 released (2026-12-23)
+
+V3 compiler upgrade (PR1-5, P1, P2, P3), Rune IDE
+(`prismforge-ide`, feature `ide-rune`) and the
+generators-are-examples migration ship as 2.0.0.
+Gate-by-gate evidence: `docs/acceptance-matrix.md`
+(11 pass, 3 deferred — 2x VM goal measured 1.22x, batch
+perf ~18 min CI for 100 examples at 640x360 standard,
+3D GPU/JIT/mesh — 2 awaiting real-GPU/window user
+verdicts).
+
 ## Documentation guide
 `site/docs.html` (GitHub Pages) teaches end to end: architecture/
 pipeline/determinism/backends/limits, 10 CI-compile-checked
@@ -7,7 +18,7 @@ PrismScript lessons opening prefilled in the playground
 (`#code=` hash), CLI reference/workflows/troubleshooting/FAQ.
 Offline mirror: `docs/guide.md`.
 
-## V3 compiler upgrade sprint (in progress)
+## V3 compiler upgrade sprint (complete in v2.0.0)
 
 ### V3 P3 complete; perf remainder + 3D deferred honestly
 Slices 1-6 landed: bytecode v4, fuzzing, textures, render

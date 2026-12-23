@@ -25,9 +25,14 @@ End-to-end documentation — how it works, how to code PrismScript
 
 ## Status
 
-**v1.1.0 — V2 PrismScript complete (Milestones 1-9) plus JIT, material texture shading, refraction/DOF, full LSP and desktop Studio:** write `.pf`
-programs, compile to `.pfc` bytecode, render on CPU VM or GPU (WGSL).
-See `docs/language-reference.md`, `examples/` (50 programs), and
+**v2.0.0 — V3 PrismScript compiler, flagship Rune IDE, and generators-as-examples:** write `.pf`
+programs, compile to `.pfc` bytecode v4, render on CPU VM, Cranelift JIT
+or GPU (WGSL) with full 2D parity. The 100 designs are editable
+examples, not hardcoded code. See `docs/language-reference.md`,
+`examples/` (64 programs + 100 generator examples),
+`docs/acceptance-matrix.md` for gate-by-gate measured evidence
+(11 pass, 3 deferred, 2 awaiting real-hardware verdicts — including
+the unreached 2x VM goal, measured 1.22x), and
 `DEVELOPMENT_STATUS.md` for the honest feature matrix.
 
 ```prismscript
