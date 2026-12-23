@@ -88,6 +88,10 @@ priv struct RootState {
     pin_scene: bool = false
     /// Gallery scenes select the first catalog entry when it lands.
     scene_select_first: bool = false
+    /// Gallery scene workspace pin: engine ui-sync reports the
+    /// engine document workspace (script) and must not yank the
+    /// preset gallery scene back to the editor.
+    pin_generators: bool = false
 }
 
 /// Every message the root view can emit. View-seat messages stay in
@@ -160,6 +164,7 @@ priv fn apply_scene(mut s: RootState, scene: str) {
         s.ide.workspace = .Generators
         s.ide.chrome.sidebar = .Examples
         s.scene_select_first = true
+        s.pin_generators = true
         if scene == "gallery-grade" {
             // Non-default grade on every axis; the detail preview
             // and thumbnails render through `set_grade`, so the
@@ -3418,6 +3423,7 @@ priv fn pump_playback(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runn
 }
 
 priv fn pump_engine(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<ui.app.Main, RootMsg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Stdio } {
+    if s.pin_generators { s.ide.workspace = .Generators }
     // Drain the outbox FIFO into client queues / local answers.
     let reqs = s.ide.engine.outbox.clone()
     s.ide.engine.outbox.clear()
@@ -3440,6 +3446,7 @@ priv fn pump_engine(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner
     pump_slot(mut eng, mut s, mut runner, false)
     pump_slot(mut eng, mut s, mut runner, true)
     stream_thumbs(mut eng, mut s, mut runner)
+    if s.pin_generators { s.ide.workspace = .Generators }
 }
 
 /// Stream every catalog thumbnail for the current generation once
