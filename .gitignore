@@ -2,3 +2,30 @@
 /output
 *.tmp
 .DS_Store
+
+# Blood IDE (ide-blood/): local store/cache and build outputs.
+# Upstream `blood new` ignores `.blood/`; the store also holds fetched
+# packages (.blood/pkgs), so it must never be committed.
+.blood/
+.blood-db/
+# Default / README build outputs beside the package sources.
+ide-blood/ide-blood
+ide-blood/ide_blood
+ide-blood/*.exe
+ide-blood/*.dll
+ide-blood/*.pdb
+ide-blood/*.lib
+ide-blood/*.exp
+ide-blood/*.o
+ide-blood/*.obj
+# ci-blood.yml / ci-compare.yml outputs and downloads (repo root).
+/dist/
+/headless/
+/compare-out/
+/compare-work/
+/smoke.txt
+/install.sh
+/wgpu-*-release.zip
+# NOTE: ide-blood/package.lock is NOT ignored. It pins the exact
+# contents of fetched Blood packages (ui), like Cargo.lock: commit it
+# once CI generates it, so `--frozen` builds are reproducible.

@@ -1,0 +1,994 @@
+/// PrismForge IDE design tokens for the Blood port (seat W2-02).
+///
+/// Source of truth: `prismforge-blood-work/07-design-tokens.md` — hex values
+/// pixel-sampled from the shipped Rune IDE v2 screenshots, with the approved
+/// concept finish noted where it differs. Identity in one line: near-black
+/// indigo-navy chrome, one violet->blue->cyan prism gradient as the only
+/// saturated UI accent, warm amber reserved for art / palettes / syntax
+/// numbers, hairline borders instead of shadows, small radii, dense
+/// 12-13 pt UI type. Dark only; there is no light theme.
+///
+/// How to use:
+/// - Every colour exists twice: a packed `0xRRGGBB` hex constant (for data,
+///   swatch labels, canvas math) and a `ui.Color` function of the same name
+///   in snake_case (`BG_APP` / `bg_app()`), because `ui.Color.from_rgb` is
+///   not a constant expression. Call the function each frame; never cache a
+///   `ui.StyleId` across frames (frame-scoped), cache these `ui.Style`
+///   values instead and re-register with `v.style(...)` per frame.
+/// - `ui.Gradient` is a two-stop quad only, so the five-stop prism gradient
+///   is exposed as data (`prism_stops()`), a sampler (`prism_at(t)`) for
+///   canvas / per-segment drawing, and a two-stop approximation
+///   (`prism_gradient()`) for `Style.gradient` fills. Where the exact
+///   five-stop ramp matters (primary buttons, selected-card edge), draw
+///   four abutting segments from `prism_stops()` or sample `prism_at`.
+/// - Text styles come in two layers: `font_*()` returns the `ui.Font`,
+///   `text_*()` returns a ready `ui.Style` (font + ink). `ui.Font` has no
+///   letter-spacing field, so `SECTION_TRACKING_EM` is data for a future
+///   canvas/rich-text path; section labels must be uppercased by the caller.
+/// - Font faces are Blood's built-in slots (`ui.FACE_*`): regular / medium /
+///   semibold sans and mono. The token doc asks for Inter + JetBrains Mono;
+///   bundling those as `FACE_USER` slots is a scaffold-time decision, the
+///   sizes/weights below hold either way.
+///
+/// Namespace follows the package layout in
+/// `prismforge-blood-work/14-blood-ide-architecture.md` (package `ide-blood`,
+/// entry `ide_blood.main`), so this module is `ide_blood.theme`.
+namespace ide_blood.theme
+
+// ---------------------------------------------------------------------------
+// 1. Colour — surfaces (dark only)
+// ---------------------------------------------------------------------------
+
+/// Window / editor / explorer / rail / status-bar field. One flat indigo.
+pub const BG_APP: u32 = 0x0C0F1Eu32
+/// Gallery canvas behind cards; recessed wells.
+pub const BG_DEEP: u32 = 0x070912u32
+/// Inspector cards (Parameters, Palette, Scene, Layers), gallery card body.
+pub const BG_PANEL: u32 = 0x101527u32
+/// Hover rows, popover inner rows, segmented-control track.
+pub const BG_RAISED: u32 = 0x13182Cu32
+/// Editor current-line band, selected output tab.
+pub const BG_CURRENT_LINE: u32 = 0x191C2Au32
+/// Text/number inputs, search, seed field. Darker than panel: inset look.
+pub const BG_INPUT: u32 = 0x0B0E1Cu32
+/// Selected file row, active chip/segment. Violet-tinted, never grey.
+pub const BG_SELECTED: u32 = 0x2A2152u32
+/// Active backend / preview-size chip.
+pub const BG_SELECTED_STRONG: u32 = 0x30255Bu32
+/// Command-palette scrim: `BG_APP` at this alpha over the app (plus blur
+/// where the platform offers it; Blood frost is macOS overlay-only).
+pub const SCRIM_ALPHA: f32 = 0.60
+
+pub fn bg_app() -> ui.Color { ui.Color.from_rgb(BG_APP, 1.0) }
+pub fn bg_deep() -> ui.Color { ui.Color.from_rgb(BG_DEEP, 1.0) }
+pub fn bg_panel() -> ui.Color { ui.Color.from_rgb(BG_PANEL, 1.0) }
+pub fn bg_raised() -> ui.Color { ui.Color.from_rgb(BG_RAISED, 1.0) }
+pub fn bg_current_line() -> ui.Color { ui.Color.from_rgb(BG_CURRENT_LINE, 1.0) }
+pub fn bg_input() -> ui.Color { ui.Color.from_rgb(BG_INPUT, 1.0) }
+pub fn bg_selected() -> ui.Color { ui.Color.from_rgb(BG_SELECTED, 1.0) }
+pub fn bg_selected_strong() -> ui.Color { ui.Color.from_rgb(BG_SELECTED_STRONG, 1.0) }
+pub fn scrim() -> ui.Color { ui.Color.from_rgb(BG_APP, SCRIM_ALPHA) }
+
+/// Any token hex at a given alpha (badges over images, minimap streaks,
+/// timeline remainders). Alpha is clamped by the renderer, not here.
+pub fn color_alpha(hex: u32, alpha: f32) -> ui.Color {
+    ui.Color.from_rgb(hex, alpha)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Colour — borders & dividers (1 pt hairlines; no panel drop shadows)
+// ---------------------------------------------------------------------------
+
+/// Panel/card outlines, tab-strip base, input outlines. Always 1 pt.
+pub const BORDER_HAIRLINE: u32 = 0x1A2038u32
+/// Top-bar search outline, focused-ish controls.
+pub const BORDER_STRONG: u32 = 0x232940u32
+/// Active tab outline, selected gallery-card edge (pre-gradient).
+pub const BORDER_VIOLET: u32 = 0x312C5Fu32
+/// Scrollbar thumb on transparent track.
+pub const SCROLLBAR_THUMB: u32 = 0x232940u32
+
+pub const BORDER_W: f32 = 1.0
+/// Active tab / bottom-panel tab gradient underline.
+pub const TAB_UNDERLINE_H: f32 = 2.0
+/// Selected gallery-card gradient stroke.
+pub const CARD_SELECTED_BORDER_W: f32 = 2.0
+/// Gradient hairline under the top bar.
+pub const TOP_BAR_HAIRLINE_H: f32 = 1.0
+
+pub fn border_hairline() -> ui.Color { ui.Color.from_rgb(BORDER_HAIRLINE, 1.0) }
+pub fn border_strong() -> ui.Color { ui.Color.from_rgb(BORDER_STRONG, 1.0) }
+pub fn border_violet() -> ui.Color { ui.Color.from_rgb(BORDER_VIOLET, 1.0) }
+pub fn scrollbar_thumb() -> ui.Color { ui.Color.from_rgb(SCROLLBAR_THUMB, 1.0) }
+
+// ---------------------------------------------------------------------------
+// 1. Colour — text
+// ---------------------------------------------------------------------------
+
+pub const TEXT_PRIMARY: u32 = 0xE8EAF2u32
+pub const TEXT_SECONDARY: u32 = 0xA7ADC4u32
+/// Section labels, breadcrumbs, status bar, placeholders.
+pub const TEXT_MUTED: u32 = 0x6E7492u32
+/// Line numbers, disabled, timestamps.
+pub const TEXT_FAINT: u32 = 0x4A4F6Bu32
+/// Labels on the prism gradient (Render / Export PNG / New Generation).
+pub const TEXT_ON_GRADIENT: u32 = 0xFFFFFFu32
+pub const TEXT_LINK: u32 = 0x38E1FFu32
+/// Plain identifiers and punctuation in the editor.
+pub const TEXT_CODE: u32 = 0xC9CDDEu32
+
+pub fn text_primary() -> ui.Color { ui.Color.from_rgb(TEXT_PRIMARY, 1.0) }
+pub fn text_secondary() -> ui.Color { ui.Color.from_rgb(TEXT_SECONDARY, 1.0) }
+pub fn text_muted() -> ui.Color { ui.Color.from_rgb(TEXT_MUTED, 1.0) }
+pub fn text_faint() -> ui.Color { ui.Color.from_rgb(TEXT_FAINT, 1.0) }
+pub fn text_on_gradient() -> ui.Color { ui.Color.from_rgb(TEXT_ON_GRADIENT, 1.0) }
+pub fn text_link() -> ui.Color { ui.Color.from_rgb(TEXT_LINK, 1.0) }
+pub fn text_code() -> ui.Color { ui.Color.from_rgb(TEXT_CODE, 1.0) }
+
+// ---------------------------------------------------------------------------
+// 1. Colour — accents & semantics
+// Rule: chrome is violet/cyan. Warmth (amber/gold/orange) belongs to the
+// artwork, palettes, numeric syntax and warmth-family sliders only.
+// ---------------------------------------------------------------------------
+
+pub const ACCENT_VIOLET: u32 = 0x7C5CFFu32
+/// Gradient start on filled buttons (sampled Export PNG left edge).
+pub const ACCENT_VIOLET_DEEP: u32 = 0x6D28D9u32
+/// Gradient midpoint (sampled).
+pub const ACCENT_BLUE: u32 = 0x4B65EDu32
+/// Gradient end; links; live-preview dot family.
+pub const ACCENT_CYAN: u32 = 0x38E1FFu32
+/// Gradient end as sampled on the Render button's right edge.
+pub const ACCENT_CYAN_RENDER: u32 = 0x39C8FDu32
+/// Warm counter-accent: syntax numbers, warmth slider, timeline grade track.
+pub const ACCENT_AMBER: u32 = 0xFFB86Bu32
+/// Warmth-slider fill start (fill runs this -> `ACCENT_AMBER`).
+pub const ACCENT_AMBER_DEEP: u32 = 0xB97A2Eu32
+/// Art palettes only, never chrome.
+pub const ACCENT_GOLD: u32 = 0xE8B860u32
+pub const ACCENT_GOLD_BRIGHT: u32 = 0xFFCE62u32
+/// Syntax keywords in the shipped editor; logo-tile magenta family.
+pub const ACCENT_MAGENTA: u32 = 0xE879C6u32
+/// Prism logo tile gradient start (sampled in tile).
+pub const LOGO_MAGENTA: u32 = 0xAF26D4u32
+
+pub const STATUS_OK: u32 = 0x2FD67Bu32
+pub const STATUS_WARN: u32 = 0xFFB86Bu32
+pub const STATUS_ERROR: u32 = 0xFF5C6Cu32
+
+pub fn accent_violet() -> ui.Color { ui.Color.from_rgb(ACCENT_VIOLET, 1.0) }
+pub fn accent_violet_deep() -> ui.Color { ui.Color.from_rgb(ACCENT_VIOLET_DEEP, 1.0) }
+pub fn accent_blue() -> ui.Color { ui.Color.from_rgb(ACCENT_BLUE, 1.0) }
+pub fn accent_cyan() -> ui.Color { ui.Color.from_rgb(ACCENT_CYAN, 1.0) }
+pub fn accent_cyan_render() -> ui.Color { ui.Color.from_rgb(ACCENT_CYAN_RENDER, 1.0) }
+pub fn accent_amber() -> ui.Color { ui.Color.from_rgb(ACCENT_AMBER, 1.0) }
+pub fn accent_amber_deep() -> ui.Color { ui.Color.from_rgb(ACCENT_AMBER_DEEP, 1.0) }
+pub fn accent_gold() -> ui.Color { ui.Color.from_rgb(ACCENT_GOLD, 1.0) }
+pub fn accent_magenta() -> ui.Color { ui.Color.from_rgb(ACCENT_MAGENTA, 1.0) }
+pub fn status_ok() -> ui.Color { ui.Color.from_rgb(STATUS_OK, 1.0) }
+pub fn status_warn() -> ui.Color { ui.Color.from_rgb(STATUS_WARN, 1.0) }
+pub fn status_error() -> ui.Color { ui.Color.from_rgb(STATUS_ERROR, 1.0) }
+
+/// Focus border: the prism gradient where a stroke can carry it, this flat
+/// violet where it cannot (focused input outline).
+pub fn border_focus() -> ui.Color { accent_violet() }
+
+/// Settings accent choices (`ide_blood.state.Accent`, defined with the app
+/// state in `state.blood`; values ported from the Rune IDE
+/// `ide_rune/theme.rs`). Qualified at the use site: plain type aliases are
+/// unverified in Blood (audit P0.3), so no `ide_blood.Accent` bridge exists.
+/// Violet is the identity default; the others re-tint accents only and must
+/// never warm the chrome surfaces above.
+pub fn accent_label(a: ide_blood.state.Accent) -> str {
+    match a {
+        .Violet => "Violet"
+        .Gold => "Gold"
+        .Cyan => "Cyan"
+        .Pink => "Pink"
+    }
+}
+
+pub fn accent_color(a: ide_blood.state.Accent) -> ui.Color {
+    match a {
+        .Violet => ui.Color.from_rgb(0x8B5CF6u32, 1.0)
+        .Gold => ui.Color.from_rgb(ACCENT_GOLD_BRIGHT, 1.0)
+        .Cyan => accent_cyan()
+        .Pink => ui.Color.from_rgb(0xFF77CCu32, 1.0)
+    }
+}
+
+/// Ink that stays readable on a filled accent surface.
+pub fn accent_ink(a: ide_blood.state.Accent) -> ui.Color {
+    match a {
+        .Violet => text_on_gradient()
+        .Gold => ui.Color.from_rgb(0x1A1002u32, 1.0)
+        .Cyan => ui.Color.from_rgb(0x02141Cu32, 1.0)
+        .Pink => ui.Color.from_rgb(0x1C0212u32, 1.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Colour — syntax highlighting (shipped editor; data for the future
+// highlight path — `pkg/ui` editor has no span-colour API yet, see
+// 14-blood-ide-architecture.md §8.2)
+// ---------------------------------------------------------------------------
+
+/// `param fn scene layer let return`
+pub const SYNTAX_KEYWORD: u32 = 0xE879C6u32
+/// `float vec2`
+pub const SYNTAX_TYPE: u32 = 0xF08CC0u32
+/// `domain_warp fbm gradient`
+pub const SYNTAX_FUNCTION: u32 = 0x38C8E8u32
+/// `centered_uv time frame`
+pub const SYNTAX_BUILTIN: u32 = 0xB78CFFu32
+/// `1.6 777 #0A0603`
+pub const SYNTAX_NUMBER: u32 = 0xFFB86Bu32
+/// `"Warped Marble" "warp.png"`
+pub const SYNTAX_STRING: u32 = 0xFFCE8Au32
+/// Muted; italic in the concept (no italic face slot assumed here).
+pub const SYNTAX_COMMENT: u32 = 0x6E7492u32
+pub const SYNTAX_PUNCT: u32 = 0xC9CDDEu32
+/// Minimap bars reuse the syntax hues at this alpha.
+pub const MINIMAP_ALPHA: f32 = 0.70
+/// Editor selection / current-line band is `BG_CURRENT_LINE`; selection
+/// proper is the violet-tinted `BG_SELECTED` family.
+pub const EDITOR_SELECTION_ALPHA: f32 = 0.55
+
+pub fn syntax_keyword() -> ui.Color { ui.Color.from_rgb(SYNTAX_KEYWORD, 1.0) }
+pub fn syntax_type() -> ui.Color { ui.Color.from_rgb(SYNTAX_TYPE, 1.0) }
+pub fn syntax_function() -> ui.Color { ui.Color.from_rgb(SYNTAX_FUNCTION, 1.0) }
+pub fn syntax_builtin() -> ui.Color { ui.Color.from_rgb(SYNTAX_BUILTIN, 1.0) }
+pub fn syntax_number() -> ui.Color { ui.Color.from_rgb(SYNTAX_NUMBER, 1.0) }
+pub fn syntax_string() -> ui.Color { ui.Color.from_rgb(SYNTAX_STRING, 1.0) }
+pub fn syntax_comment() -> ui.Color { ui.Color.from_rgb(SYNTAX_COMMENT, 1.0) }
+pub fn syntax_punct() -> ui.Color { ui.Color.from_rgb(SYNTAX_PUNCT, 1.0) }
+
+// ---------------------------------------------------------------------------
+// 1. Colour — example art palettes (data for swatch rendering, not chrome;
+// real palettes arrive from the engine catalog)
+// ---------------------------------------------------------------------------
+
+pub const PALETTE_GOLD: [u32; 5] = [0x0A0603u32, 0x160D03u32, 0x8A5A1Eu32, 0xFFCE62u32, 0xFFF3D6u32]
+pub const PALETTE_GRAPHITE_SILVER: [u32; 5] = [0x0B0C0Eu32, 0x23262Bu32, 0x565D66u32, 0xA7B0BAu32, 0xEEF2F5u32]
+pub const PALETTE_DAWN: [u32; 5] = [0x0B1026u32, 0x274060u32, 0xC86B4Au32, 0xF2C57Cu32, 0xFFF3E0u32]
+/// Concept "Aurora" A/B/C.
+pub const PALETTE_AURORA: [u32; 3] = [0x7C5CFFu32, 0x38E1FFu32, 0xFFB86Bu32]
+
+// ---------------------------------------------------------------------------
+// 2. Gradients
+// One signature gradient, always left->right, never diagonal in chrome:
+//   prism: #6D28D9 0%, #7C5CFF 18%, #4B65ED 52%, #38B6F6 82%, #39C8FD 100%
+// Uses, exhaustively: primary filled buttons, slider fill, active tab
+// underline, selected gallery-card border, command-palette frame, timeline
+// playhead fill, logo tile / avatar ring, top-bar hairline. Never panel
+// backgrounds, never gradient text, never secondary buttons.
+// ---------------------------------------------------------------------------
+
+/// One stop of a multi-stop gradient (`pos` is 0.0..=1.0 along the axis).
+@derive(Copy, Eq)
+pub struct GradientStop {
+    pub pos: f32
+    pub hex: u32
+}
+
+pub fn GradientStop.color(s: GradientStop) -> ui.Color {
+    ui.Color.from_rgb(s.hex, 1.0)
+}
+
+pub const PRISM_STOP_POS: [f32; 5] = [0.0, 0.18, 0.52, 0.82, 1.0]
+pub const PRISM_STOP_HEX: [u32; 5] = [0x6D28D9u32, 0x7C5CFFu32, 0x4B65EDu32, 0x38B6F6u32, 0x39C8FDu32]
+
+/// The five prism stops, left to right.
+pub fn prism_stops() -> [GradientStop; 5] {
+    [
+        GradientStop { pos: PRISM_STOP_POS[0], hex: PRISM_STOP_HEX[0] },
+        GradientStop { pos: PRISM_STOP_POS[1], hex: PRISM_STOP_HEX[1] },
+        GradientStop { pos: PRISM_STOP_POS[2], hex: PRISM_STOP_HEX[2] },
+        GradientStop { pos: PRISM_STOP_POS[3], hex: PRISM_STOP_HEX[3] },
+        GradientStop { pos: PRISM_STOP_POS[4], hex: PRISM_STOP_HEX[4] },
+    ]
+}
+
+priv fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+/// Blend two packed `0xRRGGBB` colours in encoded sRGB (matches how the
+/// sampled button ramp reads; `ui.Color` channels are linear floats and are
+/// not read back here).
+priv fn blend_hex(a: u32, b: u32, t: f32) -> u32 {
+    let k = clamp01(t)
+    let ar = ((a >> 16) & 255u32).to_f32()
+    let ag = ((a >> 8) & 255u32).to_f32()
+    let ab = (a & 255u32).to_f32()
+    let br = ((b >> 16) & 255u32).to_f32()
+    let bg = ((b >> 8) & 255u32).to_f32()
+    let bb = (b & 255u32).to_f32()
+    let r = (ar + (br - ar) * k + 0.5).to_u32()
+    let g = (ag + (bg - ag) * k + 0.5).to_u32()
+    let bl = (ab + (bb - ab) * k + 0.5).to_u32()
+    (r << 16) | (g << 8) | bl
+}
+
+/// Sample the five-stop prism ramp at `t` (0.0 = violet-deep, 1.0 = cyan).
+/// For canvas strokes, per-segment button fills, playhead, avatar ring.
+pub fn prism_at(t: f32) -> ui.Color {
+    let x = clamp01(t)
+    let hex = if x <= PRISM_STOP_POS[1] {
+        blend_hex(PRISM_STOP_HEX[0], PRISM_STOP_HEX[1], x / PRISM_STOP_POS[1])
+    } else if x <= PRISM_STOP_POS[2] {
+        blend_hex(PRISM_STOP_HEX[1], PRISM_STOP_HEX[2], (x - PRISM_STOP_POS[1]) / (PRISM_STOP_POS[2] - PRISM_STOP_POS[1]))
+    } else if x <= PRISM_STOP_POS[3] {
+        blend_hex(PRISM_STOP_HEX[2], PRISM_STOP_HEX[3], (x - PRISM_STOP_POS[2]) / (PRISM_STOP_POS[3] - PRISM_STOP_POS[2]))
+    } else {
+        blend_hex(PRISM_STOP_HEX[3], PRISM_STOP_HEX[4], (x - PRISM_STOP_POS[3]) / (PRISM_STOP_POS[4] - PRISM_STOP_POS[3]))
+    }
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+/// Two-stop approximation for `Style.gradient` (the only gradient quad
+/// `pkg/ui` paints): violet-deep -> sampled cyan, horizontal.
+pub fn prism_gradient() -> ui.Gradient {
+    ui.Gradient { from: accent_violet_deep(), to: accent_cyan_render(), vertical: false }
+}
+
+/// Slider fill (track left of thumb). Same ramp as the primary buttons.
+pub fn slider_gradient() -> ui.Gradient { prism_gradient() }
+
+/// Warmth/contrast slider fill: the one warm gradient allowed in chrome.
+pub fn warmth_gradient() -> ui.Gradient {
+    ui.Gradient { from: accent_amber_deep(), to: accent_amber(), vertical: false }
+}
+
+/// Logo tile / avatar ring: magenta -> violet.
+pub fn logo_gradient() -> ui.Gradient {
+    ui.Gradient {
+        from: ui.Color.from_rgb(LOGO_MAGENTA, 1.0)
+        to: accent_violet()
+        vertical: false
+    }
+}
+
+/// Toggle-on fill: violet -> blue.
+pub fn toggle_gradient() -> ui.Gradient {
+    ui.Gradient { from: accent_violet(), to: accent_blue(), vertical: false }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Radii (points). Nothing above 16; pills are chips/badges only, never
+// buttons. Prefer `corners: .Capsule` over `RADIUS_PILL` where the node
+// height is known — capsule caps stay exact at any size.
+// ---------------------------------------------------------------------------
+
+/// Palette swatches (small), kbd chips, minimap, timeline clips.
+pub const RADIUS_XS: f32 = 4.0
+/// Inputs, small chips, file rows, menu rows.
+pub const RADIUS_SM: f32 = 6.0
+/// Buttons, search field, tab top corners, segmented control, logo tile.
+pub const RADIUS_MD: f32 = 8.0
+/// Inspector cards, gallery cards, preview frame, explorer project card.
+pub const RADIUS_LG: f32 = 12.0
+/// Command palette, concept glass panels, featured gallery card.
+pub const RADIUS_XL: f32 = 16.0
+/// Filter chips, status pills, toggles, slider thumbs.
+pub const RADIUS_PILL: f32 = 999.0
+pub const RADIUS_CARD: f32 = RADIUS_LG
+pub const RADIUS_LOGO: f32 = RADIUS_MD
+
+// ---------------------------------------------------------------------------
+// 4. Spacing & sizing (points). Base unit 4; when in doubt the smaller
+// step — this is a pro tool, nothing uses more than 24 padding.
+// ---------------------------------------------------------------------------
+
+pub const SPACE_2: f32 = 2.0
+pub const SPACE_4: f32 = 4.0
+pub const SPACE_6: f32 = 6.0
+pub const SPACE_8: f32 = 8.0
+pub const SPACE_12: f32 = 12.0
+pub const SPACE_16: f32 = 16.0
+pub const SPACE_20: f32 = 20.0
+pub const SPACE_24: f32 = 24.0
+
+/// Inspector-card / explorer padding.
+pub const PANEL_PAD: f32 = 13.0
+/// Inspector stack and gallery grid gap (shipped; concept gallery 14-16).
+pub const CARD_GAP: f32 = 12.0
+/// Section label -> content.
+pub const SECTION_GAP: f32 = 8.0
+/// Tree rows never touch the column edge; inset by this on each side.
+pub const ROW_INSET: f32 = 6.0
+
+pub const ROW_H_TREE: f32 = 27.0
+pub const ROW_H_PARAM: f32 = 31.0
+pub const ROW_H_KV: f32 = 23.0
+pub const ROW_H_MENU: f32 = 28.0
+pub const ROW_H_PALETTE: f32 = 38.0
+
+pub const TOP_BAR_H: f32 = 52.0
+pub const STATUS_BAR_H: f32 = 24.0
+pub const TAB_STRIP_H: f32 = 36.0
+/// Bottom Output/Timeline panel, shipped height (concept timeline ~180).
+pub const BOTTOM_PANEL_H: f32 = 120.0
+pub const TIMELINE_H: f32 = 110.0
+pub const TIMELINE_TRACK_H: f32 = 19.0
+
+pub const BUTTON_H_PRIMARY: f32 = 35.0
+pub const BUTTON_PAD_X_PRIMARY: f32 = 18.0
+pub const BUTTON_H_SECONDARY: f32 = 33.0
+pub const BUTTON_PAD_X_SECONDARY: f32 = 13.0
+pub const INPUT_H: f32 = 34.0
+pub const CHIP_H: f32 = 27.0
+pub const CHIP_PAD_X: f32 = 11.0
+
+pub const ICON_RAIL: f32 = 19.0
+pub const ICON_RAIL_TILE: f32 = 38.0
+pub const ICON_INLINE: f32 = 15.0
+pub const ICON_TREE: f32 = 14.0
+/// Outline icons: 1.5 pt stroke, rounded joins, muted -> primary on
+/// hover/active. No filled icons except play and the logo; no emoji.
+pub const ICON_STROKE: f32 = 1.5
+
+pub const SLIDER_TRACK_H: f32 = 4.0
+pub const SLIDER_THUMB: f32 = 15.0
+pub const VALUE_CHIP_W: f32 = 52.0
+pub const VALUE_CHIP_H: f32 = 24.0
+pub const TOGGLE_W: f32 = 36.0
+pub const TOGGLE_H: f32 = 20.0
+pub const SCROLLBAR_W: f32 = 9.0
+pub const EDITOR_GUTTER_W: f32 = 44.0
+pub const EDITOR_GUTTER_GAP: f32 = 12.0
+pub const MINIMAP_W: f32 = 80.0
+pub const LOGO_TILE: f32 = 30.0
+pub const PALETTE_DOT: f32 = 10.0
+pub const BADGE_INSET: f32 = 8.0
+
+// ---------------------------------------------------------------------------
+// 6. Layout proportions. Fixed rail; explorer 200-260; inspector 340-450;
+// editor fluid. Panels resize/collapse but never overlay the editor
+// (command palette excepted). At 1280x800 regions compress, none disappear.
+// ---------------------------------------------------------------------------
+
+pub const RAIL_W: f32 = 48.0
+pub const EXPLORER_W: f32 = 255.0
+pub const EXPLORER_W_MIN: f32 = 200.0
+pub const EXPLORER_W_MAX: f32 = 260.0
+pub const EXPLORER_W_NARROW: f32 = 205.0
+pub const INSPECTOR_W: f32 = 450.0
+pub const INSPECTOR_W_MIN: f32 = 340.0
+pub const INSPECTOR_W_MAX: f32 = 450.0
+pub const INSPECTOR_W_NARROW: f32 = 340.0
+/// Inspector Live Preview is 16:9 at column width, inside `PANEL_PAD`.
+pub const PREVIEW_ASPECT_W: f32 = 16.0
+pub const PREVIEW_ASPECT_H: f32 = 9.0
+/// Export PNG (gradient) + Save .pf (secondary) share one row, ~72/28.
+pub const EXPORT_SPLIT: f32 = 0.72
+
+pub const GALLERY_CARD_W: f32 = 260.0
+pub const GALLERY_CAPTION_H: f32 = 86.0
+pub const GALLERY_COLS_WIDE: u64 = 5
+pub const GALLERY_COLS_NARROW: u64 = 3
+
+/// Command palette: centred, top ~12% of window, 460-520 wide.
+pub const PALETTE_W: f32 = 500.0
+pub const PALETTE_W_MIN: f32 = 460.0
+pub const PALETTE_W_MAX: f32 = 520.0
+pub const PALETTE_TOP_FRAC: f32 = 0.12
+
+/// Centred top-bar search field.
+pub const SEARCH_W: f32 = 360.0
+pub const WINDOW_MIN_W: f32 = 1180.0
+pub const WINDOW_MIN_H: f32 = 720.0
+pub const WINDOW_START_W: f32 = 1600.0
+pub const WINDOW_START_H: f32 = 1000.0
+
+// ---------------------------------------------------------------------------
+// 5. Typography. Two families: UI sans (Inter-like; Blood FACE_REGULAR /
+// MEDIUM / SEMIBOLD slots) and mono (JetBrains Mono-like; FACE_MONO /
+// FACE_TABULAR_MONO for metrics). Weights 400/500/600 only. No italics
+// except code comments and artwork subtitles. Nothing below 10 pt.
+// ---------------------------------------------------------------------------
+
+pub const FONT_APP_TITLE: f32 = 15.5
+pub const FONT_PAGE_TITLE: f32 = 19.0
+pub const FONT_CARD_TITLE: f32 = 13.5
+pub const FONT_SECTION: f32 = 10.5
+pub const FONT_BODY: f32 = 13.0
+pub const FONT_SECONDARY: f32 = 12.0
+pub const FONT_TREE: f32 = 13.0
+pub const FONT_CODE: f32 = 13.0
+/// Code line height 1.55-1.65x, ~21 pt rows.
+pub const CODE_LINE_H: f32 = 21.0
+pub const FONT_NUMERIC: f32 = 12.0
+pub const FONT_STATUS: f32 = 11.5
+pub const FONT_KBD: f32 = 10.5
+pub const FONT_BADGE: f32 = 10.5
+pub const FONT_VERSION_PILL: f32 = 10.0
+pub const FONT_SWATCH_LABEL: f32 = 10.5
+/// Section-label letter-spacing (+0.08em, uppercase). Data only until a
+/// tracking-capable text path exists; see module header.
+pub const SECTION_TRACKING_EM: f32 = 0.08
+
+pub fn font_app_title() -> ui.Font { ui.Font.sized(FONT_APP_TITLE, ui.FACE_SEMIBOLD) }
+pub fn font_page_title() -> ui.Font { ui.Font.sized(FONT_PAGE_TITLE, ui.FACE_SEMIBOLD) }
+pub fn font_card_title() -> ui.Font { ui.Font.sized(FONT_CARD_TITLE, ui.FACE_SEMIBOLD) }
+pub fn font_section() -> ui.Font { ui.Font.sized(FONT_SECTION, ui.FACE_SEMIBOLD) }
+pub fn font_body() -> ui.Font { ui.Font.sized(FONT_BODY, ui.FACE_REGULAR) }
+pub fn font_body_medium() -> ui.Font { ui.Font.sized(FONT_BODY, ui.FACE_MEDIUM) }
+pub fn font_secondary() -> ui.Font { ui.Font.sized(FONT_SECONDARY, ui.FACE_REGULAR) }
+pub fn font_tree() -> ui.Font { ui.Font.sized(FONT_TREE, ui.FACE_REGULAR) }
+pub fn font_tree_selected() -> ui.Font { ui.Font.sized(FONT_TREE, ui.FACE_MEDIUM) }
+pub fn font_code() -> ui.Font { ui.Font.sized(FONT_CODE, ui.FACE_MONO) }
+pub fn font_numeric() -> ui.Font { ui.Font.sized(FONT_NUMERIC, ui.FACE_TABULAR_MONO) }
+pub fn font_status() -> ui.Font { ui.Font.sized(FONT_STATUS, ui.FACE_REGULAR) }
+pub fn font_status_metric() -> ui.Font { ui.Font.sized(FONT_STATUS, ui.FACE_TABULAR_MONO) }
+pub fn font_kbd() -> ui.Font { ui.Font.sized(FONT_KBD, ui.FACE_MONO) }
+pub fn font_badge() -> ui.Font { ui.Font.sized(FONT_BADGE, ui.FACE_MEDIUM) }
+pub fn font_button() -> ui.Font { ui.Font.sized(FONT_BODY, ui.FACE_SEMIBOLD) }
+pub fn font_button_secondary() -> ui.Font { ui.Font.sized(FONT_BODY, ui.FACE_MEDIUM) }
+
+// Text styles: font + ink, ready for `v.style(...)` / `v.text(...)`.
+
+pub fn text_app_title() -> ui.Style {
+    ui.Style { font: font_app_title(), color: .Some(text_primary()) }
+}
+
+pub fn text_page_title() -> ui.Style {
+    ui.Style { font: font_page_title(), color: .Some(text_primary()) }
+}
+
+pub fn text_card_title() -> ui.Style {
+    ui.Style { font: font_card_title(), color: .Some(text_primary()) }
+}
+
+/// EXPLORER / PARAMETERS / LIVE PREVIEW … — uppercase the string; the most
+/// recognisable type habit in the IDE, keep it everywhere.
+pub fn text_section() -> ui.Style {
+    ui.Style { font: font_section(), color: .Some(text_muted()) }
+}
+
+pub fn text_body() -> ui.Style {
+    ui.Style { font: font_body(), color: .Some(text_secondary()) }
+}
+
+pub fn text_body_primary() -> ui.Style {
+    ui.Style { font: font_body_medium(), color: .Some(text_primary()) }
+}
+
+pub fn text_caption() -> ui.Style {
+    ui.Style { font: font_secondary(), color: .Some(text_muted()) }
+}
+
+pub fn text_tree() -> ui.Style {
+    ui.Style { font: font_tree(), color: .Some(text_secondary()), hover_color: .Some(text_primary()) }
+}
+
+pub fn text_tree_selected() -> ui.Style {
+    ui.Style { font: font_tree_selected(), color: .Some(text_primary()) }
+}
+
+pub fn text_code_style() -> ui.Style {
+    ui.Style { font: font_code(), color: .Some(text_code()) }
+}
+
+pub fn text_line_number() -> ui.Style {
+    ui.Style {
+        font: font_code()
+        color: .Some(text_faint())
+        text_align: .Some(.Right)
+    }
+}
+
+pub fn text_numeric() -> ui.Style {
+    ui.Style {
+        font: font_numeric()
+        color: .Some(text_primary())
+        text_align: .Some(.Right)
+    }
+}
+
+pub fn text_status() -> ui.Style {
+    ui.Style { font: font_status(), color: .Some(text_muted()) }
+}
+
+pub fn text_status_metric() -> ui.Style {
+    ui.Style { font: font_status_metric(), color: .Some(text_muted()) }
+}
+
+pub fn text_kbd() -> ui.Style {
+    ui.Style { font: font_kbd(), color: .Some(text_muted()) }
+}
+
+pub fn text_badge() -> ui.Style {
+    ui.Style { font: font_badge(), color: .Some(text_on_gradient()) }
+}
+
+pub fn text_link_style() -> ui.Style {
+    ui.Style { font: font_body(), color: .Some(text_link()) }
+}
+
+pub fn text_placeholder() -> ui.Style {
+    ui.Style { font: font_body(), color: .Some(text_muted()) }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Component styles. Elevation = lighter surface + hairline; shadow fields
+// stay zero everywhere. The only glow is the prism edge (active tab,
+// selected card, palette frame, primary buttons, top-bar hairline).
+// ---------------------------------------------------------------------------
+
+/// The seven-slot `ui.Theme` the kit defaults read, mapped onto the tokens.
+/// Kit widgets also take `ui.tokens.Theme.Dark`; this is for `ui.Theme`
+/// consumers (buttons/fields without explicit styles).
+pub fn ui_theme() -> ui.Theme {
+    ui.Theme {
+        bg: bg_app()
+        surface: bg_panel()
+        border: border_hairline()
+        text: text_primary()
+        muted: text_secondary()
+        subtle: text_muted()
+        accent: accent_violet()
+    }
+}
+
+/// Window root / editor / explorer / rail / status bar: one flat field.
+pub fn style_app() -> ui.Style {
+    ui.Style { bg: .Some(bg_app()), color: .Some(text_primary()), font: font_body() }
+}
+
+pub fn style_deep() -> ui.Style {
+    ui.Style { bg: .Some(bg_deep()), color: .Some(text_primary()), font: font_body() }
+}
+
+/// Inspector / gallery card. Section label sits on top inside `PANEL_PAD`.
+pub fn style_card() -> ui.Style {
+    ui.Style {
+        bg: .Some(bg_panel())
+        border_w: BORDER_W
+        border: .Some(border_hairline())
+        radius: RADIUS_LG
+        pad: ui.Insets.all(PANEL_PAD)
+        clip_children: true
+    }
+}
+
+/// Selected gallery card: gradient stroke. `Style` cannot stroke a gradient
+/// border, so the caller draws a gradient shell rect (`style_gradient_shell`)
+/// behind an inset `style_card()` — same trick the Rune IDE uses — or a
+/// violet hairline (`BORDER_VIOLET`) where the shell is not worth it.
+pub fn style_gradient_shell() -> ui.Style {
+    ui.Style {
+        gradient: .Some(prism_gradient())
+        radius: RADIUS_LG
+        pad: ui.Insets.all(CARD_SELECTED_BORDER_W)
+        clip_children: true
+    }
+}
+
+/// Command-palette frame: gradient shell at `RADIUS_XL`, scrim behind it.
+pub fn style_palette_shell() -> ui.Style {
+    ui.Style {
+        gradient: .Some(prism_gradient())
+        radius: RADIUS_XL
+        pad: ui.Insets.all(BORDER_W)
+        overlay: true
+        clip_children: true
+    }
+}
+
+pub fn style_scrim() -> ui.Style {
+    ui.Style { bg: .Some(scrim()), overlay: true }
+}
+
+/// Primary filled button: prism gradient, white semibold label, no border.
+/// Render / Export PNG / New Generation / Generate Variation, and the
+/// command-palette selected row.
+pub fn style_primary_button() -> ui.Style {
+    ui.Style {
+        gradient: .Some(prism_gradient())
+        radius: RADIUS_MD
+        color: .Some(text_on_gradient())
+        font: font_button()
+        pad: ui.Insets.xy(BUTTON_PAD_X_PRIMARY, 0.0)
+        clip_children: true
+    }
+}
+
+/// Secondary button: raised fill, hairline border. Export / Save .pf /
+/// History. Never gradient.
+pub fn style_secondary_button() -> ui.Style {
+    ui.Style {
+        bg: .Some(bg_raised())
+        hover_bg: .Some(bg_current_line())
+        border_w: BORDER_W
+        border: .Some(border_hairline())
+        hover_border: .Some(border_strong())
+        radius: RADIUS_MD
+        color: .Some(text_primary())
+        font: font_button_secondary()
+        pad: ui.Insets.xy(BUTTON_PAD_X_SECONDARY, 0.0)
+        clip_children: true
+    }
+}
+
+/// Filter / preview-size / backend chip. Active = selected-strong fill,
+/// violet border, white text.
+pub fn style_chip(active: bool) -> ui.Style {
+    if active {
+        ui.Style {
+            bg: .Some(bg_selected_strong())
+            border_w: BORDER_W
+            border: .Some(border_violet())
+            corners: .Capsule
+            color: .Some(text_on_gradient())
+            font: font_badge()
+            pad: ui.Insets.xy(CHIP_PAD_X, 0.0)
+            clip_children: true
+        }
+    } else {
+        ui.Style {
+            bg: .Some(bg_raised())
+            hover_bg: .Some(bg_current_line())
+            border_w: BORDER_W
+            border: .Some(border_hairline())
+            corners: .Capsule
+            color: .Some(text_muted())
+            hover_color: .Some(text_primary())
+            font: font_badge()
+            pad: ui.Insets.xy(CHIP_PAD_X, 0.0)
+            clip_children: true
+        }
+    }
+}
+
+/// Segmented-control track (Ultra/Fast, CPU/GPU/JIT/Auto); the active
+/// segment itself uses `bg_selected()` at `RADIUS_SM`.
+pub fn style_segment_track() -> ui.Style {
+    ui.Style {
+        bg: .Some(bg_raised())
+        radius: RADIUS_MD
+        pad: ui.Insets.all(SPACE_2)
+        clip_children: true
+    }
+}
+
+pub fn style_segment(active: bool) -> ui.Style {
+    if active {
+        ui.Style {
+            bg: .Some(bg_selected())
+            radius: RADIUS_SM
+            color: .Some(text_primary())
+            font: font_badge()
+            clip_children: true
+        }
+    } else {
+        ui.Style {
+            hover_bg: .Some(bg_current_line())
+            radius: RADIUS_SM
+            color: .Some(text_muted())
+            hover_color: .Some(text_primary())
+            font: font_badge()
+            clip_children: true
+        }
+    }
+}
+
+/// Text/number/search input: inset fill, hairline, violet border on focus.
+/// Numeric inputs swap `font` for `font_numeric()` at the call site.
+pub fn style_input(focused: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(bg_input())
+        border_w: BORDER_W
+        border: .Some(if focused { border_focus() } else { border_hairline() })
+        radius: RADIUS_SM
+        color: .Some(text_primary())
+        caret_ink: .Some(accent_cyan())
+        font: font_body()
+        pad: ui.Insets.xy(SPACE_8, 0.0)
+        clip_children: true
+    }
+}
+
+/// Top-bar search field: stronger outline, `RADIUS_MD`.
+pub fn style_search(focused: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(bg_input())
+        border_w: BORDER_W
+        border: .Some(if focused { border_focus() } else { border_strong() })
+        radius: RADIUS_MD
+        color: .Some(text_primary())
+        caret_ink: .Some(accent_cyan())
+        font: font_body()
+        pad: ui.Insets.xy(SPACE_12, 0.0)
+        clip_children: true
+    }
+}
+
+/// File-tree / outline / layer row. Selected = violet-tinted fill; the row
+/// box is inset `ROW_INSET` from the column edges by the caller.
+pub fn style_tree_row(selected: bool) -> ui.Style {
+    if selected {
+        ui.Style {
+            bg: .Some(bg_selected())
+            radius: RADIUS_SM
+            color: .Some(text_primary())
+            font: font_tree_selected()
+            pad: ui.Insets.xy(SPACE_8, 0.0)
+            clip_children: true
+        }
+    } else {
+        ui.Style {
+            hover_bg: .Some(bg_raised())
+            radius: RADIUS_SM
+            color: .Some(text_secondary())
+            hover_color: .Some(text_primary())
+            font: font_tree()
+            pad: ui.Insets.xy(SPACE_8, 0.0)
+            clip_children: true
+        }
+    }
+}
+
+/// Editor tab. The active tab additionally gets a `TAB_UNDERLINE_H`
+/// gradient underline rect and a `BORDER_VIOLET` outline from the caller.
+pub fn style_tab(active: bool) -> ui.Style {
+    if active {
+        ui.Style {
+            bg: .Some(bg_current_line())
+            border_w: BORDER_W
+            border: .Some(border_violet())
+            radius: RADIUS_MD
+            color: .Some(text_primary())
+            font: font_body_medium()
+            pad: ui.Insets.xy(SPACE_12, 0.0)
+            clip_children: true
+        }
+    } else {
+        ui.Style {
+            hover_bg: .Some(bg_raised())
+            radius: RADIUS_MD
+            color: .Some(text_muted())
+            hover_color: .Some(text_primary())
+            font: font_body()
+            pad: ui.Insets.xy(SPACE_12, 0.0)
+            clip_children: true
+        }
+    }
+}
+
+/// Badge over an image ("Selected", "Featured", "4K", size/ms readout):
+/// black 55% pill, white text, inset `BADGE_INSET` from the image corner.
+pub fn style_badge() -> ui.Style {
+    ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x000000u32, 0.55))
+        corners: .Capsule
+        color: .Some(text_on_gradient())
+        font: font_badge()
+        pad: ui.Insets.xy(SPACE_8, SPACE_2)
+        clip_children: true
+    }
+}
+
+/// Status pill (MCP off, CPU 41 ms) and version pill: hairline capsule.
+pub fn style_status_pill() -> ui.Style {
+    ui.Style {
+        border_w: BORDER_W
+        border: .Some(border_hairline())
+        corners: .Capsule
+        color: .Some(text_muted())
+        font: font_status_metric()
+        pad: ui.Insets.xy(SPACE_8, SPACE_2)
+        clip_children: true
+    }
+}
+
+/// Kbd chip (`Ctrl P`): hairline pill, mono muted.
+pub fn style_kbd() -> ui.Style {
+    ui.Style {
+        bg: .Some(bg_raised())
+        border_w: BORDER_W
+        border: .Some(border_hairline())
+        radius: RADIUS_XS
+        color: .Some(text_muted())
+        font: font_kbd()
+        pad: ui.Insets.xy(SPACE_6, SPACE_2)
+        clip_children: true
+    }
+}
+
+/// Slider track (fill is `slider_gradient()` / `warmth_gradient()` on a
+/// clipped inner rect; thumb is a white circle of `SLIDER_THUMB`).
+pub fn style_slider_track() -> ui.Style {
+    ui.Style {
+        bg: .Some(bg_raised())
+        corners: .Capsule
+        clip_children: true
+    }
+}
+
+pub fn style_slider_fill(warmth: bool) -> ui.Style {
+    ui.Style {
+        gradient: .Some(if warmth { warmth_gradient() } else { slider_gradient() })
+        corners: .Capsule
+        clip_children: true
+    }
+}
+
+pub fn style_slider_thumb() -> ui.Style {
+    ui.Style {
+        bg: .Some(text_on_gradient())
+        border_w: BORDER_W
+        border: .Some(border_strong())
+        corners: .Circle
+    }
+}
+
+/// Toggle track: off = raised, on = violet->blue gradient, white knob.
+pub fn style_toggle(on: bool) -> ui.Style {
+    if on {
+        ui.Style { gradient: .Some(toggle_gradient()), corners: .Capsule, clip_children: true }
+    } else {
+        ui.Style { bg: .Some(bg_raised()), corners: .Capsule, clip_children: true }
+    }
+}
+
+/// Activity-rail icon tile; active icon sits in a selected tile.
+pub fn style_rail_tile(active: bool) -> ui.Style {
+    if active {
+        ui.Style {
+            bg: .Some(bg_selected())
+            radius: RADIUS_MD
+            color: .Some(accent_cyan())
+            clip_children: true
+        }
+    } else {
+        ui.Style {
+            hover_bg: .Some(bg_raised())
+            radius: RADIUS_MD
+            color: .Some(text_muted())
+            hover_color: .Some(text_primary())
+            clip_children: true
+        }
+    }
+}
+
+/// Logo tile: magenta->violet gradient on a rounded square.
+pub fn style_logo_tile() -> ui.Style {
+    ui.Style { gradient: .Some(logo_gradient()), radius: RADIUS_LOGO, clip_children: true }
+}
+
+/// Hairline divider rect (caller sizes it 1 pt on the cross axis).
+pub fn style_divider() -> ui.Style {
+    ui.Style { bg: .Some(border_hairline()) }
+}
+
+/// Gradient hairline under the top bar (caller sizes it
+/// `TOP_BAR_HAIRLINE_H` tall, full width).
+pub fn style_top_bar_hairline() -> ui.Style {
+    ui.Style { gradient: .Some(prism_gradient()) }
+}
+
+/// Palette swatch. Hex label under/beside it is `FONT_SWATCH_LABEL` mono;
+/// dark text on light swatches, light text on dark (caller picks by hex).
+pub fn style_swatch(hex: u32) -> ui.Style {
+    ui.Style {
+        bg: .Some(ui.Color.from_rgb(hex, 1.0))
+        border_w: BORDER_W
+        border: .Some(border_hairline())
+        radius: RADIUS_XS
+        clip_children: true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Motion (inferred from stills; keep minimal). No bounce, no parallax,
+// no animated gradients in chrome. Honour `ui.MotionPref` Reduced/Instant
+// at the call site; these are the Full-motion durations.
+// ---------------------------------------------------------------------------
+
+pub const MOTION_HOVER_MS: u64 = 120
+pub const MOTION_PANEL_MS: u64 = 150
+pub const MOTION_PALETTE_MS: u64 = 140
+pub const MOTION_PREVIEW_CROSSFADE_MS: u64 = 100
+/// Command palette fade+scale entry: 0.98 -> 1.0.
+pub const MOTION_PALETTE_SCALE_FROM: f32 = 0.98

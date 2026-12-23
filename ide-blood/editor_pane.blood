@@ -1,0 +1,252 @@
+/// Editor pane (seat W2-03): tab strip, plain editor, diagnostics list.
+///
+/// Pure view: reads `EditorPaneState`, emits nodes and `EditorPaneMsg`s,
+/// never mutates state and never does I/O (arch doc 14 §2). The caller
+/// (root draw) owns the tabs/documents and maps these messages onto the
+/// app `Msg` enum via the `send` mapper (the `ui.kit.tabs` pattern:
+/// generic over the caller's `Msg`); `update` is the only state mutator.
+///
+/// Interim editor: `v.editor_in` over `ui.SharedDocument` is a plain-text
+/// editor. Blood `pkg/ui` has no syntax-highlight spans, no diagnostic
+/// decorations/squiggles, no hover-by-byte-offset and no gutter API
+/// (docs 02 §4/§10, 10 editor rows) — so highlighting, squiggles and
+/// hover info from the Rune IDE do not port here yet. Line numbers are a
+/// hand-built gutter column beside the editor; it cannot scroll-sync
+/// with the editor (no scroll-offset API), so numbers desync once the
+/// editor scrolls. Treat the gutter as a placeholder until upstream
+/// grows a gutter or a scroll readout.
+namespace ide_blood
+
+/// One open tab as the strip needs to see it. `id` is the stable tab id
+/// (arch doc 14 §4: active is an id, not an index); dirty is computed by
+/// the caller as `doc.rev != saved_rev`.
+pub struct EditorPaneTab {
+    pub id: u64
+    pub title: str
+    pub dirty: bool = false
+}
+
+/// One flattened diagnostic (Rune `Diag` shape, doc 04 §4.1).
+/// `severity` 1 = error, anything else = warning (Rune paints sev-1 red,
+/// the rest amber). `line`/`col` are 1-based for display; the caller
+/// keeps the byte offset for the actual jump.
+pub struct EditorPaneDiag {
+    pub severity: u64
+    pub line: u64
+    pub col: u64
+    pub message: str
+    pub has_fix: bool = false
+}
+
+/// Everything the pane renders from. `doc`/`owner` for the active tab are
+/// passed separately because they are live `ui` handles, not view data;
+/// pass `.None` for both when no tab is open.
+pub struct EditorPaneState {
+    pub tabs: Vec<EditorPaneTab>
+    pub active_id: u64 = 0
+    pub breadcrumb: str = ""
+    pub line_count: u64 = 1
+    pub font_size: f32 = 14.0
+    pub diagnostics: Vec<EditorPaneDiag>
+    pub show_diagnostics: bool = true
+}
+
+@derive(Copy, Eq) pub enum EditorPaneMsg {
+    SelectTab(u64)
+    CloseTab(u64)
+    NewTab
+    GotoDiag(u64)
+    ApplyFix(u64)
+    ToggleDiagnostics
+}
+
+// Palette ported from ide_rune/theme.rs (doc 04 §4.3).
+priv fn c_panel() -> ui.Color { ui.Color.from_rgb(0x0c0f1eu32, 1.0) }
+priv fn c_panel_2() -> ui.Color { ui.Color.from_rgb(0x11162au32, 1.0) }
+priv fn c_editor_bg() -> ui.Color { ui.Color.from_rgb(0x090c1au32, 1.0) }
+priv fn c_line() -> ui.Color { ui.Color.from_rgb(0x232a4au32, 1.0) }
+priv fn c_text() -> ui.Color { ui.Color.from_rgb(0xf4f6ffu32, 1.0) }
+priv fn c_muted() -> ui.Color { ui.Color.from_rgb(0xa8b0ccu32, 1.0) }
+priv fn c_faint() -> ui.Color { ui.Color.from_rgb(0x6d7598u32, 1.0) }
+priv fn c_error() -> ui.Color { ui.Color.from_rgb(0xe5484du32, 1.0) }
+priv fn c_warn() -> ui.Color { ui.Color.from_rgb(0xf5a524u32, 1.0) }
+
+priv fn text_style<Msg>(mut v: ui.View<Msg>, color: ui.Color, size: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, ui.FACE_REGULAR) })
+}
+
+/// Tab strip: dirty dot, title, close affordance per tab, plus new-tab.
+/// Selecting/closing is message-only; tab lifecycle (mount/retire the
+/// editor pane, owner authority) is the caller's job (doc 10).
+priv fn tab_strip<Msg>(s: EditorPaneState, send: |EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+    let strip = v.style(ui.Style {
+        bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_line())
+        pad: ui.Insets.all(6.0), clip_children: true
+    })
+    let active_st = v.style(ui.Style {
+        radius: 8.0, bg: .Some(c_panel_2()), border_w: 1.0
+        border: .Some(c_line()), pad: ui.Insets.all(6.0)
+    })
+    let idle_st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.all(6.0) })
+    let title_st = text_style(mut v, c_text(), 12.5)
+    let muted_st = text_style(mut v, c_muted(), 12.5)
+    let dirty_st = v.style(ui.Style { corners: .Capsule, bg: .Some(c_warn()) })
+    let clean_st = v.style(ui.Style { corners: .Capsule })
+    v.row("tab-strip", ui.Box { style: strip, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..s.tabs.len() {
+            let tab = s.tabs[i].clone()
+            let is_active = tab.id == s.active_id
+            v.row_ix(i, ui.Box {
+                style: if is_active { active_st } else { idle_st }
+                gap: 6.0, align: .Center
+            }) { mut v =>
+                v.rect("dirty", ui.Box {
+                    w: .Fixed(7.0), h: .Fixed(7.0)
+                    style: if tab.dirty { dirty_st } else { clean_st }
+                })
+                v.text("title", tab.title, if is_active { title_st } else { muted_st })
+                v.text("close", "×", muted_st)
+                v.on_click(send(.CloseTab(tab.id)))
+            }
+            v.on_click(send(.SelectTab(tab.id)))
+        }
+        v.text("new-tab", "+", muted_st)
+        v.on_click(send(.NewTab))
+        v.space()
+    }
+}
+
+/// Line-number gutter. Static column: numbers do not follow editor
+/// scroll (no scroll readout in `pkg/ui`), and the row height is an
+/// estimate of the editor's line leading, so alignment is approximate.
+/// One text node per line — fine for `.pf` scenes, wasteful for very
+/// long files; a virtualized gutter needs the same upstream API.
+priv fn gutter<Msg>(s: EditorPaneState, mut v: ui.View<Msg>) {
+    let line_h = s.font_size * 1.45
+    let num_st = v.style(ui.Style {
+        color: .Some(c_faint())
+        font: ui.Font.sized(s.font_size, ui.FACE_TABULAR_MONO)
+    })
+    let gut_st = v.style(ui.Style {
+        bg: .Some(c_editor_bg()), border_w: 1.0, border: .Some(c_line())
+        pad: ui.Insets.all(8.0), clip_children: true
+    })
+    v.col("gutter", ui.Box { style: gut_st, w: .Fixed(52.0), h: .Fill }) { mut v =>
+        for n in 1..s.line_count + 1 {
+            v.text_box("ln${n}", "${n}", .Fill, .Fixed(line_h), num_st)
+        }
+    }
+}
+
+/// Editor area: gutter + plain `v.editor_in` (selection, undo/redo,
+/// clipboard and IME come from `ui.doc`; no highlighting/decorations).
+/// Keyed by tab id so per-tab editor state survives tab switches,
+/// matching the Rune `editor-{id}` key (doc 04 §6).
+priv fn editor_area<Msg>(
+    s: EditorPaneState,
+    doc: Option<ui.SharedDocument>,
+    owner: Option<ui.authority.Owner>,
+    mut v: ui.View<Msg>,
+) {
+    let bg_st = v.style(ui.Style { bg: .Some(c_editor_bg()), clip_children: true })
+    let empty_st = text_style(mut v, c_muted(), 13.0)
+    v.row("editor-area", ui.Box { style: bg_st, h: .Fill }) { mut v =>
+        match doc {
+            .Some(document) => {
+                match owner {
+                    .Some(pane) => {
+                        gutter(s, mut v)
+                        v.editor_in(
+                            "editor-${s.active_id}", "PrismScript source",
+                            .Fill, .Fill,
+                            ui.Font.sized(s.font_size, ui.FACE_TABULAR_MONO),
+                            document, pane,
+                        )
+                    }
+                    .None => v.text("no-pane", "Editor pane not mounted", empty_st)
+                }
+            }
+            .None => {
+                v.col("empty", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 8.0 }) { mut v =>
+                    v.text("empty-title", "No file open", empty_st)
+                    v.text("empty-hint", "Open a .pf file or create a new tab.", empty_st)
+                }
+            }
+        }
+    }
+}
+
+/// Diagnostics under the editor (the Rune bottom-panel Problems body,
+/// kept in-pane here): severity dot, `line:col message`, quick-fix
+/// button when the engine offered one. Rows jump via `GotoDiag`; the
+/// caller resolves the byte offset and moves the caret
+/// (`SharedDocument.position`, doc 10).
+priv fn diagnostics_list<Msg>(s: EditorPaneState, send: |EditorPaneMsg| -> Msg, mut v: ui.View<Msg>) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel()), border_w: 1.0, border: .Some(c_line())
+        pad: ui.Insets.all(8.0), clip_children: true
+    })
+    let head_st = text_style(mut v, c_text(), 12.5)
+    let msg_st = v.style(ui.Style {
+        color: .Some(c_muted())
+        font: ui.Font.sized(12.5, ui.FACE_TABULAR_MONO)
+    })
+    let err_st = v.style(ui.Style { corners: .Capsule, bg: .Some(c_error()) })
+    let warn_st = v.style(ui.Style { corners: .Capsule, bg: .Some(c_warn()) })
+    let ok_st = text_style(mut v, c_muted(), 12.5)
+    v.col("diagnostics", ui.Box { style: panel_st, gap: 6.0 }) { mut v =>
+        v.row("diag-head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text("diag-title", "Problems (${s.diagnostics.len()})", head_st)
+            v.space()
+            v.text("diag-toggle", if s.show_diagnostics { "Hide" } else { "Show" }, ok_st)
+            v.on_click(send(.ToggleDiagnostics))
+        }
+        if s.show_diagnostics {
+            if s.diagnostics.len() == 0 {
+                v.text("diag-none", "No problems", ok_st)
+            } else {
+                v.scroll("diag-scroll", ui.Box { h: .Fixed(120.0) }) { mut v =>
+                    for i in 0..s.diagnostics.len() {
+                        let d = s.diagnostics[i].clone()
+                        v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            v.rect("sev", ui.Box {
+                                w: .Fixed(8.0), h: .Fixed(8.0)
+                                style: if d.severity == 1 { err_st } else { warn_st }
+                            })
+                            v.text("diag-msg", "${d.line}:${d.col}  ${d.message}", msg_st)
+                            v.space()
+                            if d.has_fix {
+                                v.button("fix", "Quick fix", send(.ApplyFix(i)))
+                            }
+                        }
+                        v.on_click(send(.GotoDiag(i)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The pane: tab strip, breadcrumb, editor (Fill), diagnostics under it.
+/// Pure view fn — call from the root draw with the active tab's
+/// document/owner handles (`.None` when no tab is open).
+pub fn editor_pane<Msg>(
+    s: EditorPaneState,
+    send: |EditorPaneMsg| -> Msg,
+    doc: Option<ui.SharedDocument>,
+    owner: Option<ui.authority.Owner>,
+    mut v: ui.View<Msg>,
+) {
+    let root_st = v.style(ui.Style { bg: .Some(c_editor_bg()) })
+    let crumb_st = text_style(mut v, c_faint(), 11.5)
+    v.col("editor-pane", ui.Box { style: root_st, h: .Fill }) { mut v =>
+        tab_strip(s, send, mut v)
+        if s.breadcrumb != "" {
+            v.row("breadcrumb", ui.Box { pad: ui.Insets.all(6.0) }) { mut v =>
+                v.text("crumb", s.breadcrumb, crumb_st)
+            }
+        }
+        editor_area(s, doc, owner, mut v)
+        diagnostics_list(s, send, mut v)
+    }
+}

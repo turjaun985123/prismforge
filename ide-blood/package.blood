@@ -1,0 +1,25 @@
+// PrismForge IDE in Blood (skeleton seat W2-01).
+// Engine link decision (v1): the existing `prismforge mcp` stdio
+// subprocess. No new `engine-serve` sidecar, no FFI into the Rust crate.
+// Caps: Env (argv, main), Stdio (--version/--help/--smoke, main),
+// Process (mcp_client spawns `prismforge mcp`), Fs (forward-declared:
+// no std.sys.Fs use yet, own .pf files in later seats).
+// `ui` is native code, hence allow_ffi + the live-relayout callback;
+// `ui.kit` (panels/preview) ships inside the `ui` package, and the
+// `.Dark` kit theme needs no `ui.tokens` dep. `ui.authority` is a
+// separate (pure, caps []) package whose `Owner` type is named
+// directly (editor_pane, state), so it is a direct dep. No `ui.app`
+// dep: main runs `ui.run`, nothing names `ui.app.*` yet — add
+// `Dep { name: "ui.app", source: .Blood, allow_ffi: true }` only when
+// main migrates to the Runner/multi-window path.
+Package {
+    name: "ide-blood"
+    entry: "ide_blood.main"
+    toolchain: "0.0.19"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.authority", source: .Blood }
+    ]
+}

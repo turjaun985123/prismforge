@@ -1,0 +1,583 @@
+/// Seat W2-07 — bottom panels + animation timeline (Blood view).
+///
+/// Port of `bottom_panel` / `problems_body` / `ir_body` / `profile_body` /
+/// `export_body` / `timeline_panel` from `src/ide_rune/view.rs`
+/// (inventory: prismforge-blood-work/04 §4.2, §5; Blood API:
+/// prismforge-blood-work/02 §2–3, §6–7). Pure view: reads a view-model,
+/// emits `PanelsEvent`s through the caller's `emit` map into the root
+/// `Msg`; never mutates state, never does I/O.
+///
+/// Update-side contract (mirrors the Rune handlers):
+/// - `.Tab(t)` where `t` is already active toggles `open`; a different
+///   tab selects it and opens the panel.
+/// - `.Scrub(f)` is a 0..1 fraction; update maps it to a frame
+///   (`scrub_to` in Rune) and requests a render.
+/// - `.PlayPause` toggles playback against the frame clock.
+/// - `.GotoDiag(i)` / `.QuickFix(i)` index `Panels.diagnostics`.
+/// - Export events edit `ExportState`; `.ExportImage` exports the script
+///   at the current frame (or the generator in that workspace, as Rune
+///   does), `.ExportSequence` exports all frames.
+///
+/// Layout numbers are Rune's: bottom panel 176pt open / 38pt collapsed,
+/// timeline 118pt, at most 3 layer tracks. Headless keys preserved:
+/// `timeline-play`, `export-button`, `export-path`, `export-quality`.
+///
+/// Known Blood gaps vs Rune (02 §4, §10): mono blocks are not selectable,
+/// there are no SVG-stroke icons (severity/play are dots and text), and
+/// `ui.kit` widgets carry the kit accent (#dc2626), not PrismForge violet.
+/// `Timeline.width` is the centre-column width in points, supplied by the
+/// root layout so scrub/track fills can be sized; 0 falls back to 760.
+namespace ide_blood.panels
+
+pub const BOTTOM_H: f32 = 176.0
+pub const BOTTOM_COLLAPSED_H: f32 = 38.0
+pub const TIMELINE_H: f32 = 118.0
+
+@derive(Copy, Eq)
+pub enum BottomTab {
+    Problems
+    Ir
+    Profile
+    Export
+}
+
+@derive(Copy, Eq)
+pub enum ExportFormat {
+    Png
+    Jpeg
+    WebP
+    Tiff
+    Bmp
+}
+
+/// One flattened compiler diagnostic (Rune `Diag`). `line`/`col` are
+/// 0-based; the view displays them 1-based. Severity 1 = error, else
+/// warning (amber), matching Rune's red/amber split.
+pub struct Diag {
+    pub severity: u64
+    pub line: u64
+    pub col: u64
+    pub message: str
+    pub code: Option<str>
+    pub fix_title: Option<str>
+}
+
+pub struct Kv {
+    pub label: str
+    pub value: str
+}
+
+/// Everything the panels show about the last good compile (subset of
+/// Rune `ProgramInfo`). `frame_hash` arrives pre-truncated to 16 chars;
+/// `profile_rows` carries backend-capability / metadata / effects /
+/// palette rows the state adapter formats.
+pub struct ProgramInfo {
+    pub name: str
+    pub width: u64
+    pub height: u64
+    pub seed: u64
+    pub backend: str
+    pub compile_ms: f32
+    pub render_ms: f32
+    pub preview_w: u64
+    pub preview_h: u64
+    pub instructions: u64
+    pub registers: u64
+    pub bytecode_bytes: u64
+    pub frame_hash: str
+    pub ir_text: str
+    pub inspect_text: str
+    pub optimize_text: str
+    pub profile_rows: Vec<Kv>
+}
+
+pub struct ExportState {
+    pub format: ExportFormat
+    pub quality: f32
+    pub path: ui.TextField
+    pub pattern: ui.TextField
+}
+
+pub struct Panels {
+    pub tab: BottomTab
+    pub open: bool
+    pub diagnostics: Vec<Diag>
+    pub lint: Vec<str>
+    pub info: Option<ProgramInfo>
+    pub export: ExportState
+}
+
+pub struct LayerTrack {
+    pub name: str
+    pub blend: str
+    pub opacity: f32
+}
+
+/// Caller renders this only when the scene animates (Rune returns
+/// `Option<El>`); `frames == 0` draws nothing as a guard. Empty
+/// `layers` falls back to one synthetic track named after the scene.
+pub struct Timeline {
+    pub fps: f32
+    pub frames: u64
+    pub frame: u64
+    pub playing: bool
+    pub scene_name: str
+    pub layers: Vec<LayerTrack>
+    pub width: f32
+}
+
+pub enum PanelsEvent {
+    Tab(BottomTab)
+    ToggleOpen
+    Format
+    GotoDiag(u64)
+    QuickFix(u64)
+    ExportFormat(ExportFormat)
+    ExportQuality(f32)
+    ExportPath(ui.FieldChange)
+    SequencePattern(ui.FieldChange)
+    ExportImage
+    ExportSequence
+    PlayPause
+    Scrub(f32)
+}
+
+pub fn bottom_height(open: bool) -> f32 {
+    if open { BOTTOM_H } else { BOTTOM_COLLAPSED_H }
+}
+
+// -- palette (ide_rune/theme.rs charcoal-navy glass) ---------------------
+
+priv fn panels_col(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
+priv fn panels_c_panel() -> ui.Color { panels_col(0x0c0f1eu32, 1.0) }
+priv fn c_panel2() -> ui.Color { panels_col(0x11162au32, 1.0) }
+priv fn c_panel3() -> ui.Color { panels_col(0x1a2038u32, 1.0) }
+priv fn panels_c_line() -> ui.Color { panels_col(0x232a4au32, 1.0) }
+priv fn panels_c_text() -> ui.Color { panels_col(0xf4f6ffu32, 1.0) }
+priv fn panels_c_muted() -> ui.Color { panels_col(0xa8b0ccu32, 1.0) }
+priv fn panels_c_faint() -> ui.Color { panels_col(0x6d7598u32, 1.0) }
+priv fn c_violet() -> ui.Color { panels_col(0x8b5cf6u32, 1.0) }
+priv fn c_cyan() -> ui.Color { panels_col(0x38e1ffu32, 1.0) }
+priv fn c_amber() -> ui.Color { panels_col(0xffb86bu32, 1.0) }
+priv fn c_green() -> ui.Color { panels_col(0x2ee6a8u32, 1.0) }
+priv fn c_red() -> ui.Color { panels_col(0xff6b81u32, 1.0) }
+
+// -- small helpers --------------------------------------------------------
+
+priv fn txt_st<Msg>(mut v: ui.View<Msg>, color: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, face) })
+}
+
+priv fn panels_caption<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+    let st = txt_st(mut v, panels_c_faint(), 10.5, ui.FACE_SEMIBOLD)
+    v.text(key, text, st)
+}
+
+priv fn panels_chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, active: bool, move msg: Msg) {
+    let bg = if active { panels_col(0x8b5cf6u32, 0.22) } else { c_panel2() }
+    let ink = if active { panels_c_text() } else { panels_c_muted() }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 5.0), radius: 8.0
+        bg: .Some(bg), hover_bg: .Some(panels_col(0xffffffu32, 0.06))
+        border_w: 1.0, border: .Some(if active { panels_col(0x8b5cf6u32, 0.55) } else { panels_c_line() })
+        color: .Some(ink), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+priv fn dot<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color, size: f32) {
+    let st = v.style(ui.Style { corners: .Capsule, bg: .Some(color) })
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: st })
+}
+
+priv fn rule<Msg>(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(panels_c_line()) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: st })
+}
+
+priv fn mono_block<Msg>(mut v: ui.View<Msg>, key: str, content: str) {
+    let card = v.style(ui.Style {
+        radius: 10.0, bg: .Some(c_panel2()), border_w: 1.0, border: .Some(panels_c_line())
+        pad: ui.Insets.all(12.0), clip_children: true
+    })
+    let st = txt_st(mut v, panels_c_muted(), 11.5, ui.FACE_MONO)
+    v.col(key, ui.Box { w: .Fill, style: card }, |mut v| {
+        v.text_box("text", content, .Fill, .Hug, st)
+    })
+}
+
+priv fn kv_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    let lab = txt_st(mut v, panels_c_faint(), 11.0, ui.FACE_SEMIBOLD)
+    let val = txt_st(mut v, panels_c_text(), 12.5, ui.FACE_MONO)
+    v.row(key, ui.Box { w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+        v.text_box("label", label, .Fixed(130.0), .Hug, lab)
+        v.text_box("value", value, .Fill, .Hug, val)
+    })
+}
+
+priv fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Fixed-point formatting without a format! macro: `fmt_fixed(1.25, 100)`
+/// is "1.25" (scale 10/100/1000 for 1/2/3 places; inputs are timings and
+/// opacities, always >= 0 after clamping).
+priv fn fmt_fixed(x: f32, scale: u64) -> str {
+    let total = std.f32.round(clampf(x, 0.0, 1000000.0) * scale.to_f32()).to_u64()
+    let whole = total / scale
+    let frac = total % scale
+    if scale == 10u64 {
+        "${whole}.${frac}"
+    } else if scale == 100u64 && frac < 10u64 {
+        "${whole}.0${frac}"
+    } else if scale == 1000u64 && frac < 10u64 {
+        "${whole}.00${frac}"
+    } else if scale == 1000u64 && frac < 100u64 {
+        "${whole}.0${frac}"
+    } else {
+        "${whole}.${frac}"
+    }
+}
+
+priv fn pad3(n: u64) -> str {
+    if n < 10u64 { "00${n}" } else if n < 100u64 { "0${n}" } else { "${n}" }
+}
+
+// -- bottom panel ---------------------------------------------------------
+
+priv fn tab_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    tab: BottomTab,
+    active: bool,
+    emit: |move PanelsEvent| -> Msg,
+) {
+    let bg = if active { panels_col(0x8b5cf6u32, 0.18) } else { ui.Color.clear() }
+    let ink = if active { panels_c_text() } else { panels_c_muted() }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 5.0), radius: 7.0
+        bg: .Some(bg), hover_bg: .Some(panels_col(0xffffffu32, 0.05))
+        color: .Some(ink), font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    })
+    v.col(key, ui.Box { w: .Hug, gap: 2.0 }, |mut v| {
+        v.button_styled("tab", label, st, emit(move .Tab(tab)))
+        let under = if active {
+            v.style(ui.Style {
+                gradient: .Some(ui.Gradient { from: c_violet(), to: c_cyan(), vertical: false })
+            })
+        } else {
+            v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        }
+        v.rect("underline", ui.Box { w: .Fill, h: .Fixed(2.0), style: under })
+    })
+}
+
+pub fn bottom_panel<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    s: Panels,
+    emit: |move PanelsEvent| -> Msg,
+) {
+    let errors: u64 = 0
+    for i in 0..s.diagnostics.len() {
+        if s.diagnostics[i].severity == 1u64 { errors += 1 }
+    }
+    let panel_st = v.style(ui.Style { bg: .Some(panels_c_panel()), clip_children: true })
+    let head_st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 5.0) })
+    v.col("bottom-panel", ui.Box { w: .Fill, h: .Fixed(bottom_height(s.open)), style: panel_st }, |mut v| {
+        rule(mut v, "top-rule")
+        v.row("header", ui.Box { w: .Fill, gap: 4.0, align: .Center, style: head_st }, |mut v| {
+            tab_button(mut v, "bottom-tab-problems", "OUTPUT · Problems (${errors})",
+                .Problems, s.open && s.tab is .Problems, emit)
+            tab_button(mut v, "bottom-tab-ir", "IR & Bytecode",
+                .Ir, s.open && s.tab is .Ir, emit)
+            tab_button(mut v, "bottom-tab-profile", "Profile",
+                .Profile, s.open && s.tab is .Profile, emit)
+            tab_button(mut v, "bottom-tab-export", "Export",
+                .Export, s.open && s.tab is .Export, emit)
+            v.space()
+            panels_chip(mut v, "bottom-format", "Format", false, emit(move .Format))
+            panels_chip(mut v, "bottom-toggle", if s.open { "Hide" } else { "Show" },
+                false, emit(move .ToggleOpen))
+        })
+        if s.open {
+            v.scroll("bottom-body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                match s.tab {
+                    .Problems => problems_body(mut v, s, emit)
+                    .Ir => ir_body(mut v, s)
+                    .Profile => profile_body(mut v, s)
+                    .Export => export_body(mut v, s, emit)
+                }
+            })
+        }
+    })
+}
+
+priv fn problems_body<Msg>(mut v: ui.View<Msg>, s: Panels, emit: |move PanelsEvent| -> Msg) {
+    let body_st = v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    v.col("problems", ui.Box { w: .Fill, gap: 4.0, style: body_st }, |mut v| {
+        if s.diagnostics.len() == 0 && s.lint.len() == 0 {
+            let ok_st = txt_st(mut v, panels_c_muted(), 13.0, ui.FACE_REGULAR)
+            if s.info is .Some(info) {
+                v.row("clean", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                    dot(mut v, "check", c_green(), 9.0)
+                    v.text("msg",
+                        "Compiled in ${fmt_fixed(info.compile_ms, 10)} ms — 0 errors, 0 warnings",
+                        ok_st)
+                })
+                let faint_st = txt_st(mut v, panels_c_faint(), 11.5, ui.FACE_REGULAR)
+                v.text("stats",
+                    "${info.backend} pass · preview ${info.preview_w}x${info.preview_h} · scene ${info.width}x${info.height} · seed ${info.seed} · render ${fmt_fixed(info.render_ms, 10)} ms",
+                    faint_st)
+            } else {
+                v.row("clean", ui.Box { w: .Fill, gap: 8.0, align: .Center }, |mut v| {
+                    dot(mut v, "check", c_green(), 9.0)
+                    v.text("msg", "No problems. The scene compiles clean.", ok_st)
+                })
+            }
+        }
+        if s.diagnostics.len() > 0 || s.lint.len() > 0 {
+        for i in 0..s.diagnostics.len() {
+            let d = s.diagnostics[i].clone()
+            let is_error = d.severity == 1u64
+            let accent_hex: u32 = if is_error { 0xff6b81u32 } else { 0xffb86bu32 }
+            let card = v.style(ui.Style {
+                radius: 8.0, bg: .Some(c_panel2())
+                border_w: 1.0, border: .Some(panels_col(accent_hex, 0.35))
+                pad: ui.Insets.xy(10.0, 7.0), clip_children: true
+            })
+            let msg_st = v.style(ui.Style {
+                pad: ui.Insets.xy(0.0, 2.0), bg: .Some(ui.Color.clear())
+                hover_bg: .Some(panels_col(0xffffffu32, 0.04))
+                color: .Some(panels_c_text())
+                font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Left)
+            })
+            let code_st = txt_st(mut v, panels_c_faint(), 11.0, ui.FACE_MONO)
+            v.row_ix(i, ui.Box { w: .Fill, gap: 9.0, align: .Center, style: card }, |mut v| {
+                dot(mut v, "sev", panels_col(accent_hex, 1.0), 9.0)
+                v.button_box("goto", "${d.line + 1}:${d.col + 1}  ${d.message}",
+                    .Fill, .Hug, msg_st, emit(move .GotoDiag(i)))
+                if d.code is .Some(code) {
+                    v.text("code", code, code_st)
+                }
+                if d.fix_title is .Some(title) {
+                    panels_chip(mut v, "quick-fix", title, true, emit(move .QuickFix(i)))
+                }
+            })
+        }
+        for i in 0..s.lint.len() {
+            let lint_st = txt_st(mut v, panels_c_muted(), 13.0, ui.FACE_REGULAR)
+            v.row_ix(1000000u64 + i, ui.Box { w: .Fill, gap: 9.0, align: .Center }, |mut v| {
+                dot(mut v, "sev", c_amber(), 9.0)
+                v.text_box("lint", s.lint[i], .Fill, .Hug, lint_st)
+            })
+        }
+        }
+    })
+}
+
+priv fn ir_body<Msg>(mut v: ui.View<Msg>, s: Panels) {
+    let body_st = v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    v.col("ir", ui.Box { w: .Fill, gap: 6.0, style: body_st }, |mut v| {
+        if s.info is .Some(info) {
+            kv_row(mut v, "kv-instructions", "INSTRUCTIONS", "${info.instructions}")
+            kv_row(mut v, "kv-registers", "REGISTERS", "${info.registers}")
+            kv_row(mut v, "kv-bytecode", "BYTECODE", "${info.bytecode_bytes} B (.pfc v4)")
+            kv_row(mut v, "kv-hash", "FRAME HASH", info.frame_hash)
+            mono_block(mut v, "ir-text", info.ir_text)
+        } else {
+            mono_block(mut v, "ir-empty", "Compile the scene to inspect its IR.")
+        }
+    })
+}
+
+priv fn profile_body<Msg>(mut v: ui.View<Msg>, s: Panels) {
+    let body_st = v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    v.col("profile", ui.Box { w: .Fill, gap: 10.0, style: body_st }, |mut v| {
+        if s.info is .Some(info) {
+            panels_caption(mut v, "cap-timings", "TIMINGS & BACKENDS")
+            kv_row(mut v, "kv-backend", "BACKEND", info.backend)
+            kv_row(mut v, "kv-compile", "COMPILE", "${fmt_fixed(info.compile_ms, 100)} ms")
+            kv_row(mut v, "kv-render", "PREVIEW RENDER", "${fmt_fixed(info.render_ms, 100)} ms")
+            kv_row(mut v, "kv-preview", "PREVIEW SIZE", "${info.preview_w}x${info.preview_h}")
+            kv_row(mut v, "kv-scene", "SCENE SIZE", "${info.width}x${info.height}")
+            kv_row(mut v, "kv-seed", "SEED", "${info.seed}")
+            kv_row(mut v, "kv-hash", "FRAME HASH", info.frame_hash)
+            for i in 0..info.profile_rows.len() {
+                kv_row(mut v, "kv-extra-${i}", info.profile_rows[i].label,
+                    info.profile_rows[i].value)
+            }
+            panels_caption(mut v, "cap-optimizer", "OPTIMIZER (O2)")
+            mono_block(mut v, "optimize-text", info.optimize_text)
+            panels_caption(mut v, "cap-program", "PROGRAM")
+            mono_block(mut v, "inspect-text", info.inspect_text)
+        } else {
+            mono_block(mut v, "profile-empty", "Compile the scene to see timings.")
+        }
+    })
+}
+
+priv fn export_body<Msg: std.Clone>(mut v: ui.View<Msg>, s: Panels, emit: |move PanelsEvent| -> Msg) {
+    let body_st = v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    let fmt = s.export.format
+    let quality = std.f32.round(clampf(s.export.quality, 1.0, 100.0)).to_u64()
+    v.col("export", ui.Box { w: .Fill, gap: 10.0, style: body_st }, |mut v| {
+        v.row("format-row", ui.Box { w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+            panels_caption(mut v, "cap-format", "FORMAT")
+            panels_chip(mut v, "format-png", "PNG", fmt is .Png, emit(move .ExportFormat(.Png)))
+            panels_chip(mut v, "format-jpg", "JPG", fmt is .Jpeg, emit(move .ExportFormat(.Jpeg)))
+            panels_chip(mut v, "format-webp", "WEBP", fmt is .WebP, emit(move .ExportFormat(.WebP)))
+            panels_chip(mut v, "format-tiff", "TIFF", fmt is .Tiff, emit(move .ExportFormat(.Tiff)))
+            panels_chip(mut v, "format-bmp", "BMP", fmt is .Bmp, emit(move .ExportFormat(.Bmp)))
+            v.space()
+            panels_caption(mut v, "cap-quality", "JPEG QUALITY")
+            ui.kit.slider(mut v, "export-quality", "JPEG quality", s.export.quality,
+                ui.kit.SliderSpec { min: 1.0, max: 100.0, step: 1.0, width: 150.0 },
+                .Dark, |q| emit(move .ExportQuality(q)))
+            let q_st = txt_st(mut v, c_cyan(), 12.0, ui.FACE_TABULAR_MONO)
+            v.text("quality-value", "${quality}", q_st)
+        })
+        v.row("image-row", ui.Box { w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+            let cap_st = txt_st(mut v, panels_c_faint(), 10.5, ui.FACE_SEMIBOLD)
+            v.text_box("cap-image", "IMAGE", .Fixed(64.0), .Hug, cap_st)
+            v.col("export-path-wrap", ui.Box { w: .Fill }, |mut v| {
+                ui.kit.field(mut v, "export-path", "Export path", s.export.path,
+                    .Dark, |move c| emit(move .ExportPath(move c)))
+            })
+            let primary = v.style(ui.Style {
+                pad: ui.Insets.xy(14.0, 7.0), radius: 8.0
+                gradient: .Some(ui.Gradient {
+                    from: c_violet(), to: c_amber(), vertical: false
+                })
+                color: .Some(panels_col(0xffffffu32, 1.0))
+                font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+            })
+            v.button_styled("export-button", "Export image", primary, emit(move .ExportImage))
+        })
+        v.row("sequence-row", ui.Box { w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+            let cap_st = txt_st(mut v, panels_c_faint(), 10.5, ui.FACE_SEMIBOLD)
+            v.text_box("cap-sequence", "SEQUENCE", .Fixed(64.0), .Hug, cap_st)
+            v.col("sequence-pattern-wrap", ui.Box { w: .Fill }, |mut v| {
+                ui.kit.field(mut v, "sequence-pattern", "Sequence pattern",
+                    s.export.pattern, .Dark, |move c| emit(move .SequencePattern(move c)))
+            })
+            panels_chip(mut v, "export-sequence", "Export sequence", false, emit(move .ExportSequence))
+        })
+        let note_st = txt_st(mut v, panels_c_faint(), 11.5, ui.FACE_REGULAR)
+        v.text("note",
+            "Generator exports also write a .manifest.json sidecar (seed, palette, settings, blake3). Script exports render at scene resolution.",
+            note_st)
+    })
+}
+
+// -- animation timeline -----------------------------------------------------
+
+priv fn track_row<Msg>(
+    mut v: ui.View<Msg>,
+    index: u64,
+    name: str,
+    blend: str,
+    opacity: f32,
+    fraction: f32,
+    track_w: f32,
+    emit: |move PanelsEvent| -> Msg,
+) {
+    let colors: [u32; 4] = [0x8b5cf6u32, 0x38e1ffu32, 0xff77ccu32, 0xffb86bu32]
+    let hex = colors[index % 4u64]
+    let op = clampf(opacity, 0.3, 1.0)
+    let name_st = txt_st(mut v, panels_c_muted(), 12.0, ui.FACE_MEDIUM)
+    let meta_st = txt_st(mut v, panels_c_faint(), 10.5, ui.FACE_REGULAR)
+    let track_st = v.style(ui.Style {
+        radius: 6.0, bg: .Some(panels_col(hex, 0.16))
+        border_w: 1.0, border: .Some(panels_col(hex, 0.45)), clip_children: true
+    })
+    let fill_st = v.style(ui.Style {
+        radius: 6.0
+        gradient: .Some(ui.Gradient {
+            from: panels_col(hex, 0.85 * op), to: panels_col(hex, 0.30 * op), vertical: true
+        })
+    })
+    v.row_ix(index, ui.Box { w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+        v.col("label", ui.Box { w: .Fixed(128.0), gap: 1.0 }, |mut v| {
+            v.text_box("name", name, .Fixed(128.0), .Hug, name_st)
+            v.text_box("meta", "${blend} · opacity ${fmt_fixed(opacity, 100)}",
+                .Fixed(128.0), .Hug, meta_st)
+        })
+        v.stack("track", ui.Box { w: .Fixed(track_w), h: .Fixed(18.0), style: track_st }, |mut v| {
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel { .None } else { .Some(emit(move .Scrub(ev.ratio_x()))) }
+            })
+            v.rect("fill", ui.Box {
+                w: .Fixed(track_w * fraction), h: .Fill, style: fill_st
+            })
+        })
+    })
+}
+
+pub fn timeline<Msg>(mut v: ui.View<Msg>, t: Timeline, emit: |move PanelsEvent| -> Msg) {
+    if t.frames == 0 { return }
+    let fraction = if t.frames > 1 {
+        clampf(t.frame.to_f32() / (t.frames - 1).to_f32(), 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let width = if t.width > 0.0 { t.width } else { 760.0 }
+    let inner = width - 28.0
+    let scrub_w = clampf(inner - 366.0, 120.0, 4000.0)
+    let track_w = clampf(inner - 138.0, 120.0, 4000.0)
+    let fps = if t.fps > 1.0 { t.fps } else { 1.0 }
+    let seconds = t.frame.to_f32() / fps
+    let readout = "Frame ${pad3(t.frame)}/${t.frames} · ${fmt_fixed(seconds, 100)}s · ${std.f32.round(t.fps).to_u64()}fps"
+
+    let panel_st = v.style(ui.Style {
+        bg: .Some(panels_c_panel()), pad: ui.Insets.xy(14.0, 10.0), clip_children: true
+    })
+    v.col("timeline", ui.Box { w: .Fill, h: .Fixed(TIMELINE_H), gap: 8.0, style: panel_st }, |mut v| {
+        v.row("transport", ui.Box { w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+            panels_caption(mut v, "cap-timeline", "TIMELINE")
+            panels_chip(mut v, "timeline-play", if t.playing { "Pause" } else { "Play" },
+                t.playing, emit(move .PlayPause))
+            v.stack("timeline-scrub", ui.Box { w: .Fixed(scrub_w), h: .Fixed(22.0) }, |mut v| {
+                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                    if ev.kind is .Cancel { .None } else { .Some(emit(move .Scrub(ev.ratio_x()))) }
+                })
+                let track_st = v.style(ui.Style { corners: .Capsule, bg: .Some(c_panel3()) })
+                v.col("track-wrap", ui.Box { w: .Fill, h: .Fill, justify: .Center }, |mut v| {
+                    v.rect("track", ui.Box { w: .Fill, h: .Fixed(5.0), style: track_st })
+                })
+                let fill_st = v.style(ui.Style {
+                    corners: .Capsule
+                    gradient: .Some(ui.Gradient {
+                        from: c_violet(), to: c_cyan(), vertical: false
+                    })
+                })
+                let fill_w = clampf(scrub_w * fraction, 6.0, scrub_w)
+                v.col("fill-wrap", ui.Box { w: .Fill, h: .Fill, justify: .Center }, |mut v| {
+                    v.rect("fill", ui.Box { w: .Fixed(fill_w), h: .Fixed(5.0), style: fill_st })
+                })
+            })
+            v.space()
+            let badge_st = v.style(ui.Style {
+                corners: .Capsule, pad: ui.Insets.xy(10.0, 4.0)
+                bg: .Some(panels_col(0x38e1ffu32, 0.10))
+                border_w: 1.0, border: .Some(panels_col(0x38e1ffu32, 0.45))
+            })
+            let read_st = txt_st(mut v, c_cyan(), 11.5, ui.FACE_TABULAR_MONO)
+            v.col("frame-badge", ui.Box { w: .Hug, style: badge_st }, |mut v| {
+                v.text("readout", readout, read_st)
+            })
+        })
+        v.col("tracks", ui.Box { w: .Fill, gap: 5.0 }, |mut v| {
+            if t.layers.len() == 0 {
+                track_row(mut v, 0, t.scene_name, "normal", 1.0, fraction, track_w, emit)
+            } else {
+                let shown = if t.layers.len() < 3 { t.layers.len() } else { 3 }
+                for i in 0..shown {
+                    let layer = t.layers[i].clone()
+                    track_row(mut v, i, layer.name, layer.blend, layer.opacity,
+                        fraction, track_w, emit)
+                }
+            }
+        })
+    })
+}

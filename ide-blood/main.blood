@@ -1,0 +1,861 @@
+/// PrismForge IDE in Blood — root integrator (seat W3-01).
+///
+/// This file is the only seat that wires the sibling modules together:
+/// `ide_blood.state` owns `IdeState` + `update` (the only state mutator),
+/// and the view seats (`theme`, `sidebar`, `editor_pane`, `preview`,
+/// `gallery`, `panels`, `palette`) are pure views over view-models built
+/// here each frame. Their messages arrive as `RootMsg` variants and are
+/// translated onto `state.Msg` in `on`, so `state.update` stays the single
+/// transition function; effects it emits are mapped back through
+/// `ui.Cmds.scope`, never dropped.
+///
+/// Engine link (v1 decision): the existing `prismforge mcp` stdio
+/// subprocess (`mcp_client.blood`), no FFI, no sidecar protocol. NOT
+/// spawned yet: `ui.run` owns the event loop, so there is no between-turns
+/// hook here to flush `state.engine.outbox` to the child or drain its
+/// replies. Until the loop moves to a manual `Window` + `Scene` pump (the
+/// `ui.smoke` shape), requests queue in the outbox and the status bar says
+/// the engine is not spawned. Nothing below pretends otherwise.
+///
+/// Headless render: `--headless-render <path> --frames N` is validated
+/// here, then the same `ui.run` call opens the window. The native
+/// `pkg/ui` shell itself reads those two flags from argv (Linux:
+/// `shell_linux.c` `read_cmdline`; the `ui.smoke` example relies on the
+/// same mechanism and parses no args at all): it opens a headless
+/// offscreen surface instead of a display window, replays a fixed input
+/// script for N frames, writes the final frame as PNG to <path>, and
+/// quits. So the PNG is a real GPU frame of this draw tree, not a stub.
+/// If no renderer is linked, window open fails and `ui.run` returns 2 —
+/// CI must stay red in that case, never pass on a placeholder. The path
+/// and frame count are consumed by the shell from argv, not passed
+/// programmatically; if upstream drops that argv contract this flag
+/// breaks loudly (no PNG written), which is the honest failure mode.
+namespace ide_blood
+
+priv const VERSION: str = "0.1.0"
+priv const ENGINE_CMD: str = "prismforge mcp"
+
+/// No cross-seat name bridges: plain `type X = other.ns.Y` aliases are
+/// unverified in Blood (the only documented `type X = Y` form is the
+/// refined type; audit P0.3 in `prismforge-blood-work/16-syntax-audit.md`),
+/// so shared `state.blood` types are qualified `ide_blood.state.*` at
+/// every use site in this file, `sidebar.blood`, `palette.blood` and
+/// `theme.blood` instead of re-exported under bare `ide_blood` names.
+
+/// Root state: the canonical `IdeState`, plus the two pieces of view
+/// state that have no home in it yet — the gallery seat's local
+/// category/query/selection, and the export path/pattern text fields
+/// (stateful `ui.TextField`s must persist across frames; `IdeState`
+/// only carries their committed strings).
+priv struct RootState {
+    ide: ide_blood.state.IdeState
+    gallery: ide_blood.gallery.GalleryState
+    export_path: ui.TextField
+    export_pattern: ui.TextField
+}
+
+/// Every message the root view can emit. View-seat messages stay in
+/// their own types until `on` translates them; chrome buttons send
+/// `state.Msg` directly via `.Ide`.
+priv enum RootMsg {
+    Ide(ide_blood.state.Msg)
+    Sidebar(SidebarMsg)
+    Editor(EditorPaneMsg)
+    Preview(ide_blood.preview.PreviewMsg)
+    Gallery(ide_blood.gallery.GalleryMsg)
+    Panels(ide_blood.panels.PanelsEvent)
+}
+
+priv fn root_new() -> RootState {
+    let s = RootState {
+        ide: ide_blood.state.IdeState.new()
+        gallery: ide_blood.gallery.GalleryState {}
+        export_path: ui.TextField { value: "output/prismforge.png" }
+        export_pattern: ui.TextField { value: "frames/frame-{frame:04}.png" }
+    }
+    s.ide.status = "engine not spawned yet (${ENGINE_CMD} seam)"
+    // One starter tab so the editor pane is real from the first frame.
+    // The warp example itself arrives through the engine once the MCP
+    // client is spawned; this text does not claim to be it.
+    let starter = "// PrismForge starter scene\n// The warp example loads through `prismforge mcp` once the engine client is wired.\n"
+    if ui.SharedDocument.new(ui.key("doc-1"), starter, ui.doc.HistoryLimit {}, 4) is .Some(doc) {
+        if doc.mount(ui.key("editor-1"), 0) is .Some(owner) {
+            let cmds = ui.Cmds.new<ide_blood.state.Msg>()
+            ide_blood.state.update(mut s.ide, .Tab(.Opened(ide_blood.state.Tab {
+                id: 1
+                title: "untitled.pf"
+                doc: move doc
+                pane: owner
+            })), mut cmds)
+        }
+    }
+    move s
+}
+
+/// Run one `state.Msg` through `state.update`, mapping its effects
+/// (quit/focus/timers) back into the root command sink.
+priv fn dispatch(mut s: RootState, move m: ide_blood.state.Msg, mut cmds: ui.Cmds<RootMsg>) {
+    let _: () = cmds.scope(
+        |move x: ide_blood.state.Msg| -> RootMsg { .Ide(move x) },
+        |mut inner| ide_blood.state.update(mut s.ide, move m, mut inner),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// View-model adapters (IdeState -> each view seat's input shape)
+// ---------------------------------------------------------------------------
+
+priv fn active_ix(s: RootState) -> Option<u64> { s.ide.active_ix() }
+
+priv fn sidebar_vm(s: RootState) -> SidebarState {
+    let files: Vec<SidebarEntry> = []
+    for p in s.ide.project.files {
+        files.push(SidebarEntry { path: p.clone(), name: p.clone() })
+    }
+    let recent: Vec<SidebarEntry> = []
+    for p in s.ide.project.recent {
+        recent.push(SidebarEntry { path: p.clone(), name: p.clone() })
+    }
+    // Embedded examples are catalog rows; until the engine feeds the
+    // catalog this list is honestly empty.
+    let examples: Vec<SidebarExample> = []
+    for e in s.ide.gallery.entries {
+        examples.push(SidebarExample { name: e.id.clone() })
+    }
+    let outline: Vec<ide_blood.state.OutlineSymbol> = if active_ix(s) is .Some(i) {
+        s.ide.tabs[i].outline.clone()
+    } else { [] }
+    let active_title = if active_ix(s) is .Some(i) { s.ide.tabs[i].title.clone() } else { "" }
+    SidebarState {
+        mode: s.ide.chrome.sidebar
+        width: s.ide.chrome.sidebar_w
+        accent: s.ide.chrome.accent
+        project_name: if s.ide.project.name == "" { "PrismForge" } else { s.ide.project.name.clone() }
+        active_title: active_title
+        files: files
+        recent: recent
+        examples: examples
+        outline: outline
+        library: ""
+    }
+}
+
+priv fn editor_vm(s: RootState) -> EditorPaneState {
+    let tabs: Vec<EditorPaneTab> = []
+    for t in s.ide.tabs {
+        tabs.push(EditorPaneTab {
+            id: t.id
+            title: t.title.clone()
+            dirty: t.rev != t.saved_rev
+        })
+    }
+    let diags: Vec<EditorPaneDiag> = []
+    if active_ix(s) is .Some(i) {
+        for d in s.ide.tabs[i].diagnostics {
+            diags.push(EditorPaneDiag {
+                severity: d.severity
+                line: d.line
+                col: d.col
+                message: d.message.clone()
+                has_fix: d.fix_label is .Some(_)
+            })
+        }
+    }
+    EditorPaneState {
+        tabs: tabs
+        active_id: s.ide.active
+        breadcrumb: if active_ix(s) is .Some(i) {
+            if s.ide.tabs[i].path is .Some(p) { p.clone() } else { s.ide.tabs[i].title.clone() }
+        } else { "" }
+        // No public document text/line accessor on SharedDocument yet
+        // (state.blood header); the gutter count is a placeholder.
+        line_count: 1
+        font_size: s.ide.chrome.editor_font
+        diagnostics: diags
+        show_diagnostics: true
+    }
+}
+
+priv fn preview_backend(b: ide_blood.state.Backend) -> ide_blood.preview.Backend {
+    match b {
+        .Cpu => .Cpu
+        .Gpu => .Gpu
+        .Jit => .Jit
+        .Auto => .Auto
+    }
+}
+
+priv fn state_backend(b: ide_blood.preview.Backend) -> ide_blood.state.Backend {
+    match b {
+        .Cpu => .Cpu
+        .Gpu => .Gpu
+        .Jit => .Jit
+        .Auto => .Auto
+    }
+}
+
+priv fn preview_vm(s: RootState) -> ide_blood.preview.PreviewState {
+    let params: Vec<ide_blood.preview.Param> = []
+    let palettes: Vec<ide_blood.preview.Palette> = []
+    let scene_name = ""
+    let seed: u64 = s.ide.gallery.seed
+    let backend_used = ""
+    if active_ix(s) is .Some(i) {
+        scene_name = s.ide.tabs[i].title.clone()
+        for p in s.ide.tabs[i].params {
+            params.push(ide_blood.preview.Param {
+                name: p.name.clone()
+                label: p.name.clone()
+                kind: if p.kind is .Bool { .Toggle } else { .Slider }
+                value: p.value.to_f32()
+                min: p.min.to_f32()
+                max: p.max.to_f32()
+                step: p.step.to_f32()
+                display: "${p.value}"
+            })
+        }
+        if s.ide.tabs[i].info is .Some(info) {
+            seed = info.seed
+            backend_used = info.backend_used.clone()
+            for name in info.palettes {
+                palettes.push(ide_blood.preview.Palette {
+                    id: name.clone()
+                    name: name.clone()
+                    swatches: []
+                    hex_labels: []
+                })
+            }
+        }
+    }
+    ide_blood.preview.PreviewState {
+        image: if s.ide.preview.image is .Some(img) { img } else { ui.ImageId.none() }
+        has_image: s.ide.preview.image is .Some(_)
+        image_w: s.ide.preview.image_w.to_u32()
+        image_h: s.ide.preview.image_h.to_u32()
+        rendering: s.ide.engine.render_in_flight
+        error: ""
+        zoom: s.ide.preview.zoom
+        res_index: if s.ide.preview.res_w <= 480 { 0 } else if s.ide.preview.res_w <= 640 { 1 } else { 2 }
+        backend: preview_backend(s.ide.preview.backend)
+        backend_used: backend_used
+        // Timing/compile labels need float formatting the integrator
+        // does not invent; empty until a formatter is agreed.
+        timing_label: ""
+        compile_label: ""
+        scene_name: scene_name
+        seed: seed
+        seed_text: "${seed}"
+        params: params
+        palettes: palettes
+        palette_index: 0
+        profile_index: 0
+    }
+}
+
+priv fn gallery_category(name: str) -> ide_blood.gallery.Category {
+    if name == "Abstract" { .Abstract }
+    else if name == "Architecture" { .Architecture }
+    else if name == "Cosmic" { .Cosmic }
+    else if name == "Geometric" { .Geometric }
+    else if name == "Luxury" { .Luxury }
+    else if name == "Nature" { .Nature }
+    else if name == "Optical" { .Optical }
+    else if name == "Particles" { .Particles }
+    else if name == "Technology" { .Technology }
+    else { .All }
+}
+
+priv fn gallery_entries(s: RootState) -> Vec<ide_blood.gallery.Entry> {
+    let entries: Vec<ide_blood.gallery.Entry> = []
+    for e in s.ide.gallery.entries {
+        entries.push(ide_blood.gallery.Entry {
+            id: e.id.clone()
+            title: e.name.clone()
+            category: gallery_category(e.category)
+            description: e.keywords.clone()
+            palette: e.palette.clone()
+            // Palette dots arrive with catalog detail from the engine;
+            // zeroed placeholders until then, not invented colours.
+            dots: [0, 0, 0, 0, 0]
+            seed: s.ide.gallery.seed
+        })
+    }
+    entries
+}
+
+priv fn panels_tab(t: ide_blood.state.BottomTab) -> ide_blood.panels.BottomTab {
+    match t {
+        .Problems => .Problems
+        .Ir => .Ir
+        .Profile => .Profile
+        .Export => .Export
+    }
+}
+
+priv fn state_tab(t: ide_blood.panels.BottomTab) -> ide_blood.state.BottomTab {
+    match t {
+        .Problems => .Problems
+        .Ir => .Ir
+        .Profile => .Profile
+        .Export => .Export
+    }
+}
+
+priv fn panels_format(f: ide_blood.state.ExportFormat) -> ide_blood.panels.ExportFormat {
+    match f {
+        .Png => .Png
+        .Jpeg => .Jpeg
+        .WebP => .WebP
+        .Tiff => .Tiff
+        .Bmp => .Bmp
+    }
+}
+
+priv fn state_format(f: ide_blood.panels.ExportFormat) -> ide_blood.state.ExportFormat {
+    match f {
+        .Png => .Png
+        .Jpeg => .Jpeg
+        .WebP => .WebP
+        .Tiff => .Tiff
+        .Bmp => .Bmp
+    }
+}
+
+priv fn panels_vm(s: RootState) -> ide_blood.panels.Panels {
+    let diags: Vec<ide_blood.panels.Diag> = []
+    let lint: Vec<str> = []
+    let info: Option<ide_blood.panels.ProgramInfo> = .None
+    if active_ix(s) is .Some(i) {
+        for d in s.ide.tabs[i].diagnostics {
+            diags.push(ide_blood.panels.Diag {
+                severity: d.severity
+                line: d.line
+                col: d.col
+                message: d.message.clone()
+                code: if d.code == "" { .None } else { .Some(d.code.clone()) }
+                fix_title: if d.fix_label is .Some(label) { .Some(label.clone()) } else { .None }
+            })
+        }
+        for line in s.ide.tabs[i].lint { lint.push(line.clone()) }
+        if s.ide.tabs[i].info is .Some(src) {
+            let rows: Vec<ide_blood.panels.Kv> = []
+            for m in src.metadata { rows.push(ide_blood.panels.Kv { label: "meta", value: m.clone() }) }
+            for m in src.effects { rows.push(ide_blood.panels.Kv { label: "effect", value: m.clone() }) }
+            for m in src.palettes { rows.push(ide_blood.panels.Kv { label: "palette", value: m.clone() }) }
+            info = .Some(ide_blood.panels.ProgramInfo {
+                name: src.scene_name.clone()
+                width: src.scene_w
+                height: src.scene_h
+                seed: src.seed
+                backend: src.backend_used.clone()
+                compile_ms: src.compile_ms.to_f32()
+                render_ms: src.render_ms.to_f32()
+                preview_w: s.ide.preview.res_w
+                preview_h: s.ide.preview.res_h
+                instructions: src.instructions
+                registers: src.registers
+                bytecode_bytes: src.bytecode_bytes
+                frame_hash: src.frame_hash.clone()
+                ir_text: src.ir_text.clone()
+                inspect_text: src.inspect_text.clone()
+                optimize_text: src.optimize_text.clone()
+                profile_rows: rows
+            })
+        }
+    }
+    ide_blood.panels.Panels {
+        tab: panels_tab(s.ide.chrome.bottom_tab)
+        open: s.ide.chrome.bottom_open
+        diagnostics: diags
+        lint: lint
+        info: info
+        export: ide_blood.panels.ExportState {
+            format: panels_format(s.ide.export.format)
+            quality: s.ide.export.quality.to_f32()
+            path: s.export_path.clone()
+            pattern: s.export_pattern.clone()
+        }
+    }
+}
+
+priv fn timeline_vm(s: RootState) -> Option<ide_blood.panels.Timeline> {
+    if active_ix(s) is .Some(i) {
+        if s.ide.tabs[i].info is .Some(info) {
+            if info.frames > 0 {
+                let layers: Vec<ide_blood.panels.LayerTrack> = []
+                for layer in info.layers {
+                    layers.push(ide_blood.panels.LayerTrack {
+                        name: layer.name.clone()
+                        blend: layer.blend.clone()
+                        opacity: layer.opacity.to_f32()
+                    })
+                }
+                return .Some(ide_blood.panels.Timeline {
+                    fps: info.fps.to_f32()
+                    frames: info.frames
+                    frame: s.ide.preview.frame
+                    playing: s.ide.preview.playing
+                    scene_name: info.scene_name.clone()
+                    layers: layers
+                    width: 0.0
+                })
+            }
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Chrome (top bar / rail / status bar / settings / confirm bars)
+// ---------------------------------------------------------------------------
+
+priv fn bar_style(mut v: ui.View<RootMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ide_blood.theme.bg_panel())
+        pad: ui.Insets.all(10.0)
+        border_w: 1.0
+        border: .Some(ide_blood.theme.border_hairline())
+    })
+}
+
+priv fn muted_style(mut v: ui.View<RootMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(ide_blood.theme.text_muted())
+        font: ide_blood.theme.font_status()
+    })
+}
+
+priv fn top_bar(s: RootState, mut v: ui.View<RootMsg>) {
+    let bar = bar_style(mut v)
+    let title = v.style(ui.Style {
+        color: .Some(ide_blood.theme.text_primary())
+        font: ide_blood.theme.font_app_title()
+    })
+    let muted = muted_style(mut v)
+    v.row("top_bar", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+        v.text("title", "PrismForge", title)
+        v.button("ws_script", "Script", .Ide(.Chrome(.SetWorkspace(.Script))))
+        v.button("ws_generators", "Generators", .Ide(.Chrome(.SetWorkspace(.Generators))))
+        v.button("command-palette-button", "Command Palette", .Ide(.Palette(.Open)))
+        v.space()
+        v.text("engine", "engine: ${ENGINE_CMD} (stdio)", muted)
+        v.button("quit", "Quit", .Ide(.CloseRequested))
+    }
+}
+
+priv fn rail(s: RootState, mut v: ui.View<RootMsg>) {
+    let bar = bar_style(mut v)
+    let muted = muted_style(mut v)
+    let ws = if s.ide.workspace is .Script { "Script" } else { "Generators" }
+    v.col("rail", ui.Box { w: .Fixed(ide_blood.theme.RAIL_W + 24.0), h: .Fill, gap: 8.0, style: bar }) { mut v =>
+        v.button("rail_files", "Files", .Ide(.Chrome(.SetSidebar(.Explorer))))
+        v.button("rail-examples", "Examples", .Ide(.Chrome(.SetSidebar(.Examples))))
+        v.button("rail-generators", "Gallery", .Ide(.Chrome(.SetWorkspace(.Generators))))
+        v.button("rail_settings", "Settings", .Ide(.Chrome(.ToggleSettings)))
+        v.space()
+        v.text("rail_ws", ws, muted)
+    }
+}
+
+priv fn settings_bar(s: RootState, mut v: ui.View<RootMsg>) {
+    if !s.ide.chrome.settings_open { return }
+    let bar = bar_style(mut v)
+    let muted = muted_style(mut v)
+    v.row("settings", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+        v.text("settings_label", "Accent", muted)
+        v.button("accent_violet", "Violet", .Ide(.Chrome(.SetAccent(.Violet))))
+        v.button("accent_gold", "Gold", .Ide(.Chrome(.SetAccent(.Gold))))
+        v.button("accent_cyan", "Cyan", .Ide(.Chrome(.SetAccent(.Cyan))))
+        v.button("accent_pink", "Pink", .Ide(.Chrome(.SetAccent(.Pink))))
+        v.text("font_label", "Editor font ${s.ide.chrome.editor_font}", muted)
+        v.button("font_down", "A-", .Ide(.Chrome(.EditorFont(s.ide.chrome.editor_font - 1.0))))
+        v.button("font_up", "A+", .Ide(.Chrome(.EditorFont(s.ide.chrome.editor_font + 1.0))))
+        v.space()
+        v.button("settings_close", "Close", .Ide(.Chrome(.ToggleSettings)))
+    }
+}
+
+priv fn confirm_bar(s: RootState, mut v: ui.View<RootMsg>) {
+    let bar = bar_style(mut v)
+    let muted = muted_style(mut v)
+    if s.ide.confirm_quit {
+        v.row("confirm_quit", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+            v.text("confirm_quit_text", "Unsaved changes. Quit anyway?", muted)
+            v.button("confirm_quit_yes", "Quit", .Ide(.ConfirmQuit(true)))
+            v.button("confirm_quit_no", "Stay", .Ide(.ConfirmQuit(false)))
+        }
+    }
+    if s.ide.confirm_close is .Some(_) {
+        v.row("confirm_close", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+            v.text("confirm_close_text", "Tab has unsaved changes. Close anyway?", muted)
+            v.button("confirm_close_yes", "Close tab", .Ide(.Tab(.ConfirmClose(true))))
+            v.button("confirm_close_no", "Keep tab", .Ide(.Tab(.ConfirmClose(false))))
+        }
+    }
+}
+
+priv fn status_bar(s: RootState, mut v: ui.View<RootMsg>) {
+    let bar = bar_style(mut v)
+    let muted = muted_style(mut v)
+    let status = if s.ide.status == "" { "ready" } else { s.ide.status.clone() }
+    let ws = if s.ide.workspace is .Script { "Script" } else { "Generators" }
+    v.row("status_bar", ui.Box { gap: 10.0, align: .Center, style: bar }) { mut v =>
+        v.text("status", status, muted)
+        v.space()
+        v.text("status_mcp", s.ide.engine.mcp_label.clone(), muted)
+        v.text("status_ws", ws, muted)
+        v.text("status_version", "ide-blood ${VERSION}", muted)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Root draw
+// ---------------------------------------------------------------------------
+
+
+priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
+    let root = v.style(ui.Style { bg: .Some(ide_blood.theme.bg_app()) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        // Ctrl+P opens the palette (Linux Ctrl arrives as cmd in pkg/ui).
+        v.key(ui.KeyIn.Char { ch: 112u32 }, ui.Mods { cmd: true }, .Ide(.Palette(.Open)))
+        top_bar(s, mut v)
+        settings_bar(s, mut v)
+        v.row("main", ui.Box { h: .Fill }) { mut v =>
+            rail(s, mut v)
+            if s.ide.workspace is .Generators {
+                let entries = gallery_entries(s)
+                v.scope("gallery",
+                    |move m: ide_blood.gallery.GalleryMsg| -> RootMsg { .Gallery(move m) },
+                    |mut gv| ide_blood.gallery.draw(s.gallery.clone(), entries.view_of(), mut gv))
+            } else {
+                if s.ide.chrome.sidebar_open {
+                    draw_sidebar(sidebar_vm(s), mut v, |move m| .Sidebar(move m))
+                }
+                v.col("centre", ui.Box { h: .Fill }) { mut v =>
+                    let doc: Option<ui.SharedDocument> = if active_ix(s) is .Some(i) {
+                        .Some(s.ide.tabs[i].doc.clone())
+                    } else { .None }
+                    let owner: Option<ui.authority.Owner> = if active_ix(s) is .Some(i) {
+                        .Some(s.ide.tabs[i].pane.clone())
+                    } else { .None }
+                    editor_pane(editor_vm(s), |m| .Editor(m), doc, owner, mut v)
+                    if timeline_vm(s) is .Some(timeline) {
+                        ide_blood.panels.timeline(mut v, timeline, |move e| .Panels(move e))
+                    }
+                    ide_blood.panels.bottom_panel(mut v, panels_vm(s), |move e| .Panels(move e))
+                }
+                ide_blood.preview.draw(preview_vm(s), s.ide.chrome.inspector_w, mut v, |move m| .Preview(move m))
+            }
+        }
+        confirm_bar(s, mut v)
+        status_bar(s, mut v)
+        // Palette overlay last, above the chrome (palette.blood contract).
+        v.scope("palette",
+            |move m: ide_blood.state.PaletteMsg| -> RootMsg { .Ide(.Palette(move m)) },
+            |mut pv| palette_view(s.ide.palette.clone(), mut pv))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Root update: translate view-seat messages onto state.Msg
+// ---------------------------------------------------------------------------
+
+priv fn on_sidebar(mut s: RootState, move m: SidebarMsg, mut cmds: ui.Cmds<RootMsg>) {
+    match move m {
+        .NewScene => dispatch(mut s, .Palette(.Run("new")), mut cmds)
+        .OpenFileDialog => dispatch(mut s, .Palette(.Run("open")), mut cmds)
+        .Save => dispatch(mut s, .Palette(.Run("save")), mut cmds)
+        // No open-path message exists in state.Msg yet; the file layer
+        // seat owns reading .pf files and handing TabMsg.Opened in.
+        .OpenFile(path) => s.ide.status = "open ${path}: file layer not wired yet"
+        .ToggleDir(path) => s.ide.status = "toggle ${path}: tree expansion not in state yet"
+        .OpenRecent(path) => s.ide.status = "open recent ${path}: file layer not wired yet"
+        .OpenExample(name) => {
+            if name == "warp" || name == "animation" {
+                dispatch(mut s, .Palette(.Run("example-${name}")), mut cmds)
+            } else {
+                s.ide.status = "example ${name}: engine catalog not loaded yet"
+            }
+        }
+        .GotoOffset(offset) => dispatch(mut s, .Editor(.GotoOffset(offset)), mut cmds)
+        .Library(ns) => s.ide.status = "stdlib ${ns}"
+    }
+}
+
+priv fn on_editor(mut s: RootState, move m: EditorPaneMsg, mut cmds: ui.Cmds<RootMsg>) {
+    match m {
+        .SelectTab(id) => dispatch(mut s, .Tab(.Activate(id)), mut cmds)
+        .CloseTab(id) => dispatch(mut s, .Tab(.Close(id)), mut cmds)
+        .NewTab => dispatch(mut s, .Palette(.Run("new")), mut cmds)
+        .GotoDiag(i) => dispatch(mut s, .Editor(.GotoDiagnostic(i)), mut cmds)
+        .ApplyFix(i) => dispatch(mut s, .Editor(.ApplyQuickFix(i)), mut cmds)
+        .ToggleDiagnostics => dispatch(mut s, .Chrome(.SetBottomTab(.Problems)), mut cmds)
+    }
+}
+
+priv fn on_preview(mut s: RootState, move m: ide_blood.preview.PreviewMsg, mut cmds: ui.Cmds<RootMsg>) {
+    match move m {
+        .ParamChanged(ix, value) => {
+            if active_ix(s) is .Some(i) {
+                if ix < s.ide.tabs[i].params.len() {
+                    let name = s.ide.tabs[i].params[ix].name.clone()
+                    dispatch(mut s, .Preview(.SetParam(ide_blood.state.ParamMsg {
+                        name: name
+                        value: value.to_f64()
+                    })), mut cmds)
+                }
+            }
+        }
+        .ParamToggled(ix) => {
+            if active_ix(s) is .Some(i) {
+                if ix < s.ide.tabs[i].params.len() {
+                    let name = s.ide.tabs[i].params[ix].name.clone()
+                    let next = if s.ide.tabs[i].params[ix].value == 0.0 { 1.0 } else { 0.0 }
+                    dispatch(mut s, .Preview(.SetParam(ide_blood.state.ParamMsg {
+                        name: name
+                        value: next
+                    })), mut cmds)
+                }
+            }
+        }
+        .ResPicked(ix) => {
+            let res = match ix {
+                0 => ide_blood.state.ResolutionMsg { w: 480, h: 270 }
+                2 => ide_blood.state.ResolutionMsg { w: 960, h: 540 }
+                _ => ide_blood.state.ResolutionMsg { w: 640, h: 360 }
+            }
+            dispatch(mut s, .Preview(.SetResolution(res)), mut cmds)
+        }
+        .BackendPicked(ix) => {
+            let backend = state_backend(ide_blood.preview.backend_at(ix))
+            dispatch(mut s, .Preview(.SetBackend(backend)), mut cmds)
+        }
+        .FitPreview => dispatch(mut s, .Preview(.ResetView), mut cmds)
+        .SeedEdited(text) => {
+            let parsed = std.num.parse_i64(text) ?? -1
+            if parsed >= 0 {
+                dispatch(mut s, .Gallery(.SetSeed(parsed.to_u64())), mut cmds)
+            } else {
+                s.ide.status = "seed must be a non-negative integer"
+            }
+        }
+        // No RNG seam in the root yet; stepping the seed is at least a
+        // real, visible change. Replace with engine-side reroll later.
+        .SeedRandom => dispatch(mut s, .Gallery(.SetSeed(s.ide.gallery.seed.wrapping_add(1))), mut cmds)
+        .PalettePicked(ix) => {
+            if active_ix(s) is .Some(i) {
+                if s.ide.tabs[i].info is .Some(info) {
+                    if ix < info.palettes.len() {
+                        let name = info.palettes[ix].clone()
+                        dispatch(mut s, .Gallery(.SetPalette(name)), mut cmds)
+                    }
+                }
+            }
+        }
+        .ProfilePicked(ix) => {
+            let profile = if ix == 0 { .None } else { .Some(ide_blood.preview.profile_name(ix)) }
+            dispatch(mut s, .Gallery(.SetProfile(profile)), mut cmds)
+        }
+        .ExportPng => dispatch(mut s, .Palette(.Run("export-image")), mut cmds)
+        .SavePf => dispatch(mut s, .Palette(.Run("save")), mut cmds)
+    }
+}
+
+priv fn on_gallery(mut s: RootState, move m: ide_blood.gallery.GalleryMsg, mut cmds: ui.Cmds<RootMsg>) {
+    // The gallery seat keeps its own category/query/selection; mirror
+    // the same intent into IdeState so engine requests see it too.
+    let mirror = m.clone()
+    let action = ide_blood.gallery.on(mut s.gallery, move m)
+    match move mirror {
+        .PickCategory(c) => {
+            let name = ide_blood.gallery.category_name(c)
+            dispatch(mut s, .Gallery(.SetCategory(name)), mut cmds)
+        }
+        .Search { query } => dispatch(mut s, .Gallery(.SetQuery(move query)), mut cmds)
+        .Select { id } => dispatch(mut s, .Gallery(.Select(move id)), mut cmds)
+        .ClearFilters => {
+            dispatch(mut s, .Gallery(.SetCategory("All")), mut cmds)
+            dispatch(mut s, .Gallery(.SetQuery("")), mut cmds)
+        }
+        .OpenSelected => {}
+        .RenderSelected => {}
+    }
+    match move action {
+        .None => {}
+        .Open { id } => {
+            dispatch(mut s, .Gallery(.Select(id.clone())), mut cmds)
+            dispatch(mut s, .Gallery(.OpenSelected), mut cmds)
+        }
+        .Render { id } => {
+            dispatch(mut s, .Gallery(.Select(id.clone())), mut cmds)
+            s.ide.status = "render ${id}: engine not spawned yet"
+        }
+    }
+}
+
+priv fn on_panels(mut s: RootState, move e: ide_blood.panels.PanelsEvent, mut cmds: ui.Cmds<RootMsg>) {
+    match move e {
+        .Tab(t) => {
+            let tab = state_tab(t)
+            if s.ide.chrome.bottom_tab == tab && s.ide.chrome.bottom_open {
+                dispatch(mut s, .Chrome(.ToggleBottom), mut cmds)
+            } else {
+                dispatch(mut s, .Chrome(.SetBottomTab(tab)), mut cmds)
+            }
+        }
+        .ToggleOpen => dispatch(mut s, .Chrome(.ToggleBottom), mut cmds)
+        .Format => dispatch(mut s, .Editor(.Format), mut cmds)
+        .GotoDiag(i) => dispatch(mut s, .Editor(.GotoDiagnostic(i)), mut cmds)
+        .QuickFix(i) => dispatch(mut s, .Editor(.ApplyQuickFix(i)), mut cmds)
+        // Export settings have no state.Msg yet; write the fields the
+        // export request reads, and say so in the status line.
+        .ExportFormat(f) => s.ide.export.format = state_format(f)
+        .ExportQuality(q) => {
+            let clamped = if q < 1.0 { 1.0 } else if q > 100.0 { 100.0 } else { q }
+            s.ide.export.quality = std.f32.round(clamped).to_u64()
+        }
+        .ExportPath(change) => {
+            let _ = s.export_path.apply_change(move change)
+            s.ide.export.path = s.export_path.value.clone()
+        }
+        .SequencePattern(change) => {
+            let _ = s.export_pattern.apply_change(move change)
+            s.ide.export.sequence_pattern = s.export_pattern.value.clone()
+        }
+        .ExportImage => dispatch(mut s, .Palette(.Run("export-image")), mut cmds)
+        .ExportSequence => dispatch(mut s, .Palette(.Run("export-sequence")), mut cmds)
+        .PlayPause => dispatch(mut s, .Preview(.PlayPause), mut cmds)
+        .Scrub(fraction) => {
+            let frames: u64 = if active_ix(s) is .Some(i) {
+                if s.ide.tabs[i].info is .Some(info) { info.frames } else { 0 }
+            } else { 0 }
+            if frames > 1 {
+                let clamped = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
+                let frame = (clamped * (frames - 1).to_f32()).to_u64()
+                dispatch(mut s, .Preview(.Scrub(frame)), mut cmds)
+            }
+        }
+    }
+}
+
+priv fn on(mut s: RootState, move msg: RootMsg, move cmds: ui.Cmds<RootMsg>) -> ui.Cmds<RootMsg> {
+    match move msg {
+        .Ide(m) => dispatch(mut s, move m, mut cmds)
+        .Sidebar(m) => on_sidebar(mut s, move m, mut cmds)
+        .Editor(m) => on_editor(mut s, m, mut cmds)
+        .Preview(m) => on_preview(mut s, move m, mut cmds)
+        .Gallery(m) => on_gallery(mut s, move m, mut cmds)
+        .Panels(e) => on_panels(mut s, move e, mut cmds)
+    }
+    move cmds
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+/// `Eq` only, never `Copy`: `Headless` carries a `str`, and `@derive(Copy)`
+/// on a type holding `str` is refused (`invalid_copy`, audit P0.2). Callers
+/// move the `Mode` out of `parse_args` and match it once.
+@derive(Eq) priv enum Mode {
+    Run
+    Version
+    Help
+    Smoke
+    Headless { path: str, frames: u64 }
+    Bad
+}
+
+/// Strict flag parsing: exactly one mode per invocation. `--frames N`
+/// alone is the live-window form (the native shell quits after N
+/// presented frames); with `--headless-render` it bounds the offscreen
+/// script. Anything unrecognised is a usage error, never a silent no-op.
+priv fn parse_args(args: Vec<str>) -> Mode {
+    if args.len() == 0 { return .Run }
+    if args.len() == 1 {
+        if args[0] == "--version" || args[0] == "-V" { return .Version }
+        if args[0] == "--help" || args[0] == "-h" { return .Help }
+        if args[0] == "--smoke" { return .Smoke }
+        return .Bad
+    }
+    let path = ""
+    let frames: u64 = 20
+    let seen_frames = false
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--headless-render" {
+            if path != "" || i + 1 >= args.len() { return .Bad }
+            path = args[i + 1].clone()
+            if path == "" { return .Bad }
+            i += 2
+        } else if args[i] == "--frames" {
+            if seen_frames || i + 1 >= args.len() { return .Bad }
+            let parsed = std.num.parse_i64(args[i + 1]) ?? 0
+            if parsed < 1 || parsed > 100000 { return .Bad }
+            frames = parsed.to_u64()
+            seen_frames = true
+            i += 2
+        } else {
+            return .Bad
+        }
+    }
+    if path != "" { return .Headless { path: move path, frames: frames } }
+    if seen_frames { return .Run }
+    .Bad
+}
+
+priv fn print_out(text: str) -> bool needs { std.sys.Stdio } {
+    (try std.sys.Stdio.write_out(text)).is_ok()
+}
+
+priv fn run_window() -> u8 {
+    provide { ui.WindowHost } {
+        ui.run("PrismForge", ide_blood.theme.WINDOW_START_W, ide_blood.theme.WINDOW_START_H,
+            root_new(), draw, on)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    match parse_args(std.os.args()) {
+        .Version => if print_out("prismforge ide-blood ${VERSION}\n") { 0 } else { 1 }
+        .Help => if print_out("prismforge ide-blood ${VERSION} — PrismForge IDE (Blood)\n\nUsage: ide-blood [--version | --help | --smoke | --headless-render <path> [--frames N]]\n  (no args)              open the IDE window; engine = `${ENGINE_CMD}` stdio subprocess\n  --version              print version and exit\n  --help                 print this help and exit\n  --smoke                print a smoke line and exit (no window, for CI)\n  --headless-render <p>  render offscreen through the native GPU, write PNG to <p>, exit\n  --frames N             presented-frame budget for --headless-render (default 20);\n                         alone, quit the live window after N frames\n") { 0 } else { 1 }
+        .Smoke => if print_out("ide-blood smoke ok ${VERSION} engine=${ENGINE_CMD} transport=stdio\n") { 0 } else { 1 }
+        .Bad => { std.sys.Stdio.eprintln("ide-blood: unknown argument (try --help)"); 2 }
+        // The native shell consumes --headless-render/--frames from
+        // argv and turns this same window open into an offscreen
+        // render + PNG write + quit (see header). Exit 2 from ui.run
+        // means no renderer/window — reported, never masked.
+        .Headless { path, frames } => {
+            let _ = path
+            let _ = frames
+            run_window()
+        }
+        .Run => run_window()
+    }
+}
+
+test "parse_args: no args runs the window" {
+    assert parse_args([]) == .Run
+}
+
+test "parse_args: flags" {
+    assert parse_args(["--version"]) == .Version
+    assert parse_args(["-h"]) == .Help
+    assert parse_args(["--smoke"]) == .Smoke
+    assert parse_args(["--nope"]) == .Bad
+    assert parse_args(["--smoke", "--version"]) == .Bad
+}
+
+test "parse_args: headless render" {
+    assert parse_args(["--headless-render", "out.png", "--frames", "20"])
+        == .Headless { path: "out.png", frames: 20 }
+    assert parse_args(["--frames", "5", "--headless-render", "out.png"])
+        == .Headless { path: "out.png", frames: 5 }
+    assert parse_args(["--headless-render", "out.png"])
+        == .Headless { path: "out.png", frames: 20 }
+    assert parse_args(["--frames", "20"]) == .Run
+    assert parse_args(["--headless-render"]) == .Bad
+    assert parse_args(["--headless-render", "out.png", "--frames", "0"]) == .Bad
+    assert parse_args(["--headless-render", "out.png", "--frames", "x"]) == .Bad
+    assert parse_args(["--headless-render", "a.png", "--headless-render", "b.png"]) == .Bad
+}

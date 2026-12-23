@@ -1,0 +1,507 @@
+/// PrismForge IDE in Blood — live preview + inspector (seat W2-04).
+///
+/// Pure view, per 14-blood-ide-architecture.md §2: reads `PreviewState`,
+/// emits nodes and `PreviewMsg`s, never mutates, never does I/O. The
+/// integrator owns state/update and lifts messages into the app `Msg`:
+///
+/// ```blood
+/// ide_blood.preview.draw(s.preview.clone(), inspector_w, mut v, |move m| .Preview(move m))
+/// ```
+///
+/// `lift` is a move-taking closure (`|move PreviewMsg| -> Msg`, audit
+/// P0-5): `PreviewMsg.SeedEdited(str)` carries a heap payload, so a
+/// borrow mapper (`fn(PreviewMsg) -> Msg`) cannot store it. Call sites
+/// spell `lift(move .Variant(...))`. Preview pixels are NOT here:
+/// state holds only the `ui.ImageId` + size; upload/replace happens in the
+/// main loop between turns (arch §4/§8.1 — still the open spike).
+///
+/// Design tokens: prismforge-blood-work/07-design-tokens.md (shipped v2
+/// indigo field, prism gradient on primary actions only, hairlines, no
+/// shadows, 10-11pt uppercase section labels, mono numerals).
+/// API surface: 02-blood-ui-api.md (`v.image`, `v.field`, `ui.kit.slider`,
+/// `ui.kit.segments`, `ui.kit.switch`, gradient `ui.Style`).
+///
+/// Known gaps (also in the seat report):
+/// - `ui.kit.slider`/`switch` paint with the kit theme accent, not the
+///   prism gradient / violet token; a gradient slider is custom
+///   canvas+`on_drag` work (arch §3), not done here.
+/// - `v.image` stretches to its box (no fit mode); this panel assumes a
+///   16:9 preview frame, matching the 480x270/640x360/960x540 chips.
+/// - Zoom/pan input (`v.on_input`) is not wired; only the Fit reset and a
+///   zoom badge are shown. Right/middle mouse never arrives on desktop.
+/// - Float formatting is the caller's job: `Param.display`,
+///   `timing_label` and `compile_label` arrive preformatted from update,
+///   so badges/value chips read exactly like the Rune inspector.
+/// - Nothing here is compiled or run yet (no builds in this seat).
+/// - Parallel-seat reconciliation: `state.blood` (W2-10) already defines
+///   `ide_blood.state.Preview`/`PreviewMsg`; this view's local
+///   `PreviewState`/`PreviewMsg` is the inspector-shaped superset (it adds
+///   seed/palette/profile/export, which state.blood routes via
+///   `GalleryMsg.SetSeed/SetPalette/SetProfile/ExportSelected`). Mapping:
+///   ParamChanged -> `Preview.SetParam{name, value}` (index -> name +
+///   f32->f64 in update), ResPicked -> `Preview.SetResolution`,
+///   BackendPicked -> `Preview.SetBackend`, FitPreview ->
+///   `Preview.ResetView`. The integrator should fold one into the other
+///   rather than keep both; `theme.blood` (W2-02) likewise owns the
+///   canonical tokens duplicated privately below.
+namespace ide_blood.preview
+
+// ---- design tokens (07-design-tokens.md §1-§4) ---------------------------
+
+priv fn preview_col(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+priv fn col_a(hex: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(hex, alpha) }
+
+priv const PREVIEW_BG_APP: u32 = 0x0C0F1E
+priv const PREVIEW_BG_PANEL: u32 = 0x101527
+priv const PREVIEW_BG_RAISED: u32 = 0x13182C
+priv const PREVIEW_BG_INPUT: u32 = 0x0B0E1C
+priv const PREVIEW_BG_SELECTED: u32 = 0x2A2152
+priv const PREVIEW_BG_SELECTED_STRONG: u32 = 0x30255B
+priv const PREVIEW_BORDER_HAIRLINE: u32 = 0x1A2038
+priv const PREVIEW_BORDER_VIOLET: u32 = 0x312C5F
+priv const PREVIEW_TEXT_PRIMARY: u32 = 0xE8EAF2
+priv const PREVIEW_TEXT_SECONDARY: u32 = 0xA7ADC4
+priv const PREVIEW_TEXT_MUTED: u32 = 0x6E7492
+priv const PREVIEW_TEXT_FAINT: u32 = 0x4A4F6B
+priv const PREVIEW_ACCENT_CYAN: u32 = 0x38E1FF
+priv const PREVIEW_STATUS_OK: u32 = 0x2FD67B
+priv const PREVIEW_STATUS_ERROR: u32 = 0xFF5C6C
+
+/// The one signature gradient, left-to-right (07 §2). `ui.Gradient` is a
+/// two-stop from/to, so the five sampled stops collapse to deep-violet ->
+/// cyan; the mid blue is lost until Blood grows multi-stop gradients.
+priv fn preview_prism_gradient() -> ui.Gradient {
+    ui.Gradient { from: preview_col(0x6D28D9), to: preview_col(0x39C8FD), vertical: false }
+}
+
+// ---- state ----------------------------------------------------------------
+
+@derive(Copy, Eq) pub enum Backend { Cpu, Gpu, Jit, Auto }
+
+@derive(Copy, Eq) pub enum ParamKind { Slider, Toggle, Fixed }
+
+/// One reflected scene parameter (engine `analyze`/`render` result).
+/// `display` is preformatted ("1.60", "42", "true", "float = 1.6").
+pub struct Param {
+    pub name: str = ""
+    pub label: str = ""
+    pub kind: ParamKind = .Slider
+    pub value: f32 = 0.0
+    pub min: f32 = 0.0
+    pub max: f32 = 1.0
+    pub step: f32 = 0.0
+    pub display: str = ""
+}
+
+/// One named art palette. `swatches` are 0xRRGGBB; `hex_labels` runs
+/// parallel ("#FFCE62") and may be shorter — missing labels are skipped.
+pub struct Palette {
+    pub id: str = ""
+    pub name: str = ""
+    pub swatches: Vec<u32> = []
+    pub hex_labels: Vec<str> = []
+}
+
+/// Everything the inspector reads. Owned by the integrator's IdeState;
+/// mutated only in its update, from `PreviewMsg` + engine results.
+pub struct PreviewState {
+    // Live preview frame (last-good is retained by simply not replacing
+    // `image` on a compile error, exactly as the Rune IDE does).
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub has_image: bool = false
+    pub image_w: u32 = 0
+    pub image_h: u32 = 0
+    pub rendering: bool = false
+    pub error: str = ""
+    pub zoom: f32 = 1.0
+    // Requested preview size + backend (chips under the frame).
+    pub res_index: u64 = 1
+    pub backend: Backend = .Auto
+    pub backend_used: str = ""
+    pub timing_label: str = ""
+    pub compile_label: str = ""
+    // Scene / seed.
+    pub scene_name: str = ""
+    pub seed: u64 = 0
+    pub seed_text: str = ""
+    // Inspector sections.
+    pub params: Vec<Param> = []
+    pub palettes: Vec<Palette> = []
+    pub palette_index: u64 = 0
+    pub profile_index: u64 = 0
+}
+
+/// Profile chips, verbatim from the Rune generator inspector; index 0 is
+/// "none" (no profile), 1.. are the named profiles.
+priv const PROFILES: [str; 19] = [
+    "none", "luxury", "cinematic", "minimalist", "corporate", "futuristic",
+    "nature", "editorial", "elegant", "pastel", "vibrant", "dark-premium",
+    "high-key", "low-key", "scientific", "abstract-math", "product-display",
+    "organic", "experimental",
+]
+
+pub fn backend_index(b: Backend) -> u64 {
+    match b {
+        .Cpu => 0
+        .Gpu => 1
+        .Jit => 2
+        .Auto => 3
+    }
+}
+
+pub fn backend_at(i: u64) -> Backend {
+    match i {
+        0 => .Cpu
+        1 => .Gpu
+        2 => .Jit
+        _ => .Auto
+    }
+}
+
+pub fn profile_name(i: u64) -> str {
+    if i < 19 { PROFILES[i] } else { "none" }
+}
+
+// ---- messages ---------------------------------------------------------------
+
+/// Every intent this panel can emit. Update turns these into state
+/// changes + engine requests (render debounce, export, seed reroll);
+/// the view itself never blocks on the engine.
+pub enum PreviewMsg {
+    ParamChanged(u64, f32),
+    ParamToggled(u64),
+    ResPicked(u64),
+    BackendPicked(u64),
+    FitPreview,
+    SeedEdited(str),
+    SeedRandom,
+    PalettePicked(u64),
+    ProfilePicked(u64),
+    ExportPng,
+    SavePf,
+}
+
+// ---- small building blocks --------------------------------------------------
+
+priv fn label_st<Msg>(mut v: ui.View<Msg>, size: f32, hex: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_MEDIUM), color: .Some(preview_col(hex)) })
+}
+
+priv fn mono_st<Msg>(mut v: ui.View<Msg>, size: f32, hex: u32) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_TABULAR_MONO), color: .Some(preview_col(hex)) })
+}
+
+/// Section label: 10.5pt semibold uppercase muted (07 §5). Callers pass
+/// the text already uppercased; Blood has no cheap case transform here.
+priv fn preview_caption<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(preview_col(PREVIEW_TEXT_MUTED))
+    })
+    v.text(key, text, st)
+}
+
+/// Inspector card: bg.panel, hairline border, radius.lg, 12pt padding.
+priv fn preview_inspector_card<Msg>(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(preview_col(PREVIEW_BG_PANEL)), radius: 11.0, corners: .Rounded
+        border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
+        pad: ui.Insets.all(12.0)
+    })
+    v.col(key, ui.Box { gap: 10.0, style: st }) { mut v =>
+        preview_caption(mut v, "title", title)
+        body(mut v)
+    }
+}
+
+/// Glass badge over the preview image: black 55% pill, white mono text,
+/// optional status dot (07 §7). Real state only — no invented numbers.
+priv fn badge<Msg>(mut v: ui.View<Msg>, key: str, text: str, dot: Option<u32>) {
+    let pill = v.style(ui.Style {
+        bg: .Some(col_a(0x000000, 0.55)), corners: .Capsule
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: pill }) { mut v =>
+        if dot is .Some(hex) {
+            let dot_st = v.style(ui.Style { bg: .Some(preview_col(hex)), corners: .Circle })
+            v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+        }
+        let st = mono_st(mut v, 10.5, 0xFFFFFF)
+        v.text("label", text, st)
+    }
+}
+
+/// Filter-style preview_chip (palette/profile): pill, hairline, muted; active is
+/// violet-tinted selected fill + violet border + white text (07 §7).
+priv fn preview_chip<Msg>(mut v: ui.View<Msg>, key: str, text: str, active: bool, w: f32, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(preview_col(if active { PREVIEW_BG_SELECTED_STRONG } else { PREVIEW_BG_RAISED }))
+        hover_bg: .Some(preview_col(PREVIEW_BG_SELECTED))
+        border_w: 1.0
+        border: .Some(preview_col(if active { PREVIEW_BORDER_VIOLET } else { PREVIEW_BORDER_HAIRLINE }))
+        corners: .Capsule
+        color: .Some(preview_col(if active { 0xFFFFFF } else { PREVIEW_TEXT_SECONDARY }))
+        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
+    })
+    v.button_box(key, text, .Fixed(w), .Fixed(26.0), st, move msg)
+}
+
+/// Key-value row (scene table, fixed params): muted key, mono value.
+priv fn kv<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let ks = label_st(mut v, 12.0, PREVIEW_TEXT_MUTED)
+        v.text_box("k", name, .Fixed(88.0), .Hug, ks)
+        let vs = mono_st(mut v, 11.5, PREVIEW_TEXT_PRIMARY)
+        v.text("v", value, vs)
+    }
+}
+
+// ---- sections ---------------------------------------------------------------
+
+/// Live preview: header row (live dot + LIVE PREVIEW + size/rendering),
+/// 16:9 frame with badges, resolution chips + Fit, backend segment.
+priv fn preview_card<Msg: std.Clone>(
+    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+) {
+    let frame_w = inner
+    let frame_h = frame_w * 9.0 / 16.0
+    preview_inspector_card(mut v, "preview_card", "LIVE PREVIEW") { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let dot_hex = if s.error != "" { PREVIEW_STATUS_ERROR } else { PREVIEW_STATUS_OK }
+            let dot_st = v.style(ui.Style { bg: .Some(preview_col(dot_hex)), corners: .Circle })
+            v.rect("live_dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st })
+            let st = mono_st(mut v, 11.0, PREVIEW_TEXT_FAINT)
+            v.text("state", if s.rendering { "rendering…" } else if s.has_image { "${s.image_w}x${s.image_h}" } else { "no frame yet" }, st)
+            v.space()
+            if s.zoom != 1.0 {
+                badge(mut v, "zoom_badge", "zoom ${s.zoom}", .None)
+            }
+        }
+        // Frame + overlaid badges. Stack = z-overlap; badge row is padded
+        // 8pt in from the frame corner (07 §7).
+        v.stack("frame", ui.Box { w: .Fixed(frame_w), h: .Fixed(frame_h) }) { mut v =>
+            if s.has_image {
+                let img_st = v.style(ui.Style { radius: 11.0, corners: .Rounded, clip_children: true })
+                v.image_styled("image", ui.Size { w: frame_w, h: frame_h }, s.image, img_st)
+            } else {
+                let well = v.style(ui.Style {
+                    bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 11.0, corners: .Rounded
+                    border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
+                    pad: ui.Insets.all(12.0)
+                })
+                v.col("well", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, style: well }) { mut v =>
+                    let st = label_st(mut v, 12.0, PREVIEW_TEXT_FAINT)
+                    v.text("well_label", if s.error != "" { "compile error — last-good preview kept" } else { "Render to see the live preview" }, st)
+                }
+            }
+            v.col("badges", ui.Box { w: .Fill, h: .Fill, justify: .End, style: v.style(ui.Style { pad: ui.Insets.all(8.0) }) }) { mut v =>
+                v.row("badge_row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    if s.has_image {
+                        badge(mut v, "badge_res", "${s.image_w} x ${s.image_h}", .None)
+                    }
+                    if s.timing_label != "" {
+                        badge(mut v, "badge_backend", s.timing_label, .Some(PREVIEW_STATUS_OK))
+                    }
+                    if s.rendering {
+                        badge(mut v, "badge_rendering", "rendering…", .Some(PREVIEW_ACCENT_CYAN))
+                    }
+                    if s.error != "" {
+                        badge(mut v, "badge_error", "error", .Some(PREVIEW_STATUS_ERROR))
+                    }
+                }
+            }
+        }
+        if s.error != "" {
+            let st = label_st(mut v, 11.5, PREVIEW_STATUS_ERROR)
+            v.text("error_text", s.error, st)
+        }
+        v.row("res_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.segments(mut v, "resolutions", ["480x270", "640x360", "960x540"], s.res_index, inner - 64.0, .Dark, |i| lift(move .ResPicked(i)))
+            preview_chip(mut v, "fit", "Fit", false, 52.0, lift(move .FitPreview))
+        }
+        v.row("backend_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            preview_caption(mut v, "backend_caption", "BACKEND")
+            ui.kit.segments(mut v, "backends", ["CPU", "GPU", "JIT", "Auto"], backend_index(s.backend), inner - 72.0, .Dark, |i| lift(move .BackendPicked(i)))
+        }
+    }
+}
+
+/// Parameter sliders / toggles / fixed values, then the seed row.
+/// Slider row geometry per 07 §4: label 88, slider centre, value chip 52.
+priv fn params_card<Msg: std.Clone>(
+    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+) {
+    preview_inspector_card(mut v, "params_card", "PARAMETERS") { mut v =>
+        if s.params.len() == 0 {
+            let st = label_st(mut v, 12.0, PREVIEW_TEXT_FAINT)
+            v.text("params_empty", "Declare a param with a range to get live sliders here.", st)
+        }
+        for i in 0..s.params.len() {
+            let p = s.params[i].clone()
+            if p.kind == .Slider {
+                v.row("param_${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let ls = label_st(mut v, 12.5, PREVIEW_TEXT_SECONDARY)
+                    v.text_box("label", p.label, .Fixed(88.0), .Hug, ls)
+                    let spec = ui.kit.SliderSpec {
+                        min: p.min, max: p.max, step: p.step
+                        width: inner - 88.0 - 52.0 - 16.0
+                    }
+                    ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(i, value)))
+                    let chip_st = v.style(ui.Style {
+                        bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 6.0, corners: .Rounded
+                        border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
+                        pad: ui.Insets.xy(6.0, 3.0)
+                    })
+                    v.row("value_chip", ui.Box { w: .Fixed(52.0), h: .Hug, justify: .Center, style: chip_st }) { mut v =>
+                        let vs = mono_st(mut v, 11.5, PREVIEW_TEXT_PRIMARY)
+                        v.text("value", p.display, vs)
+                    }
+                }
+            } else if p.kind == .Toggle {
+                ui.kit.switch(mut v, "param_${i}", p.label, p.value > 0.5, lift(move .ParamToggled(i)), .Dark)
+            } else {
+                kv(mut v, "param_${i}", p.name, p.display)
+            }
+        }
+        // Seed: mono field + reroll. Update parses `SeedEdited` text;
+        // invalid text is its call (keep last seed, show status).
+        v.row("seed_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let ls = label_st(mut v, 12.5, PREVIEW_TEXT_SECONDARY)
+            v.text_box("seed_label", "Seed", .Fixed(88.0), .Hug, ls)
+            let field_st = v.style(ui.Style {
+                bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 6.0, corners: .Rounded
+                border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
+                color: .Some(preview_col(PREVIEW_TEXT_PRIMARY))
+                font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
+            })
+            v.field("seed_field", "Seed", s.seed_text, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: field_st }, |move text| lift(move .SeedEdited(move text)))
+            preview_chip(mut v, "seed_random", "Random", false, 72.0, lift(move .SeedRandom))
+        }
+    }
+}
+
+/// Palette picker: chip grid (3 per row, no flex-wrap in pkg/ui) plus
+/// the selected palette's swatches with hex labels (07 §1.6/§7).
+priv fn palette_card<Msg: std.Clone>(
+    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+) {
+    let selected_name = if s.palette_index < s.palettes.len() { s.palettes[s.palette_index].name.clone() } else { "" }
+    preview_inspector_card(mut v, "palette_card", if selected_name != "" { "PALETTE · ${selected_name}" } else { "PALETTE" }) { mut v =>
+        if s.palettes.len() == 0 {
+            let st = label_st(mut v, 12.0, PREVIEW_TEXT_FAINT)
+            v.text("palette_empty", "No palettes from the engine yet.", st)
+        }
+        let chip_w = (inner - 16.0) / 3.0
+        let rows = (s.palettes.len() + 2) / 3
+        for r in 0..rows {
+            v.row("palette_row_${r}", ui.Box { gap: 8.0 }) { mut v =>
+                for c in 0..3u64 {
+                    let i = r * 3 + c
+                    if i < s.palettes.len() {
+                        preview_chip(mut v, "palette_${i}", s.palettes[i].name, i == s.palette_index, chip_w, lift(move .PalettePicked(i)))
+                    }
+                }
+            }
+        }
+        if s.palette_index < s.palettes.len() {
+            let pal = s.palettes[s.palette_index].clone()
+            v.row("swatches", ui.Box { gap: 6.0 }) { mut v =>
+                let shown = if pal.swatches.len() < 6 { pal.swatches.len() } else { 6 }
+                for j in 0..shown {
+                    v.col("swatch_${j}", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                        let sw_st = v.style(ui.Style {
+                            bg: .Some(preview_col(pal.swatches[j])), radius: 4.0, corners: .Rounded
+                            border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
+                        })
+                        v.rect("swatch", ui.Box { w: .Fixed(36.0), h: .Fixed(28.0), style: sw_st })
+                        if j < pal.hex_labels.len() {
+                            let hs = mono_st(mut v, 10.0, PREVIEW_TEXT_MUTED)
+                            v.text("hex", pal.hex_labels[j], hs)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Profile chips (generator grade profiles; "none" first), 3 per row.
+priv fn profile_card<Msg: std.Clone>(
+    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+) {
+    preview_inspector_card(mut v, "profile_card", "PROFILE") { mut v =>
+        let chip_w = (inner - 16.0) / 3.0
+        for r in 0..7u64 {
+            v.row("profile_row_${r}", ui.Box { gap: 8.0 }) { mut v =>
+                for c in 0..3u64 {
+                    let i = r * 3 + c
+                    if i < 19 {
+                        preview_chip(mut v, "profile_${i}", PROFILES[i], i == s.profile_index, chip_w, lift(move .ProfilePicked(i)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Export row: prism-gradient Export PNG (primary, ~72%) + Save .pf
+/// secondary (07 §6.1). Disabled look when there is no frame to export;
+/// the message still fires so update can explain why in the status bar.
+priv fn export_row<Msg: std.Clone>(
+    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+) {
+    v.row("export_row", ui.Box { gap: 8.0 }) { mut v =>
+        let export_st = v.style(ui.Style {
+            gradient: .Some(preview_prism_gradient())
+            radius: 8.0, corners: .Rounded
+            color: .Some(preview_col(0xFFFFFF))
+            font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+            opacity: if s.has_image { 1.0 } else { 0.45 }
+        })
+        v.button_box("export_png", "Export PNG", .Fixed(inner * 0.72 - 4.0), .Fixed(36.0), export_st, lift(move .ExportPng))
+        let save_st = v.style(ui.Style {
+            bg: .Some(preview_col(PREVIEW_BG_RAISED)), hover_bg: .Some(preview_col(PREVIEW_BG_SELECTED))
+            border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
+            radius: 8.0, corners: .Rounded
+            color: .Some(preview_col(PREVIEW_TEXT_PRIMARY))
+            font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        })
+        v.button_box("save_pf", "Save .pf", .Fill, .Fixed(36.0), save_st, lift(move .SavePf))
+    }
+}
+
+/// Scene facts (only rows the engine actually reported).
+priv fn scene_card<Msg>(s: PreviewState, mut v: ui.View<Msg>) {
+    preview_inspector_card(mut v, "scene_card", "SCENE") { mut v =>
+        if s.scene_name != "" { kv(mut v, "scene_name", "scene", s.scene_name) }
+        if s.has_image { kv(mut v, "scene_res", "resolution", "${s.image_w}x${s.image_h}") }
+        kv(mut v, "scene_seed", "seed", "${s.seed}")
+        if s.backend_used != "" { kv(mut v, "scene_backend", "backend", s.backend_used) }
+        if s.compile_label != "" { kv(mut v, "scene_compile", "compile", s.compile_label) }
+        if s.timing_label != "" { kv(mut v, "scene_render", "render", s.timing_label) }
+    }
+}
+
+// ---- entry point --------------------------------------------------------------
+
+/// The whole inspector column at `width` pt (340-450 per 07 §6.1; the
+/// integrator owns the splitter). Preview card stays fixed on top; the
+/// parameter/palette/profile/export/scene stack scrolls under it, as in
+/// the shipped Rune inspector.
+pub fn draw<Msg: std.Clone>(
+    s: PreviewState, width: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+) {
+    let inner = width - 24.0
+    let root_st = v.style(ui.Style { bg: .Some(preview_col(PREVIEW_BG_APP)), pad: ui.Insets.all(12.0) })
+    v.col("inspector", ui.Box { w: .Fixed(width), h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        preview_card(s.clone(), inner, mut v, lift)
+        v.scroll("inspector_scroll", ui.Box { h: .Fill }) { mut v =>
+            v.col("sections", ui.Box { gap: 12.0 }) { mut v =>
+                params_card(s.clone(), inner, mut v, lift)
+                palette_card(s.clone(), inner, mut v, lift)
+                profile_card(s.clone(), inner, mut v, lift)
+                export_row(s.clone(), inner, mut v, lift)
+                scene_card(s, mut v)
+            }
+        }
+    }
+}

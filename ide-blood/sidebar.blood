@@ -1,0 +1,486 @@
+/// PrismForge IDE in Blood — explorer / outline / libraries sidebar
+/// (seat W2-06).
+///
+/// Port of the Rune IDE sidebar (`src/ide_rune/view.rs`: `sidebar`,
+/// `sidebar_row`, `outline_and_libraries`) to `pkg/ui`, following
+/// blood-work 02 (Blood `pkg/ui` API), 04 (Rune IDE inventory) and 14
+/// (Blood IDE architecture: `view/*` is pure — reads state, emits
+/// nodes and messages, never mutates, never does I/O).
+///
+/// Contract with the owner (root view + update):
+/// - The owner flattens the project tree into `SidebarState.files`
+///   (visible rows only, in display order; Rune scans `.pf` files at
+///   depth <= 2, cap 200 — the flattening/expansion bookkeeping stays
+///   in state, this view only renders rows). `recent` and `examples`
+///   are likewise pre-digested; `outline` comes from the engine's
+///   `analyze` result for the active tab (scene/fn/param/layer/
+///   palette declarations with byte offsets, as in Rune's
+///   `outline_symbols`).
+/// - `draw_sidebar` is generic over the root `Msg`: every interaction
+///   leaves as a `SidebarMsg` handed to the owner's `send` mapper, so
+///   the root wraps it (e.g. `|move m| .Sidebar(move m)`) without this
+///   file knowing the root message type.
+/// - Headless keys keep the Rune contract (04 §9.3): example rows are
+///   keyed `example-<name>`; file rows `file-<path>`, outline rows
+///   `outline-<offset>`, library cells `lib-<namespace>`.
+///
+/// Deliberate deviations from Rune, and why:
+/// - No SF-Symbol icons: `ui.icon` symbols are a macOS surface and the
+///   Rune icons are hand-drawn SVG paths with no Blood equivalent yet.
+///   Rows carry a small mono letter chip instead (pf / fn / sc / …),
+///   coloured with the same per-kind palette as Rune. No emoji.
+/// - Display caps are higher than Rune's (11 files / 7 outline rows)
+///   because this sidebar is a real `v.scroll` column: 120 tree rows,
+///   16 outline rows, then a "+ N more" line. Nothing is hidden
+///   silently.
+/// - No `col_rev` memo yet: its `rev` must cover every input including
+///   the messages rows send (02 §10); add it once the owner maintains
+///   a sidebar revision counter. Plain rebuild is correct first.
+/// - No context menus: desktop Blood delivers the left mouse button
+///   only (02 §6), same constraint as the architecture doc records.
+///   Row actions are left-click / keyboard activation via
+///   `button_box`, which is also what makes rows focusable.
+namespace ide_blood
+
+/// Mode, outline rows and accent reuse the shared state types
+/// (`Sidebar`, `OutlineSymbol`, `Accent` in state.blood) and colours
+/// come from `ide_blood.theme` — this file adds only the row shapes
+/// the tree/examples lists need.
+///
+/// One visible explorer-tree row, pre-flattened by the owner.
+/// `depth` is the indent level (0 = project root), `detail` is the
+/// right-aligned faint text ("" for none), `dirty` draws the amber
+/// unsaved dot for the tab backing this file.
+pub struct SidebarEntry {
+    pub path: str
+    pub name: str
+    pub detail: str = ""
+    pub depth: u64 = 0
+    pub is_dir: bool = false
+    pub expanded: bool = false
+    pub active: bool = false
+    pub dirty: bool = false
+}
+
+/// One embedded-example row (Examples mode). `name` is the example id
+/// without extension, e.g. "nebula" — the row label adds ".pf".
+pub struct SidebarExample {
+    pub name: str
+    pub active: bool = false
+}
+
+/// Everything the sidebar renders, assembled by the root view from
+/// `IdeState` (chrome.sidebar / chrome.sidebar_w / chrome.accent,
+/// project, active tab outline). This view only reads it.
+pub struct SidebarState {
+    pub mode: ide_blood.state.Sidebar = .Explorer
+    pub width: f32 = 252.0
+    pub accent: ide_blood.state.Accent = .Violet
+    pub project_name: str = "PrismForge"
+    pub active_title: str = ""
+    pub files: Vec<SidebarEntry>
+    pub recent: Vec<SidebarEntry>
+    pub examples: Vec<SidebarExample>
+    pub outline: Vec<ide_blood.state.OutlineSymbol>
+    pub library: str = ""
+}
+
+/// Every sidebar interaction. The owner applies these in `update`:
+/// open/toggle files, jump the editor to an outline offset, set the
+/// status line for a stdlib namespace, header actions.
+pub enum SidebarMsg {
+    NewScene
+    OpenFileDialog
+    Save
+    OpenFile(str)
+    ToggleDir(str)
+    OpenRecent(str)
+    OpenExample(str)
+    GotoOffset(u64)
+    Library(str)
+}
+
+/// Real PrismScript stdlib namespaces (`compiler::types::
+/// STDLIB_NAMESPACES`), two compact columns as in Rune.
+priv const STDLIB_NAMESPACES: [str; 8] = [
+    "math", "vector", "color", "noise",
+    "sdf", "geometry", "sampling", "animation",
+]
+
+priv const MAX_TREE_ROWS: u64 = 120
+priv const MAX_OUTLINE_ROWS: u64 = 16
+priv const MAX_RECENT_ROWS: u64 = 3
+
+// -- palette: ide_blood.theme tokens, no local hex -------------------
+
+priv fn sb_panel() -> ui.Color { ide_blood.theme.bg_panel() }
+priv fn sb_panel2() -> ui.Color { ide_blood.theme.bg_raised() }
+priv fn sb_line() -> ui.Color { ide_blood.theme.border_strong() }
+priv fn sb_text() -> ui.Color { ide_blood.theme.text_primary() }
+priv fn sb_muted() -> ui.Color { ide_blood.theme.text_secondary() }
+priv fn sb_faint() -> ui.Color { ide_blood.theme.text_muted() }
+priv fn sb_violet() -> ui.Color { ide_blood.theme.accent_violet() }
+priv fn sb_cyan() -> ui.Color { ide_blood.theme.accent_cyan() }
+priv fn sb_pink() -> ui.Color { ide_blood.theme.accent_magenta() }
+priv fn sb_amber() -> ui.Color { ide_blood.theme.accent_amber() }
+priv fn sb_green() -> ui.Color { ide_blood.theme.status_ok() }
+priv fn sb_hover() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.05) }
+
+priv fn sb_alpha(c: ui.Color, a: f32) -> ui.Color {
+    ui.Color { r: c.r, g: c.g, b: c.b, a }
+}
+
+/// Frame-scoped styles, registered once per draw and hoisted out of
+/// the row loops (02 §7: never cache a `StyleId` across frames).
+@derive(Copy) priv struct SidebarStyles {
+    caption: ui.StyleId
+    body: ui.StyleId
+    body_active: ui.StyleId
+    small: ui.StyleId
+    faint: ui.StyleId
+    title: ui.StyleId
+    row: ui.StyleId
+    row_active: ui.StyleId
+    cell: ui.StyleId
+    cell_active: ui.StyleId
+    action: ui.StyleId
+    card: ui.StyleId
+    chip: ui.StyleId
+}
+
+priv fn sidebar_styles<Msg>(mut v: ui.View<Msg>, accent: ui.Color) -> SidebarStyles {
+    let row_base = ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(sb_hover())
+        pressed_bg: .Some(sb_hover()), radius: 8.0
+        pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0u8)
+    }
+    SidebarStyles {
+        caption: v.style(ui.Style { color: .Some(sb_muted()), font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD) })
+        body: v.style(ui.Style { color: .Some(sb_muted()), font: ui.Font.sized(12.5, ui.FACE_REGULAR) })
+        body_active: v.style(ui.Style { color: .Some(sb_text()), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+        small: v.style(ui.Style { color: .Some(sb_faint()), font: ui.Font.sized(11.0, ui.FACE_MEDIUM) })
+        faint: v.style(ui.Style { color: .Some(sb_faint()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+        title: v.style(ui.Style { color: .Some(sb_text()), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+        row: v.style(row_base)
+        row_active: v.style(ui.Style {
+            bg: .Some(sb_alpha(accent, 0.24)), hover_bg: .Some(sb_alpha(accent, 0.30))
+            pressed_bg: .Some(sb_alpha(accent, 0.30))
+            border: .Some(sb_alpha(accent, 0.45)), border_w: 1.0
+            radius: 8.0, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0u8)
+        })
+        cell: v.style(ui.Style {
+            bg: .Some(sb_alpha(sb_panel2(), 0.6)), hover_bg: .Some(sb_hover())
+            pressed_bg: .Some(sb_hover()), radius: 8.0
+            pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0u8)
+        })
+        cell_active: v.style(ui.Style {
+            bg: .Some(sb_alpha(accent, 0.24)), hover_bg: .Some(sb_alpha(accent, 0.30))
+            pressed_bg: .Some(sb_alpha(accent, 0.30))
+            border: .Some(sb_alpha(accent, 0.45)), border_w: 1.0
+            radius: 8.0, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0u8)
+        })
+        action: v.style(ui.Style {
+            bg: .Some(sb_panel2()), hover_bg: .Some(sb_hover())
+            pressed_bg: .Some(sb_hover())
+            border: .Some(sb_line()), border_w: 1.0, radius: 8.0
+            pad: ui.Insets.xy(8.0, 4.0)
+            color: .Some(sb_muted()), font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        })
+        card: v.style(ui.Style {
+            bg: .Some(sb_alpha(sb_panel2(), 0.82))
+            border: .Some(sb_line()), border_w: 1.0, radius: 12.0
+            pad: ui.Insets.all(9.0), clip_children: true
+        })
+        chip: v.style(ui.Style {
+            bg: .Some(sb_alpha(sb_panel2(), 0.9)), radius: 5.0
+            pad: ui.Insets.xy(4.0, 1.0)
+        })
+    }
+}
+
+priv fn shown_count(total: u64, cap: u64) -> u64 {
+    if total < cap { total } else { cap }
+}
+
+/// Chip letters + colour per outline kind. `kind` is the engine's
+/// declaration string (scene/fn/param/layer/palette, Rune
+/// `outline_symbols`); unknown kinds fall back to the param chip,
+/// exactly as Rune's `_` arm did. Colours: fn cyan, scene violet,
+/// layer amber, palette pink, param green.
+priv fn outline_chip(kind: str) -> (str, ui.Color) {
+    if kind == "scene" { ("sc", sb_violet()) }
+    else if kind == "fn" { ("fn", sb_cyan()) }
+    else if kind == "layer" { ("ly", sb_amber()) }
+    else if kind == "palette" { ("pa", sb_pink()) }
+    else { ("pr", sb_green()) }
+}
+
+/// Small mono letter chip standing in for the Rune SVG icon.
+priv fn sidebar_chip<Msg>(mut v: ui.View<Msg>, st: SidebarStyles, letters: str, color: ui.Color) {
+    let text_st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(9.5, ui.FACE_MONO) })
+    v.row("chip", ui.Box { style: st.chip, w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+        v.text("t", letters, text_st)
+    }
+}
+
+/// One clickable row: invisible `button_box` hit layer (hover,
+/// pressed, keyboard focus, a11y label) under a decorative visual
+/// row — the motion-lab disclosure pattern. `flags` is the a11y
+/// state (selected / expanded) described on the button.
+priv fn row_shell<Msg>(
+    mut v: ui.View<Msg>, st: SidebarStyles, key: str, label: str,
+    active: bool, flags: u8, move msg: Msg, body: |mut ui.View<Msg>| -> (),
+) {
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("action", label, .Fill, .Fill, if active { st.row_active } else { st.row }, move msg)
+        v.describe(flags, "")
+        v.row("vis", ui.Box {
+            w: .Fill, h: .Hug, gap: 8.0, align: .Center
+            style: v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0) })
+        }) { mut v =>
+            v.decorative()
+            body(mut v)
+        }
+    }
+}
+
+priv fn sel_flags(selected: bool) -> u8 {
+    if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+}
+
+/// Section caption with an optional right-aligned faint note.
+priv fn section_head<Msg>(mut v: ui.View<Msg>, st: SidebarStyles, key: str, title: str, note: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.text("t", title, st.caption)
+        v.space()
+        if note.len() > 0 { v.text("n", note, st.small) }
+    }
+}
+
+// -- explorer tree ----------------------------------------------------
+
+priv fn explorer_row<Msg>(
+    mut v: ui.View<Msg>, st: SidebarStyles, e: SidebarEntry,
+    send: |move SidebarMsg| -> Msg,
+) {
+    let label = if e.is_dir { "Folder ${e.name}" } else { "Open ${e.name}" }
+    let flags = if e.is_dir {
+        if e.expanded { ui.EXPANDED } else { 0u8 }
+    } else {
+        sel_flags(e.active)
+    }
+    let msg = if e.is_dir { send(move .ToggleDir(e.path.clone())) } else { send(move .OpenFile(e.path.clone())) }
+    row_shell(mut v, st, "file-${e.path}", label, e.active, flags, move msg) { mut v =>
+        if e.depth > 0 { v.spacer("indent", .Fixed(e.depth.to_f32() * 14.0), .Fixed(1.0)) }
+        if e.is_dir {
+            sidebar_chip(mut v, st, if e.expanded { "v" } else { ">" }, sb_faint())
+            sidebar_chip(mut v, st, "dir", sb_violet())
+        } else {
+            sidebar_chip(mut v, st, "pf", if e.active { sb_cyan() } else { sb_faint() })
+        }
+        v.text_box("name", e.name, .Fill, .Fixed(18.0), if e.active { st.body_active } else { st.body })
+        if e.dirty {
+            v.rect("dirty", ui.Box {
+                w: .Fixed(6.0), h: .Fixed(6.0)
+                style: v.style(ui.Style { bg: .Some(sb_amber()), radius: 3.0 })
+            })
+        }
+        if e.detail.len() > 0 { v.text("detail", e.detail, st.small) }
+    }
+}
+
+priv fn explorer_body<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
+    send: |move SidebarMsg| -> Msg,
+) {
+    // Project card (Rune: prism mark + project name + active title).
+    v.row("project", ui.Box { style: st.card, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+        sidebar_chip(mut v, st, "pf", sb_violet())
+        v.col("names", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text_box("project_name", s.project_name, .Fill, .Fixed(17.0), st.title)
+            if s.active_title.len() > 0 {
+                v.text_box("active_title", s.active_title, .Fill, .Fixed(15.0), st.faint)
+            }
+        }
+    }
+    v.spacer("gap1", .Fill, .Fixed(4.0))
+    section_head(mut v, st, "files_head", "EXPLORER", "${s.files.len()} files")
+    if s.files.len() == 0 {
+        v.text("empty", "No .pf files under the working directory. Open a file or pick an example.", st.faint)
+    }
+    let shown = shown_count(s.files.len(), MAX_TREE_ROWS)
+    for i in 0..shown {
+        explorer_row(mut v, st, s.files[i], send)
+    }
+    if s.files.len() > shown {
+        v.text("more", "+ ${s.files.len() - shown} more files", st.small)
+    }
+    if s.recent.len() > 0 {
+        v.spacer("gap2", .Fill, .Fixed(4.0))
+        section_head(mut v, st, "recent_head", "RECENT", "")
+        let recent_shown = shown_count(s.recent.len(), MAX_RECENT_ROWS)
+        for i in 0..recent_shown {
+            let e = s.recent[i]
+            row_shell(mut v, st, "recent-${e.path}", "Open recent ${e.name}", false, sel_flags(false), send(move .OpenRecent(e.path.clone()))) { mut v =>
+                sidebar_chip(mut v, st, "pf", sb_faint())
+                v.text_box("name", e.name, .Fill, .Fixed(18.0), st.body)
+                if e.detail.len() > 0 { v.text("detail", e.detail, st.small) }
+            }
+        }
+    }
+}
+
+// -- examples ---------------------------------------------------------
+
+priv fn examples_body<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
+    send: |move SidebarMsg| -> Msg,
+) {
+    section_head(mut v, st, "examples_head", "EXAMPLES", "${s.examples.len()}")
+    if s.examples.len() == 0 {
+        v.text("empty", "No embedded examples.", st.faint)
+    }
+    for i in 0..s.examples.len() {
+        let ex = s.examples[i]
+        row_shell(mut v, st, "example-${ex.name}", "Open example ${ex.name}.pf", ex.active, sel_flags(ex.active), send(move .OpenExample(ex.name.clone()))) { mut v =>
+            sidebar_chip(mut v, st, "pf", if ex.active { sb_cyan() } else { sb_faint() })
+            v.text_box("name", "${ex.name}.pf", .Fill, .Fixed(18.0), if ex.active { st.body_active } else { st.body })
+        }
+    }
+}
+
+// -- outline ----------------------------------------------------------
+
+priv fn outline_section<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
+    send: |move SidebarMsg| -> Msg,
+) {
+    v.spacer("gap_outline", .Fill, .Fixed(6.0))
+    section_head(mut v, st, "outline_head", "OUTLINE", "${s.outline.len()}")
+    if s.outline.len() == 0 {
+        v.text("outline_empty", "No declarations yet.", st.faint)
+    }
+    let shown = shown_count(s.outline.len(), MAX_OUTLINE_ROWS)
+    for i in 0..shown {
+        let sym = s.outline[i]
+        let (letters, color) = outline_chip(sym.kind)
+        row_shell(mut v, st, "outline-${sym.offset}", "Outline ${sym.name}, ${sym.kind} — jump to declaration", false, sel_flags(false), send(move .GotoOffset(sym.offset))) { mut v =>
+            sidebar_chip(mut v, st, letters, color)
+            v.text_box("name", sym.name, .Fill, .Fixed(18.0), st.body)
+            v.text("kind", sym.kind, st.small)
+        }
+    }
+    if s.outline.len() > shown {
+        v.text("outline_more", "+ ${s.outline.len() - shown} more declarations", st.small)
+    }
+}
+
+// -- libraries --------------------------------------------------------
+
+priv fn library_cell<Msg>(
+    mut v: ui.View<Msg>, st: SidebarStyles, ns: str, selected: bool,
+    send: |move SidebarMsg| -> Msg,
+) {
+    v.stack("lib-${ns}", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.button_box("action", "stdlib namespace ${ns}", .Fill, .Fill, if selected { st.cell_active } else { st.cell }, send(move .Library(ns.clone())))
+        v.describe(sel_flags(selected), "${ns}.* — qualified builtin access, no import needed")
+        v.row("vis", ui.Box {
+            w: .Fill, h: .Hug, gap: 6.0, align: .Center
+            style: v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0) })
+        }) { mut v =>
+            v.decorative()
+            sidebar_chip(mut v, st, "ns", sb_violet())
+            v.text_box("name", ns, .Fill, .Fixed(16.0), st.body)
+        }
+    }
+}
+
+priv fn libraries_section<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
+    send: |move SidebarMsg| -> Msg,
+) {
+    v.spacer("gap_libraries", .Fill, .Fixed(6.0))
+    section_head(mut v, st, "libraries_head", "LIBRARIES", "stdlib")
+    // Real stdlib namespaces, two compact columns (Rune chunks(2)).
+    v.col("libraries", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        for pair in 0..4u64 {
+            v.row("lib_row${pair}", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                library_cell(mut v, st, STDLIB_NAMESPACES[pair * 2], s.library == STDLIB_NAMESPACES[pair * 2], send)
+                library_cell(mut v, st, STDLIB_NAMESPACES[pair * 2 + 1], s.library == STDLIB_NAMESPACES[pair * 2 + 1], send)
+            }
+        }
+    }
+}
+
+// -- root -------------------------------------------------------------
+
+/// Draw the whole sidebar at `s.width`: header (mode caption +
+/// New/Open/Save), then a scroll column with the explorer tree or
+/// examples list, the outline, and the libraries grid. Outline and
+/// libraries show in both modes, as in Rune.
+pub fn draw_sidebar<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>,
+    send: |move SidebarMsg| -> Msg,
+) {
+    let st = sidebar_styles(mut v, ide_blood.theme.accent_color(s.accent))
+    let panel = v.style(ui.Style { bg: .Some(sb_panel()) })
+    let divider = v.style(ui.Style { bg: .Some(sb_line()) })
+    v.row("sidebar", ui.Box { w: .Fixed(s.width), h: .Fill, gap: 0.0 }) { mut v =>
+        v.col("sidebar_body", ui.Box { style: panel, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.row("sidebar_head", ui.Box {
+                w: .Fill, h: .Hug, gap: 6.0, align: .Center
+                style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
+            }) { mut v =>
+                v.text("mode", if s.mode == .Explorer { "EXPLORER" } else { "EXAMPLES" }, st.caption)
+                v.space()
+                v.button_styled("new_scene", "New", st.action, send(move .NewScene))
+                v.button_styled("open_file", "Open", st.action, send(move .OpenFileDialog))
+                v.button_styled("save", "Save", st.action, send(move .Save))
+            }
+            v.scroll("sidebar_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("sidebar_list", ui.Box {
+                    w: .Fill, h: .Hug, gap: 3.0
+                    style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
+                }) { mut v =>
+                    if s.mode == .Explorer {
+                        explorer_body(s, mut v, st, send)
+                    } else {
+                        examples_body(s, mut v, st, send)
+                    }
+                    outline_section(s, mut v, st, send)
+                    libraries_section(s, mut v, st, send)
+                }
+            }
+        }
+        v.rect("sidebar_divider", ui.Box { style: divider, w: .Fixed(1.0), h: .Fill })
+    }
+}
+
+test "sidebar: outline chips match Rune kind strings" {
+    let (scene, _) = outline_chip("scene")
+    let (func, _) = outline_chip("fn")
+    let (param, _) = outline_chip("param")
+    let (layer, _) = outline_chip("layer")
+    let (palette, _) = outline_chip("palette")
+    let (unknown, _) = outline_chip("unknown")
+    assert scene == "sc"
+    assert func == "fn"
+    assert param == "pr"
+    assert layer == "ly"
+    assert palette == "pa"
+    assert unknown == "pr"
+}
+
+test "sidebar: display caps never hide silently" {
+    assert shown_count(0, MAX_TREE_ROWS) == 0
+    assert shown_count(11, MAX_TREE_ROWS) == 11
+    assert shown_count(200, MAX_TREE_ROWS) == MAX_TREE_ROWS
+    assert shown_count(7, MAX_OUTLINE_ROWS) == 7
+    assert shown_count(64, MAX_OUTLINE_ROWS) == MAX_OUTLINE_ROWS
+}
+
+test "sidebar: stdlib namespaces are the real eight" {
+    assert STDLIB_NAMESPACES[0] == "math"
+    assert STDLIB_NAMESPACES[3] == "noise"
+    assert STDLIB_NAMESPACES[7] == "animation"
+}

@@ -1,0 +1,304 @@
+/// PrismForge IDE (Blood) — command palette overlay (seat W2-08).
+///
+/// Scrim + centred card (top ~12%, `theme.PALETTE_W`, radius 16,
+/// prism-gradient frame), search field, filtered command list with
+/// shortcut chips, footer hints. Design: `prismforge-blood-work/
+/// 07-design-tokens.md` §6.4 via `ide_blood.theme` (no local hex);
+/// `pkg/ui` surface per `02-blood-ui-api.md` (overlay `Style`, `v.field`,
+/// `v.key`, `v.scroll`, `v.on_click`).
+///
+/// State/messages are the shared ones from `state.blood` (seat W2-10):
+/// `Palette { open, query, selected }` and `PaletteMsg`
+/// (`Open | Close | SetQuery(str) | Move(i64) | Run(str)`), already wired
+/// into `Msg.Palette` / `update`. Command titles/hints mirror the Rune IDE
+/// (`src/ide_rune/mod.rs` COMMANDS); ids match `state.blood`'s
+/// `run_command` (`go-generators`, `go-script`, `export-image`,
+/// `play-pause`, plus its `quit`), so every row runs a handled id —
+/// file/example/new/open/save ids still land on its status seam until
+/// doc/commands.blood exists.
+///
+/// Integration: draw last in the root container so the overlay sits above
+/// the chrome —
+///   `v.scope("palette", |move m: PaletteMsg| -> Msg { .Palette(move m) },
+///       |mut v| palette_view(s.palette, mut v))`
+/// Ctrl+P (chrome seat) sends `PaletteMsg.Open`; autofocus of the search
+/// field still needs `cmds.focus(<scoped ui.Id>)` once a live frame
+/// confirms the id path. `Move` has no wrap in `update` (selected clamps
+/// at 0 below, unbounded above), so this view clamps the highlighted row
+/// and the Enter target to the last filtered match.
+namespace ide_blood
+
+/// One palette entry: stable `id` (handled by `state.blood`'s
+/// `run_command`), display `title`, shortcut `hint` ("" = no chip).
+@derive(Eq, Show)
+pub struct PaletteCommand {
+    pub id: str
+    pub title: str
+    pub hint: str = ""
+}
+
+/// The command set, in Rune IDE order (+ Quit). Filtering preserves order.
+pub const PALETTE_COMMANDS: [PaletteCommand; 23] = [
+    PaletteCommand { id: "render", title: "Compile & Render Preview", hint: "Ctrl+Enter" },
+    PaletteCommand { id: "new", title: "New Scene", hint: "Ctrl+N" },
+    PaletteCommand { id: "open", title: "Open File…", hint: "Ctrl+O" },
+    PaletteCommand { id: "save", title: "Save", hint: "Ctrl+S" },
+    PaletteCommand { id: "save-as", title: "Save As…", hint: "Ctrl+Shift+S" },
+    PaletteCommand { id: "format", title: "Format Document", hint: "Shift+Alt+F" },
+    PaletteCommand { id: "find", title: "Find & Replace", hint: "Ctrl+F" },
+    PaletteCommand { id: "go-generators", title: "Go to Generator Browser", hint: "Ctrl+2" },
+    PaletteCommand { id: "go-script", title: "Go to Script Workspace", hint: "Ctrl+1" },
+    PaletteCommand { id: "problems", title: "Show Problems Panel" },
+    PaletteCommand { id: "ir", title: "Show IR & Bytecode Panel" },
+    PaletteCommand { id: "profile", title: "Show Profile Panel" },
+    PaletteCommand { id: "export-panel", title: "Show Export Panel", hint: "Ctrl+E" },
+    PaletteCommand { id: "export-image", title: "Export Image Now" },
+    PaletteCommand { id: "export-sequence", title: "Export Animation Sequence" },
+    PaletteCommand { id: "play-pause", title: "Play / Pause Animation", hint: "Ctrl+Space in timeline" },
+    PaletteCommand { id: "settings", title: "Settings…" },
+    PaletteCommand { id: "example-warp", title: "Open Example: Warped Marble" },
+    PaletteCommand { id: "example-animation", title: "Open Example: Animation" },
+    PaletteCommand { id: "example-nebula", title: "Open Example: Nebula" },
+    PaletteCommand { id: "mcp-start", title: "Start MCP Server (127.0.0.1:8765)" },
+    PaletteCommand { id: "mcp-stop", title: "Stop MCP Server" },
+    PaletteCommand { id: "quit", title: "Quit PrismForge" },
+]
+
+/// ASCII case-insensitive substring test (query bytes vs title/id bytes).
+priv fn contains_ignore_ascii_case(text: str, query: str) -> bool {
+    if query == "" { return true }
+    if text.len() < query.len() { return false }
+    for start in 0..(text.len() - query.len() + 1) {
+        let hit = true
+        for k in 0..query.len() {
+            if std.text.ascii_lower(text.byte(start + k)) != std.text.ascii_lower(query.byte(k)) {
+                hit = false
+                break
+            }
+        }
+        if hit { return true }
+    }
+    false
+}
+
+/// A command matches when the query appears in its title or its id,
+/// so "mcp", "export" and "render" all find their rows.
+pub fn palette_matches(cmd: PaletteCommand, query: str) -> bool {
+    contains_ignore_ascii_case(cmd.title, query) || contains_ignore_ascii_case(cmd.id, query)
+}
+
+pub fn palette_match_count(query: str) -> u64 {
+    let n: u64 = 0
+    for cmd in PALETTE_COMMANDS {
+        if palette_matches(cmd, query) { n += 1 }
+    }
+    n
+}
+
+/// The highlighted command for `query`/`selected`, clamped to the last
+/// match (`update` lets `selected` run past the filtered list).
+pub fn palette_selected(query: str, selected: u64) -> Option<PaletteCommand> {
+    let count = palette_match_count(query)
+    if count == 0 { return .None }
+    let want = if selected < count { selected } else { count - 1 }
+    let seen: u64 = 0
+    for cmd in PALETTE_COMMANDS {
+        if palette_matches(cmd, query) {
+            if seen == want { return .Some(cmd.clone()) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+priv const PALETTE_MAX_ROWS: u64 = 9
+
+priv fn kbd_chip(mut v: ui.View<ide_blood.state.PaletteMsg>, key: str, keys: str, on_gradient: bool) {
+    let chip = v.style(ui.Style {
+        bg: .Some(if on_gradient { ide_blood.theme.color_alpha(ide_blood.theme.BG_PANEL, 0.35) } else { ide_blood.theme.bg_panel() })
+        border_w: 1.0
+        border: .Some(if on_gradient {
+            ide_blood.theme.color_alpha(ide_blood.theme.TEXT_ON_GRADIENT, 0.35)
+        } else {
+            ide_blood.theme.border_hairline()
+        })
+        radius: 6.0
+        pad: ui.Insets.xy(7.0, 2.0)
+    })
+    let text = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MONO)
+        color: .Some(if on_gradient { ide_blood.theme.text_on_gradient() } else { ide_blood.theme.text_muted() })
+    })
+    v.row(key, ui.Box { style: chip, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.text("keys", keys, text)
+    }
+}
+
+priv fn command_row(mut v: ui.View<ide_blood.state.PaletteMsg>, cmd: PaletteCommand, ordinal: u64, selected: bool) {
+    let row_style = v.style(ui.Style {
+        radius: 9.0
+        pad: ui.Insets.xy(12.0, 0.0)
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ide_blood.theme.bg_raised())
+        gradient: if selected { .Some(ide_blood.theme.prism_gradient()) } else { .None }
+    })
+    let title = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if selected { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        color: .Some(if selected { ide_blood.theme.text_on_gradient() } else { ide_blood.theme.text_primary() })
+    })
+    let mark = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(if selected { ide_blood.theme.text_on_gradient() } else { ide_blood.theme.text_faint() })
+    })
+    v.row_at("cmd", ordinal, ui.Box {
+        style: row_style, h: .Fixed(ide_blood.theme.ROW_H_PALETTE), gap: 10.0, align: .Center
+    }) { mut v =>
+        v.on_click(.Run(cmd.id.clone()))
+        v.text("mark", "›", mark)
+        v.text("title", cmd.title, title)
+        v.space()
+        if cmd.hint != "" { kbd_chip(mut v, "hint", cmd.hint, selected) }
+    }
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, cmd.title)
+}
+
+/// Draws the palette overlay; emits nothing when closed.
+pub fn palette_view(s: ide_blood.state.Palette, mut v: ui.View<ide_blood.state.PaletteMsg>) {
+    if !s.open { return }
+    let vp = v.vp()
+    let panel_w = if vp.w - 32.0 < ide_blood.theme.PALETTE_W { vp.w - 32.0 } else { ide_blood.theme.PALETTE_W }
+    let count = palette_match_count(s.query)
+    let highlighted = if count == 0 || s.selected < count { s.selected } else { count - 1 }
+    let rows = if count < PALETTE_MAX_ROWS { count } else { PALETTE_MAX_ROWS }
+    let list_h = (if rows == 0 { 1 } else { rows }).to_f32() * ide_blood.theme.ROW_H_PALETTE
+
+    let scrim = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ide_blood.theme.scrim())
+    })
+    // Gradient frame: 1.5pt of prism showing around the panel.
+    let frame = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        gradient: .Some(ide_blood.theme.prism_gradient())
+        radius: 16.0
+        pad: ui.Insets.all(1.5)
+        fade_enter: true
+        enter_dy: 6.0
+    })
+    let panel = v.style(ui.Style {
+        bg: .Some(ide_blood.theme.bg_panel())
+        radius: 14.5
+        clip_children: true
+    })
+    let field_style = v.style(ui.Style {
+        bg: .Some(ide_blood.theme.bg_input())
+        border_w: 1.0
+        border: .Some(ide_blood.theme.border_strong())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 0.0)
+        color: .Some(ide_blood.theme.text_primary())
+        caret_ink: .Some(ide_blood.theme.accent_cyan())
+    })
+    let hairline = v.style(ui.Style { gradient: .Some(ide_blood.theme.prism_gradient()) })
+    let footer = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(ide_blood.theme.text_muted())
+        pad: ui.Insets.xy(14.0, 9.0)
+    })
+    let empty = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(ide_blood.theme.text_muted())
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+
+    v.stack("command_palette", ui.Box { style: scrim, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Close)
+        v.decorative()
+        v.col("place", ui.Box.fill()) { mut v =>
+            v.spacer("top", .Fixed(0.0), .Fixed(vp.h * ide_blood.theme.PALETTE_TOP_FRAC))
+            v.row("centre", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed(0.0))
+                v.col("frame", ui.Box { style: frame, w: .Fixed(panel_w), h: .Hug }) { mut v =>
+                    v.col("panel", ui.Box { style: panel, h: .Hug }) { mut v =>
+                        v.describe_dialog()
+                        v.key(.Escape, ui.Mods {}, .Close)
+                        v.key(.Down, ui.Mods {}, .Move(1))
+                        v.key(.Up, ui.Mods {}, .Move(-1))
+                        if palette_selected(s.query, s.selected) is .Some(cmd) {
+                            v.key(.Enter, ui.Mods {}, .Run(cmd.id.clone()))
+                        }
+                        v.row("search", ui.Box {
+                            h: .Hug, gap: 10.0, align: .Center
+                            style: v.style(ui.Style { pad: ui.Insets.all(13.0) })
+                        }) { mut v =>
+                            v.field("query", "Type a command…", s.query,
+                                ui.FieldSpec {
+                                    w: .Fill, h: .Fixed(36.0)
+                                    font: .Some(ui.Font.sized(15.0, ui.FACE_REGULAR))
+                                    style: field_style
+                                },
+                                |move text| .SetQuery(move text))
+                            kbd_chip(mut v, "open_hint", "Ctrl P", false)
+                        }
+                        v.rect("prism_hairline", ui.Box { style: hairline, h: .Fixed(2.0) })
+                        if count == 0 {
+                            v.row("empty", ui.Box { h: .Fixed(ide_blood.theme.ROW_H_PALETTE), align: .Center }) { mut v =>
+                                v.text("empty_text", "No commands match “${s.query}”", empty)
+                            }
+                        } else {
+                            v.scroll("commands", ui.Box {
+                                h: .Fixed(list_h), gap: 2.0
+                                style: v.style(ui.Style { pad: ui.Insets.all(6.0) })
+                            }) { mut v =>
+                                let ordinal: u64 = 0
+                                for cmd in PALETTE_COMMANDS {
+                                    if palette_matches(cmd, s.query) {
+                                        command_row(mut v, cmd, ordinal, ordinal == highlighted)
+                                        ordinal += 1
+                                    }
+                                }
+                            }
+                        }
+                        v.row("footer", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                            v.text("hints", "↑↓ navigate · Enter run · Esc close", footer)
+                            v.space()
+                            v.text("count", "${count} commands", footer)
+                        }
+                    }
+                }
+                v.spacer("right", .Fill, .Fixed(0.0))
+            }
+            v.spacer("bottom", .Fixed(0.0), .Fill)
+        }
+    }
+}
+
+test "palette: empty query matches every command" {
+    assert palette_match_count("") == 23
+}
+
+test "palette: filter is substring, case-insensitive, title or id" {
+    assert palette_match_count("export") == 3
+    assert palette_match_count("EXPORT") == 3
+    assert palette_match_count("mcp") == 2
+    assert palette_match_count("go-") == 2
+    assert palette_match_count("zzz") == 0
+}
+
+test "palette: selected clamps past the filtered list" {
+    let first = palette_selected("", 0)
+    assert match first { .Some(cmd) => cmd.id == "render", .None => false }
+    let clamped = palette_selected("export", 99)
+    assert match clamped { .Some(cmd) => cmd.id == "export-sequence", .None => false }
+    assert palette_selected("zzz", 0) is .None
+}
+
+test "palette: every command has an id and a title" {
+    for cmd in PALETTE_COMMANDS {
+        assert cmd.id != ""
+        assert cmd.title != ""
+    }
+}

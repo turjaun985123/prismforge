@@ -1,0 +1,630 @@
+name: CI Compare (Rune IDE vs Blood IDE, measurement not a gate)
+
+# Seat W2-12. Method: prismforge-blood-work/08-compare-methodology.md,
+# 12-rune-measure.md, 13-blood-measure.md, 06-ci-inventory.md.
+# ONE job, ONE runner, both variants interleaved A/B/A/B (08 s1.1-1.2):
+# a matrix would measure GitHub's fleet, not Rune vs Blood.
+# NO rust-cache / actions/cache anywhere: caches fake compile-time wins (08 s1.5).
+# Fetch is timed separately and excluded from compile time (08 s1.6, 12 s0.4, 13 s2).
+# Report-only (06 s5.7): red only if a build or a --version/--smoke exit fails,
+# never because one side is slower. Parity gaps are labelled not_comparable.
+# Blood is NOT a Cargo feature: it is the Blood-language toolchain building
+# ide-blood/ (entry ide_blood.main, toolchain pinned in ide-blood/package.blood);
+# 13 s2 supersedes 08's Cargo-feature skeleton for the Blood side.
+
+on:
+  push:
+    # Same branch set as ci-blood.yml: blood-port until the port
+    # merges to main, then drop it (06 s1 branch trap).
+    branches: [main, blood-port]
+    paths:
+      # Rune side mirrors ci-ide.yml (the binary links the whole
+      # crate, not just src/ide_rune); Blood side is ide-blood/**.
+      - "src/ide_rune/**"
+      - "src/mcp.rs"
+      - "tests/mcp_integration.rs"
+      - "src/bin/prismforge-ide.rs"
+      - "src/lib.rs"
+      - "src/script.rs"
+      - "src/compiler/**"
+      - "src/engine.rs"
+      - "src/color.rs"
+      - "src/export.rs"
+      - "examples/**"
+      - "ide/**"
+      - "ide-blood/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-compare.yml"
+      # wgpu-native/Blood pins are mirrored from ci-blood.yml;
+      # a pin bump there alone must re-run the comparison.
+      - ".github/workflows/ci-blood.yml"
+  workflow_dispatch:
+    inputs:
+      cold_repeats:
+        description: "Cold compile repeats per variant, interleaved (1-3)"
+        default: "3"
+      warm_repeats:
+        description: "Warm noop / touch-IDE repeats per variant (1-5)"
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-compare-${{ github.ref }}
+  cancel-in-progress: false # never cancel a measurement mid-run (12 s1, 13 s3)
+
+jobs:
+  compare:
+    name: rune vs blood (compile, size, deps, startup, smoke, RSS, LOC)
+    runs-on: ubuntu-latest # SAME runner for both variants
+    timeout-minutes: 180
+    env:
+      CARGO_TERM_COLOR: never
+      RUSTFLAGS: "" # identical (empty) for both; release profile is shared
+      RUNE_FEATURE: ide-rune
+      RUNE_BIN: prismforge-ide
+      RUNE_REV: d1ead15f3bc5b04f7cc8b942195f633b4c113b1c
+      BLOOD_VERSION: "0.0.19" # must match toolchain pin in ide-blood/package.blood
+      BLOOD_ENTRY: ide_blood.main
+      BLOOD_OFFLINE: "1" # after fetch: missing pin fails, never silently downloads
+      BLOOD_TOOLCHAIN_AUTO: "0"
+      # wgpu-native pin mirrored from ci-blood.yml (bump both together).
+      WGPU_NATIVE_TAG: "v29.0.1.1"
+      WGPU_NATIVE_ASSET: "wgpu-linux-x86_64-release.zip"
+      WGPU_NATIVE_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+      COLD_REPEATS: ${{ inputs.cold_repeats || '1' }}
+      WARM_REPEATS: ${{ inputs.warm_repeats || '3' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record job start + measurement helpers
+        run: |
+          mkdir -p compare-out/logs compare-work
+          date +%s > compare-out/job_start_epoch
+          cat > compare-work/lib.sh <<'EOS'
+          # record <variant> <metric> <round> <value>  -> one JSON line per sample
+          record() {
+            jq -cn --arg v "$1" --arg m "$2" --argjson r "$3" --argjson val "$4" \
+              '{variant:$v, metric:$m, round:$r, value:$val}' >> compare-out/results.jsonl
+          }
+          # parity <id> <rune:pass|fail|not_comparable> <blood:...> <note>
+          parity() {
+            jq -cn --arg id "$1" --arg r "$2" --arg b "$3" --arg n "$4" \
+              '{id:$id, rune:$r, blood:$b, note:$n}' >> compare-out/parity.jsonl
+          }
+          # time_cmd <variant> <metric> <round> <s|ms> -- <cmd...>
+          # Wall time + peak RSS (/usr/bin/time -v) recorded; returns cmd exit code.
+          time_cmd() {
+            local variant=$1 metric=$2 round=$3 unit=$4; shift 4
+            [ "$1" = "--" ] && shift
+            local log="compare-out/logs/${variant}-${metric}-${round}.log"
+            local tfile="compare-out/logs/${variant}-${metric}-${round}.time"
+            local start end rc val rss base
+            start=$(date +%s.%N)
+            /usr/bin/time -v -o "$tfile" "$@" > "$log" 2>&1; rc=$?
+            end=$(date +%s.%N)
+            val=$(python3 -c "import sys; d=float(sys.argv[2])-float(sys.argv[1]); print(round(d*1000,3) if sys.argv[3]=='ms' else round(d,3))" "$start" "$end" "$unit")
+            record "$variant" "$metric" "$round" "$val"
+            rss=$(awk -F': ' '/Maximum resident set size/{print $2}' "$tfile")
+            base=${metric%_s}; base=${base%_ms}
+            [ -n "${rss:-}" ] && record "$variant" "${base}_rss_kib" "$round" "$rss"
+            echo "$variant $metric round=$round value=$val$unit rss_kib=${rss:-?} rc=$rc"
+            return $rc
+          }
+          dir_bytes() { if [ -d "$1" ]; then du -sb "$1" | cut -f1; else echo 0; fi; }
+          EOS
+          # validate repeat counts (dispatch inputs are free text)
+          python3 - <<'PY'
+          import os
+          for k, lo, hi in [("COLD_REPEATS",1,3),("WARM_REPEATS",1,5)]:
+              v = os.environ[k]
+              assert v.isdigit() and lo <= int(v) <= hi, f"{k}={v!r} not in {lo}..{hi}"
+          print("cold_repeats", os.environ["COLD_REPEATS"], "warm_repeats", os.environ["WARM_REPEATS"])
+          PY
+      - uses: dtolnay/rust-toolchain@stable
+        # NOTE: deliberately NO Swatinem/rust-cache here. Ever. (08 s1.5)
+      - name: Install union of system libraries once (neither side charged for the other's)
+        run: |
+          source compare-work/lib.sh
+          start=$(date +%s.%N)
+          sudo apt-get update
+          # Rune runtime libs (ci-ide.yml exact list) + Blood ui dev packages
+          # (13 s1) + GNU time/jq for measurement.
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 \
+            mesa-vulkan-drivers libx11-6 libxcursor1 libxrandr2 libxi6 \
+            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libdbus-1-dev \
+            vulkan-tools pkg-config time jq unzip
+          # Blood ui needs Clang >= 19 (mirrors ci-blood.yml selection).
+          clang_major() { "$1" --version | head -1 | sed -E 's/.*clang version ([0-9]+).*/\1/'; }
+          CLANG=""
+          if command -v clang >/dev/null && [ "$(clang_major clang)" -ge 19 ]; then
+            CLANG=clang
+          else
+            for v in 21 20 19; do
+              if apt-cache show "clang-$v" >/dev/null 2>&1; then
+                sudo apt-get install -y --no-install-recommends "clang-$v"
+                CLANG="clang-$v"; break
+              fi
+            done
+          fi
+          if [ -z "$CLANG" ]; then
+            codename="$(lsb_release -cs)"
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+              | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+            echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-19 main" \
+              | sudo tee /etc/apt/sources.list.d/llvm-19.list >/dev/null
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-19
+            CLANG=clang-19
+          fi
+          echo "CLANG=$CLANG" >> "$GITHUB_ENV"
+          end=$(date +%s.%N)
+          record shared apt_union_s 1 "$(python3 -c "print(round($end-$start,3))")"
+          "$CLANG" --version | head -1
+          test "$(clang_major "$CLANG")" -ge 19
+      - name: Install Blood toolchain + wgpu-native (pinned, SHA-256 verified, timed)
+        run: |
+          source compare-work/lib.sh
+          start=$(date +%s.%N)
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" \
+            -o compare-work/install.sh
+          sh compare-work/install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          end=$(date +%s.%N)
+          record blood install_toolchain_s 1 "$(python3 -c "print(round($end-$start,3))")"
+          record blood install_toolchain_bytes 1 "$(dir_bytes "$HOME/.blood")"
+          "$HOME/.blood/bin/blood" --version | tee compare-out/blood-version.txt
+          grep -q "blood $BLOOD_VERSION" compare-out/blood-version.txt
+          wstart=$(date +%s.%N)
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_NATIVE_TAG/$WGPU_NATIVE_ASSET" \
+            -o "compare-work/$WGPU_NATIVE_ASSET"
+          echo "$WGPU_NATIVE_SHA256  compare-work/$WGPU_NATIVE_ASSET" | sha256sum -c -
+          sudo unzip -o -q "compare-work/$WGPU_NATIVE_ASSET" -d /usr/local
+          sudo ldconfig
+          test -f /usr/local/include/webgpu/webgpu.h
+          test -f /usr/local/lib/libwgpu_native.so
+          wend=$(date +%s.%N)
+          record blood install_wgpu_s 1 "$(python3 -c "print(round($wend-$wstart,3))")"
+          record blood install_wgpu_bytes 1 "$(stat -c%s /usr/local/lib/libwgpu_native.so)"
+          echo "blood_renderer=wgpu-native-$WGPU_NATIVE_TAG" >> compare-out/flags.txt
+          # BLOOD_CC wrapper (Blood clears CPATH; UI_LINUX_HAS_WGPU=1 makes
+          # missing wgpu headers a build error, not silent degradation 13 s1).
+          cat > compare-work/blood-cc <<EOF
+          #!/bin/sh
+          exec $CLANG -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib "\$@"
+          EOF
+          chmod +x compare-work/blood-cc
+          echo "BLOOD_CC=$PWD/compare-work/blood-cc" >> "$GITHUB_ENV"
+          # x86-64-v3 baseline: record, fall back loudly-labelled (13 s6).
+          if grep -qm1 'avx2' /proc/cpuinfo && grep -qm1 'bmi2' /proc/cpuinfo; then
+            echo "blood_cpu=x86-64-v3" >> compare-out/flags.txt
+          else
+            echo "BLOOD_CPU=generic" >> "$GITHUB_ENV"
+            echo "blood_cpu=generic-runner-lacks-v3" >> compare-out/flags.txt
+          fi
+      - name: Environment fingerprint
+        run: |
+          source compare-work/lib.sh
+          { uname -a; lscpu; free -m; df -h .; rustc -vV; cargo -V;
+            $CLANG --version; blood --version; git rev-parse HEAD; } \
+            | tee compare-out/environment.txt
+          python3 - <<'PY'
+          import json, os, platform, subprocess
+          def sh(c): return subprocess.run(c, shell=True, capture_output=True, text=True).stdout.strip()
+          cpu = sh("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2").strip()
+          env = {
+            "runner_os": sh(". /etc/os-release; echo $PRETTY_NAME"),
+            "runner_image": os.environ.get("ImageOS", "ubuntu-latest"),
+            "cpu_model": cpu, "cpu_cores": os.cpu_count(),
+            "ram_mib": int(sh("free -m | awk '/^Mem:/{print $2}'") or 0),
+            "kernel": platform.release(),
+            "rustc": sh("rustc -V"), "cargo": sh("cargo -V"),
+            "clang": sh("$CLANG --version | head -1"),
+            "blood": sh("blood --version"),
+            "disk_free_gib_start": round(int(sh("df -B1 --output=avail . | tail -1") or 0)/2**30, 2),
+          }
+          json.dump(env, open("compare-out/environment.json","w"), indent=2)
+          print(json.dumps(env, indent=2))
+          PY
+          record rune install_toolchain_bytes 1 "$(python3 -c "
+          import os,subprocess
+          t=0
+          for d in [os.path.expanduser('~/.rustup'), os.path.expanduser('~/.cargo')]:
+              if os.path.isdir(d): t+=int(subprocess.run(['du','-sb',d],capture_output=True,text=True).stdout.split()[0])
+          print(t)")"
+      - name: Fetch deps untimed-for-compile (network is not compile time)
+        run: |
+          source compare-work/lib.sh
+          time_cmd rune fetch_s 1 s -- cargo fetch --locked \
+            || echo "rune fetch failed" >> compare-out/failures.txt
+          record rune fetch_bytes 1 "$(python3 -c "
+          import os,subprocess
+          t=0
+          for d in [os.path.expanduser('~/.cargo/registry'), os.path.expanduser('~/.cargo/git')]:
+              if os.path.isdir(d): t+=int(subprocess.run(['du','-sb',d],capture_output=True,text=True).stdout.split()[0])
+          print(t)")"
+          # Blood: fresh copy of ide-blood (builds must not pollute the checkout),
+          # pkg lock resolves the .Blood ui dep + writes package.lock.
+          rm -rf compare-work/blood-src-1
+          cp -r ide-blood compare-work/blood-src-1
+          time_cmd blood fetch_s 1 s -- bash -c \
+            'cd compare-work/blood-src-1 && env -u BLOOD_OFFLINE blood pkg lock' \
+            || echo "blood pkg lock failed" >> compare-out/failures.txt
+          cp compare-work/blood-src-1/package.lock compare-out/blood-package.lock 2>/dev/null || true
+          record blood fetch_bytes 1 "$(dir_bytes "$HOME/.cache/blood")"
+      - name: Cold compile xN interleaved A/B (empty target dir / empty Blood store)
+        run: |
+          source compare-work/lib.sh
+          for round in $(seq 1 "$COLD_REPEATS"); do
+            if [ $((round % 2)) -eq 1 ]; then order="rune blood"; else order="blood rune"; fi
+            for v in $order; do
+              sync # prior variant's writeback is not charged to this build
+              if [ "$v" = rune ]; then
+                export CARGO_TARGET_DIR="$PWD/compare-work/target-rune-$round"
+                rm -rf "$CARGO_TARGET_DIR"
+                if time_cmd rune compile_cold_s "$round" s -- \
+                     cargo build --release --locked --offline \
+                       --features "$RUNE_FEATURE" --bin "$RUNE_BIN"; then
+                  cp "$CARGO_TARGET_DIR/release/$RUNE_BIN" compare-work/bin-rune
+                  record rune output_dir_bytes "$round" "$(dir_bytes "$CARGO_TARGET_DIR")"
+                  record rune output_deps_bytes "$round" "$(dir_bytes "$CARGO_TARGET_DIR/release/deps")"
+                else echo "rune cold build round $round failed" >> compare-out/failures.txt; fi
+              else
+                if [ "$round" -gt 1 ]; then
+                  rm -rf "compare-work/blood-src-$round"
+                  cp -r compare-work/blood-src-1 "compare-work/blood-src-$round"
+                  rm -rf "compare-work/blood-src-$round/.blood"
+                fi
+                rm -rf "compare-work/blood-db-$round"
+                if time_cmd blood compile_cold_s "$round" s -- bash -c \
+                     "cd compare-work/blood-src-$round && BLOOD_DB=$PWD/compare-work/blood-db-$round blood --frozen build $BLOOD_ENTRY -o $PWD/compare-work/bin-blood"; then
+                  out=$(python3 -c "
+                  import subprocess,os
+                  t=0
+                  for d in ['compare-work/blood-db-$round','compare-work/blood-src-$round/.blood']:
+                      if os.path.isdir(d): t+=int(subprocess.run(['du','-sb',d],capture_output=True,text=True).stdout.split()[0])
+                  print(t)")
+                  record blood output_dir_bytes "$round" "$out"
+                else echo "blood cold build round $round failed" >> compare-out/failures.txt; fi
+              fi
+              # binary + bundle size from this exact cold build
+              bin="compare-work/bin-$v"
+              if [ -x "$bin" ]; then
+                record "$v" binary_bytes "$round" "$(stat -c%s "$bin")"
+                record "$v" binary_gzip_bytes "$round" "$(gzip -9 -c "$bin" | wc -c)"
+                ldd "$bin" > "compare-out/ldd-$v.txt" 2>&1 || true
+                file "$bin" > "compare-out/file-$v.txt" || true
+                sha256sum "$bin" > "compare-out/sha256-$v.txt" || true
+                bundle=$(python3 - "$bin" "compare-out/ldd-$v.txt" <<'PY'
+          import os, re, sys
+          total = os.path.getsize(sys.argv[1])
+          for line in open(sys.argv[2], errors="ignore"):
+              m = re.search(r"=>\s+(/\S+)", line)
+              if m and not m.group(1).startswith(("/lib/", "/usr/lib/")) and os.path.exists(m.group(1)):
+                  total += os.path.getsize(m.group(1))  # non-system libs ship in the bundle
+          print(total)
+          PY
+                )
+                record "$v" bundle_bytes "$round" "$bundle"
+              fi
+            done
+            # disk headroom: keep round-1 dirs for the warm phase, drop the rest
+            if [ "$round" -gt 1 ]; then
+              rm -rf "compare-work/target-rune-$round" "compare-work/blood-db-$round" \
+                     "compare-work/blood-src-$round"
+            fi
+            df -h . | tail -1
+          done
+      - name: Warm compile (noop + touch IDE file, interleaved; shared-touch control)
+        run: |
+          source compare-work/lib.sh
+          export CARGO_TARGET_DIR="$PWD/compare-work/target-rune-1"
+          # scripts, not bash functions: /usr/bin/time execs external programs
+          cat > compare-work/build-rune <<'EOS2'
+          #!/bin/sh
+          exec cargo build --release --locked --offline --features "$RUNE_FEATURE" --bin "$RUNE_BIN"
+          EOS2
+          cat > compare-work/build-blood <<EOS2
+          #!/bin/sh
+          cd compare-work/blood-src-1 && BLOOD_DB="$PWD/compare-work/blood-db-1" exec blood --frozen build "$BLOOD_ENTRY" -o "$PWD/compare-work/bin-blood"
+          EOS2
+          chmod +x compare-work/build-rune compare-work/build-blood
+          for round in $(seq 1 "$WARM_REPEATS"); do
+            if [ $((round % 2)) -eq 1 ]; then order="rune blood"; else order="blood rune"; fi
+            for v in $order; do
+              time_cmd "$v" compile_warm_noop_s "$round" s -- "compare-work/build-$v" \
+                || echo "$v warm noop round $round failed" >> compare-out/failures.txt
+              if [ "$v" = rune ]; then touch src/ide_rune/view.rs; else touch compare-work/blood-src-1/main.blood; fi
+              time_cmd "$v" compile_warm_touch_ide_s "$round" s -- "compare-work/build-$v" \
+                || echo "$v warm touch-ide round $round failed" >> compare-out/failures.txt
+            done
+          done
+          # control: shared engine touch (Rune only; Blood has no shared engine
+          # code, it spawns the prismforge mcp subprocess -> not_comparable)
+          for round in 1 2 3; do
+            touch src/engine.rs
+            time_cmd rune compile_warm_touch_shared_s "$round" s -- compare-work/build-rune \
+              || echo "rune warm touch-shared round $round failed" >> compare-out/failures.txt
+          done
+          cp "$CARGO_TARGET_DIR/release/$RUNE_BIN" compare-work/bin-rune 2>/dev/null || true
+      - name: Dependencies + LOC
+        run: |
+          source compare-work/lib.sh
+          cargo tree --locked --offline --features "$RUNE_FEATURE" --edges normal \
+            --prefix none -f '{p}' | sort -u > compare-out/deps-rune.txt
+          cargo tree --locked --offline --edges normal \
+            --prefix none -f '{p}' | sort -u > compare-out/deps-default.txt
+          comm -13 compare-out/deps-default.txt compare-out/deps-rune.txt \
+            > compare-out/deps-only-rune.txt
+          cargo tree --locked --offline --features "$RUNE_FEATURE" -d \
+            > compare-out/deps-dupes-rune.txt || true
+          record rune deps_total_count 1 "$(wc -l < compare-out/deps-rune.txt)"
+          record rune deps_exclusive_count 1 "$(wc -l < compare-out/deps-only-rune.txt)"
+          record rune deps_duplicate_count 1 "$(grep -cE '^[a-zA-Z0-9_-]+ v' compare-out/deps-dupes-rune.txt || true)"
+          record rune deps_native_count 1 "$(grep -c '=> /' compare-out/ldd-rune.txt || true)"
+          # Blood deps from package.lock (13 s2.5); entry-count method recorded.
+          python3 - <<'PY' > compare-out/blood-deps-count.txt
+          import re, pathlib
+          p = pathlib.Path("compare-out/blood-package.lock")
+          if not p.exists():
+              print(0); raise SystemExit
+          text = p.read_text(errors="ignore")
+          n = len(re.findall(r"(?m)^\s*name\s*[:=]", text))
+          if n == 0: n = len(re.findall(r"(?m)^\[\[", text))
+          if n == 0: n = len([l for l in text.splitlines() if l.strip()])
+          print(n)
+          PY
+          record blood deps_total_count 1 "$(cat compare-out/blood-deps-count.txt)"
+          record blood deps_exclusive_count 1 "$(cat compare-out/blood-deps-count.txt)"
+          record blood deps_native_count 1 "$(grep -c '=> /' compare-out/ldd-blood.txt || true)"
+          grep -c 'source = "git+' Cargo.lock > compare-out/git-deps-count.txt || true
+          # LOC: IDE-attributable files only, same wc-style split both sides (08 s6)
+          python3 - <<'PY'
+          import glob, json
+          def loc(patterns):
+              files = sorted(f for p in patterns for f in glob.glob(p))
+              total = code = 0
+              for f in files:
+                  for line in open(f, errors="ignore"):
+                      total += 1
+                      s = line.strip()
+                      if s and not s.startswith(("//", "/*", "*", "#")):
+                          code += 1
+              return files, total, code
+          out = {}
+          for v, pats in [("rune", ["src/ide_rune/*.rs", "src/bin/prismforge-ide.rs"]),
+                          ("blood", ["ide-blood/*.blood"])]:
+              files, total, code = loc(pats)
+              out[v] = {"files": files, "loc_ide_count": total, "loc_code_count": code,
+                        "loc_files_count": len(files)}
+              with open("compare-out/results.jsonl", "a") as fh:
+                  for m in ["loc_ide_count", "loc_code_count", "loc_files_count"]:
+                      fh.write(json.dumps({"variant": v, "metric": m, "round": 1,
+                                           "value": out[v][m]}) + "\n")
+          json.dump(out, open("compare-out/loc.json", "w"), indent=2)
+          print(json.dumps(out, indent=2))
+          PY
+      - name: Parity gate + startup / smoke / first-frame / RSS (interleaved)
+        run: |
+          source compare-work/lib.sh
+          # --- parity checklist (08 s2); gaps are findings, not job failures
+          for v in rune blood; do
+            bin="compare-work/bin-$v"
+            if [ -x "$bin" ] && "$bin" --version >/dev/null 2>&1 && "$bin" --help >/dev/null 2>&1; then
+              eval "${v}_p1=pass"; else eval "${v}_p1=fail"; echo "$v --version/--help failed" >> compare-out/failures.txt; fi
+          done
+          parity P1_version_help "$rune_p1" "$blood_p1" "both print version/help and exit 0"
+          ./compare-work/bin-rune --smoke > compare-out/smoke-rune.txt 2>&1 || true
+          ./compare-work/bin-blood --smoke > compare-out/smoke-blood.txt 2>&1 || true
+          if grep -q "smoke ok: preview 640x360" compare-out/smoke-rune.txt \
+             && grep -q "100 generator examples" compare-out/smoke-rune.txt \
+             && grep -q "50 palettes" compare-out/smoke-rune.txt; then rp2=pass; else rp2=fail; fi
+          if grep -q "smoke ok: preview 640x360" compare-out/smoke-blood.txt; then bp2=pass; else bp2=fail; fi
+          parity P2_smoke_contract "$rp2" "$bp2" "identical --smoke contract (preview 640x360, 100 generators, 50 palettes); until Blood prints it, smoke timing is not_comparable"
+          # Blood parity is probed, not hardcoded: exit 2 = unknown
+          # argument (flag not wired yet, ide-blood/README contract)
+          # -> not_comparable; any other outcome is pass/fail on the
+          # same grep the Rune side gets.
+          printf '%s\n%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ide_status","arguments":{}}}' \
+            > compare-work/mcp-input.jsonl
+          ./compare-work/bin-rune --mcp < compare-work/mcp-input.jsonl > compare-out/mcp-rune.jsonl 2>&1 || true
+          if grep -q '"name":"render_preview"' compare-out/mcp-rune.jsonl; then rp3=pass; else rp3=fail; fi
+          brc=0; ./compare-work/bin-blood --mcp < compare-work/mcp-input.jsonl > compare-out/mcp-blood.jsonl 2>&1 || brc=$?
+          if grep -q '"name":"render_preview"' compare-out/mcp-blood.jsonl; then bp3=pass
+          elif [ "$brc" -eq 2 ]; then bp3=not_comparable; else bp3=fail; fi
+          parity P3_mcp_stdio "$rp3" "$bp3" "MCP stdio tools/list contains render_preview; Blood exit 2 = --mcp not wired yet"
+          ./compare-work/bin-rune --list-scenes > compare-out/scenes-rune.txt 2>&1 || true
+          if grep -q script compare-out/scenes-rune.txt && grep -q generators compare-out/scenes-rune.txt; then rp4=pass; else rp4=fail; fi
+          brc=0; ./compare-work/bin-blood --list-scenes > compare-out/scenes-blood.txt 2>&1 || brc=$?
+          if grep -q script compare-out/scenes-blood.txt && grep -q generators compare-out/scenes-blood.txt; then bp4=pass
+          elif [ "$brc" -eq 2 ]; then bp4=not_comparable; else bp4=fail; fi
+          parity P4_list_scenes "$rp4" "$bp4" "--list-scenes names script+generators; Blood exit 2 = flag not wired yet"
+          if ./compare-work/bin-blood --headless-render compare-out/headless-blood.png --frames 2 >/dev/null 2>&1 \
+             && python3 -c "
+          import struct,sys
+          d=open('compare-out/headless-blood.png','rb').read()
+          ok=d[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',d[16:24])>=(800,600)
+          sys.exit(0 if ok else 1)"; then bp5=pass; else bp5=not_comparable; fi
+          parity P5_snap not_comparable "$bp5" "Rune --snap 1600x1000 script scene vs Blood --headless-render (PNG >=800x600, ci-blood.yml assert): different scene/size, timed both, verdict not_comparable"
+          ./compare-work/bin-rune --tree compare-out/tree-rune.json --scene script --size 1600x1000 >/dev/null 2>&1 || true
+          if python3 -c "import json;json.load(open('compare-out/tree-rune.json'))" 2>/dev/null; then rp6=pass; else rp6=fail; fi
+          brc=0; ./compare-work/bin-blood --tree compare-out/tree-blood.json --scene script --size 1600x1000 >/dev/null 2>&1 || brc=$?
+          if python3 -c "import json;json.load(open('compare-out/tree-blood.json'))" 2>/dev/null; then bp6=pass
+          elif [ "$brc" -eq 2 ]; then bp6=not_comparable; else bp6=fail; fi
+          parity P6_tree "$rp6" "$bp6" "--tree dumps valid JSON; Blood exit 2 = flag not wired yet"
+          parity P7_script not_comparable not_comparable "Rune scripted 200-frame run timed below; Blood has no --script yet"
+          parity P8_preview_checksum not_comparable not_comparable "needs Blood preview path via prismforge mcp subprocess"
+          # --- runtime timing: 2 untimed warm-ups per variant, then interleaved
+          for v in rune blood; do
+            "./compare-work/bin-$v" --version >/dev/null 2>&1 || true
+            "./compare-work/bin-$v" --smoke >/dev/null 2>&1 || true
+          done
+          for i in $(seq 1 20); do
+            for v in rune blood; do
+              time_cmd "$v" startup_version_ms "$i" ms -- "./compare-work/bin-$v" --version || true
+            done
+          done
+          for i in $(seq 1 10); do
+            for v in rune blood; do
+              time_cmd "$v" startup_smoke_ms "$i" ms -- "./compare-work/bin-$v" --smoke || true
+            done
+          done
+          # first frame: Rune --snap vs Blood --headless-render (if present);
+          # different scene/size today, so the verdict stays not_comparable.
+          for i in $(seq 1 10); do
+            time_cmd rune startup_first_frame_ms "$i" ms -- ./compare-work/bin-rune \
+              --snap compare-out/snap-rune.png --scene script \
+              --size 1600x1000 --scale 1 --settle || true
+            if [ "$bp5" = pass ]; then
+              time_cmd blood startup_first_frame_ms "$i" ms -- ./compare-work/bin-blood \
+                --headless-render compare-out/headless-blood.png --frames 2 || true
+            fi
+          done
+          python3 - <<'PY'
+          import struct
+          data = open("compare-out/snap-rune.png","rb").read()
+          assert data[:8] == b"\x89PNG\r\n\x1a\n", "snap is not a PNG"
+          w, h = struct.unpack(">II", data[16:24])
+          assert (w, h) == (1600, 1000), f"snap dims {w}x{h}"
+          assert len(data) > 10240, "snap suspiciously small (blank?)"
+          print(f"snap-rune.png {w}x{h} {len(data)} bytes")
+          PY
+          for i in 1 2 3; do
+            time_cmd rune preview_script200_s "$i" s -- ./compare-work/bin-rune \
+              --script ide/headless/edit-render.json --frames 200 --every 50 \
+              --strip compare-out/strip-rune.png --size 1600x1000 || true
+          done
+      - name: Summarise to JSON + Markdown (median + range + raw samples)
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os, statistics, subprocess, time, pathlib
+          out = pathlib.Path("compare-out")
+          samples = {}
+          if (out/"results.jsonl").exists():
+              for line in (out/"results.jsonl").read_text().splitlines():
+                  if not line.strip(): continue
+                  r = json.loads(line)
+                  samples.setdefault(r["metric"], {}).setdefault(r["variant"], []).append(r["value"])
+          parity = [json.loads(l) for l in (out/"parity.jsonl").read_text().splitlines() if l.strip()] \
+              if (out/"parity.jsonl").exists() else []
+          flags = dict(l.split("=",1) for l in (out/"flags.txt").read_text().splitlines() if "=" in l) \
+              if (out/"flags.txt").exists() else {}
+          # metrics whose work differs today: never silently compared (08 s1.3)
+          not_comparable = {"startup_smoke_ms","startup_smoke_rss_kib",
+              "startup_first_frame_ms","startup_first_frame_rss_kib",
+              "preview_script200_s","preview_script200_rss_kib",
+              "compile_warm_touch_shared_s","compile_warm_touch_shared_rss_kib"}
+          if not flags.get("blood_renderer", "").startswith("wgpu-native-"):
+              not_comparable.add("bundle_bytes")
+          def stats(vals):
+              return {"n": len(vals), "median": statistics.median(vals),
+                      "min": min(vals), "max": max(vals),
+                      "range": max(vals)-min(vals), "samples": vals}
+          metrics = {}
+          for metric, by_variant in sorted(samples.items()):
+              entry = {v: stats(vals) for v, vals in by_variant.items() if v in ("rune","blood")}
+              if metric in not_comparable or not all(k in entry for k in ("rune","blood")):
+                  entry["verdict"] = "not_comparable"
+              else:
+                  mr, mb = entry["rune"]["median"], entry["blood"]["median"]
+                  lo, hi = min(mr, mb), max(mr, mb)
+                  overlap = not (entry["rune"]["max"] < entry["blood"]["min"]
+                                 or entry["blood"]["max"] < entry["rune"]["min"])
+                  if hi and (hi-lo)/hi <= 0.05:
+                      entry["verdict"] = "tie"
+                  elif overlap:
+                      entry["verdict"] = "inconclusive"
+                  else:
+                      # provisional: 08 s9 wants the same direction in 2 job runs
+                      entry["verdict"] = "rune" if mr < mb else "blood"
+              metrics[metric] = entry
+          start = int((out/"job_start_epoch").read_text()) if (out/"job_start_epoch").exists() else int(time.time())
+          def phase(variant, prefixes):
+              return round(sum(sum(vals) for m, bv in samples.items()
+                               if m.startswith(prefixes) and m.endswith("_s")
+                               for var, vals in bv.items() if var == variant), 3)
+          summary = {
+            "schema": "prismforge-ide-compare/1",
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "git_sha": subprocess.run(["git","rev-parse","HEAD"],capture_output=True,text=True).stdout.strip(),
+            "run_url": f"{os.environ.get('GITHUB_SERVER_URL','')}/{os.environ.get('GITHUB_REPOSITORY','')}/actions/runs/{os.environ.get('GITHUB_RUN_ID','')}",
+            "cold_repeats": int(os.environ["COLD_REPEATS"]),
+            "warm_repeats": int(os.environ["WARM_REPEATS"]),
+            "flags": flags,
+            "environment": json.loads((out/"environment.json").read_text()) if (out/"environment.json").exists() else {},
+            "variants": {
+              "rune": {"feature": os.environ["RUNE_FEATURE"], "bin": os.environ["RUNE_BIN"],
+                       "framework_source": f"anomalyco/rune@{os.environ['RUNE_REV']}"},
+              "blood": {"feature": "ide-blood (Blood package)", "bin": "ide-blood",
+                        "framework_source": f"anomalyco/blood v{os.environ['BLOOD_VERSION']} entry {os.environ['BLOOD_ENTRY']}"},
+            },
+            "parity": parity,
+            "metrics": metrics,
+            "ci_wall": {"job_total_s": int(time.time())-start,
+                        "shared_setup_s": (samples.get("apt_union_s",{}).get("shared",[0])[0]),
+                        "rune_phases_s": phase("rune", ("compile_","preview_")),
+                        "blood_phases_s": phase("blood", ("compile_","preview_")),
+                        "fetch_rune_s": samples.get("fetch_s",{}).get("rune",[None])[0],
+                        "fetch_blood_s": samples.get("fetch_s",{}).get("blood",[None])[0]},
+            "failures": (out/"failures.txt").read_text().splitlines() if (out/"failures.txt").exists() else [],
+            "notes": [
+              "One job, one runner, interleaved A/B; no cache in the measured path; fetch excluded from compile.",
+              "Verdicts are provisional single-run (08 s9: same direction in 2 independent job runs before any public claim).",
+              "Compile/size/LOC do less work than Rune until parity P2-P8 pass; see the parity rows for the current gaps.",
+              "Blood ISA baseline x86-64-v3 (or generic if flagged) vs Rune default target-cpu: record, do not argue (13 s6).",
+              "Startup numbers are warm-page-cache process starts; CI cannot drop caches (13 s2.6).",
+              "wgpu-native GPU reservation (128MiB device + 64MiB CPU-visible) is not RSS and is not folded into it (13 s1).",
+            ],
+          }
+          (out/"compare.json").write_text(json.dumps(summary, indent=2))
+          def fmt(entry, v):
+              if v not in entry: return "-"
+              s = entry[v]
+              return f"{s['median']:,.3g} (n={s['n']}, {s['min']:,.3g}..{s['max']:,.3g})"
+          lines = ["# Rune IDE vs Blood IDE - CI compare (measurement, not a gate)", "",
+                   f"git `{summary['git_sha']}` - cold x{summary['cold_repeats']}, warm x{summary['warm_repeats']} - "
+                   f"flags: {flags or 'none'}", "",
+                   "| Metric | Rune median (n, range) | Blood median (n, range) | Verdict (provisional) |",
+                   "|---|---|---|---|"]
+          for metric, entry in metrics.items():
+              if "rune" not in entry and "blood" not in entry: continue
+              lines.append(f"| {metric} | {fmt(entry,'rune')} | {fmt(entry,'blood')} | {entry['verdict']} |")
+          lines += ["", "## Parity gate (08 s2)", "",
+                    "| ID | Rune | Blood | Note |", "|---|---|---|---|"]
+          for p in parity:
+              lines.append(f"| {p['id']} | {p['rune']} | {p['blood']} | {p['note']} |")
+          lines += ["", "## Environment", "", "```json",
+                    json.dumps(summary["environment"], indent=2), "```", "",
+                    "## CI wall", "", "```json", json.dumps(summary["ci_wall"], indent=2), "```", "",
+                    "## Notes", ""] + [f"- {n}" for n in summary["notes"]]
+          if summary["failures"]:
+              lines += ["", "## Failures", ""] + [f"- {f}" for f in summary["failures"]]
+          md = "\n".join(lines) + "\n"
+          (out/"compare.md").write_text(md)
+          print(md)
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(md)
+          PY
+      - name: Upload compare JSON + Markdown + raw logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-compare-${{ github.run_id }}
+          path: compare-out/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Gate (build / version / smoke failures only; never speed)
+        if: always()
+        run: |
+          if [ -s compare-out/failures.txt ]; then
+            echo "measurement failures:"; cat compare-out/failures.txt; exit 1
+          fi
+          echo "compare complete (report-only; see artifact + step summary)"

@@ -1,0 +1,471 @@
+/// PrismForge IDE in Blood — generator gallery view (seat W2-05).
+///
+/// Category pills + search, card grid, details panel, following
+/// `prismforge-blood-work/02-blood-ui-api.md` (pkg/ui surface),
+/// `07-design-tokens.md` (shipped-v2 indigo field, prism gradient,
+/// radii/spacing/type) and `10-parity-matrix.md` (generator browser row).
+///
+/// This module is view + local state only. The catalog itself, thumbnail
+/// renders and opening a generator in the Script workspace belong to the
+/// engine seat (`prismforge mcp` stdio subprocess): the parent feeds
+/// `Entry` rows in and acts on the `Action` returned from `on`.
+/// Thumbnails are therefore gradient placeholders keyed by category
+/// until the engine seat uploads one `ui.ImageId` per card
+/// (`Window.upload_image`); `v.image` stretches to its box, so the
+/// 16:10 thumb box below is already the aspect the upload must fill.
+///
+/// Layout notes from the parity matrix: Blood has no flex-wrap, so the
+/// grid is chunked rows whose column count is computed from `v.vp()`
+/// (5 at 1920, 3–4 at 1280, per design tokens §6.2) instead of a
+/// fixed-track `v.grid`; the "Selected" badge is a `v.stack` layer
+/// (no absolute-offset API). The selected-card prism border is the
+/// padded gradient-shell trick (Blood gradients are 2-stop, so the
+/// 5-stop prism ramp is approximated violet→cyan).
+namespace ide_blood.gallery
+
+// Design tokens (07 §1–§5), sampled shipped-v2 values.
+priv const GALLERY_BG_DEEP: u32 = 0x070912u32
+priv const GALLERY_BG_PANEL: u32 = 0x101527u32
+priv const GALLERY_BG_RAISED: u32 = 0x13182cu32
+priv const GALLERY_BG_INPUT: u32 = 0x0b0e1cu32
+priv const GALLERY_BG_SELECTED: u32 = 0x30255bu32
+priv const BORDER: u32 = 0x1a2038u32
+priv const GALLERY_BORDER_VIOLET: u32 = 0x312c5fu32
+priv const TEXT: u32 = 0xe8eaf2u32
+priv const GALLERY_TEXT_SECONDARY: u32 = 0xa7adc4u32
+priv const GALLERY_TEXT_MUTED: u32 = 0x6e7492u32
+priv const VIOLET: u32 = 0x7c5cffu32
+priv const VIOLET_DEEP: u32 = 0x6d28d9u32
+priv const CYAN: u32 = 0x39c8fdu32
+
+/// Catalog categories (`examples/generators/<category>/`, 100 designs).
+/// `All` is a filter value only; no entry carries it.
+@derive(Copy, Eq) pub enum Category {
+    All, Abstract, Architecture, Cosmic, Geometric, Luxury,
+    Nature, Optical, Particles, Technology,
+}
+
+pub fn category_name(c: Category) -> str {
+    match c {
+        .All => "All"
+        .Abstract => "Abstract"
+        .Architecture => "Architecture"
+        .Cosmic => "Cosmic"
+        .Geometric => "Geometric"
+        .Luxury => "Luxury"
+        .Nature => "Nature"
+        .Optical => "Optical"
+        .Particles => "Particles"
+        .Technology => "Technology"
+    }
+}
+
+/// One catalog row, as fed by the engine seat. `dots` are the palette
+/// stops shown in the caption/details (hex RGB, art colours — 07 §1.6).
+pub struct Entry {
+    pub id: str
+    pub title: str
+    pub category: Category
+    pub description: str
+    pub palette: str
+    pub dots: [u32; 5]
+    pub seed: u64
+}
+
+pub struct GalleryState {
+    pub category: Category = .All
+    pub query: str = ""
+    pub selected_id: str = ""
+}
+
+pub enum GalleryMsg {
+    PickCategory(Category)
+    Search { query: str }
+    Select { id: str }
+    ClearFilters
+    OpenSelected
+    RenderSelected
+}
+
+/// What the parent must do after `on`: open the design in the Script
+/// workspace, or ask the engine for a fresh render of it.
+pub enum Action {
+    None
+    Open { id: str }
+    Render { id: str }
+}
+
+priv fn matches(e: Entry, s: GalleryState) -> bool {
+    if s.category != .All && e.category != s.category { return false }
+    if s.query == "" { return true }
+    // Ids are lowercase kebab-case, so id search is exact; title and
+    // description match as typed (no case-fold API assumed).
+    e.id.contains(s.query) || e.title.contains(s.query)
+        || e.description.contains(s.query)
+}
+
+priv fn count_in(entries: [Entry], c: Category) -> u64 {
+    let n: u64 = 0
+    for e in entries {
+        if c == .All || e.category == c { n += 1 }
+    }
+    n
+}
+
+/// Card columns for a window width: details column (~380) and rail
+/// (~48) are reserved, cards stay near the 250–270 pt design width.
+pub fn columns_for_width(window_w: f32) -> u64 {
+    let centre = window_w - 48.0 - 380.0 - 32.0
+    if centre >= 1350.0 { 5 }
+    else if centre >= 1050.0 { 4 }
+    else if centre >= 760.0 { 3 }
+    else { 2 }
+}
+
+priv fn gallery_col(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+priv fn txt(mut v: ui.View<GalleryMsg>, hex: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(gallery_col(hex)), font: ui.Font.sized(size, face) })
+}
+
+/// Placeholder thumb gradient per category (art hues, not chrome);
+/// replaced by the engine-rendered thumbnail when that seat lands.
+priv fn thumb_gradient(c: Category) -> ui.Gradient {
+    let from = match c {
+        .Luxury => 0x2a1c07u32
+        .Cosmic => 0x160b33u32
+        .Nature => 0x0b2436u32
+        .Technology => 0x071a2eu32
+        .Geometric => 0x241133u32
+        .Optical => 0x0a1e3au32
+        .Particles => 0x2b1206u32
+        .Architecture => 0x141a26u32
+        _ => 0x101527u32
+    }
+    let to = match c {
+        .Luxury => 0x8a5a1eu32
+        .Cosmic => 0x7c5cffu32
+        .Nature => 0x2f8f6eu32
+        .Technology => 0x38b6f6u32
+        .Geometric => 0xe879c6u32
+        .Optical => 0x39c8fdu32
+        .Particles => 0xff8a3du32
+        .Architecture => 0x565d66u32
+        _ => 0x4b65edu32
+    }
+    ui.Gradient { from: gallery_col(from), to: gallery_col(to), vertical: false }
+}
+
+priv fn pill(s: GalleryState, entries: [Entry], c: Category, mut v: ui.View<GalleryMsg>) {
+    let active = s.category == c
+    let label = "${category_name(c)} · ${count_in(entries, c)}"
+    let style = v.style(ui.Style {
+        corners: .Capsule, clip_children: true
+        bg: .Some(gallery_col(if active { GALLERY_BG_SELECTED } else { GALLERY_BG_RAISED }))
+        border_w: 1.0
+        border: .Some(gallery_col(if active { VIOLET } else { BORDER }))
+        pad: ui.Insets.xy(12.0, 6.0)
+        hover_bg: .Some(gallery_col(GALLERY_BG_SELECTED))
+    })
+    let ink = txt(mut v, if active { TEXT } else { GALLERY_TEXT_MUTED }, 12.0, ui.FACE_MEDIUM)
+    v.row("pill_${category_name(c)}", ui.Box { w: .Hug, align: .Center, style }) { mut v =>
+        v.text("label", label, ink)
+    }
+    v.on_click(.PickCategory(c))
+}
+
+priv fn dots_row(e: Entry, key: str, mut v: ui.View<GalleryMsg>) {
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..5u64 {
+            let dot = v.style(ui.Style {
+                corners: .Circle, bg: .Some(gallery_col(e.dots[i]))
+                border_w: 1.0, border: .Some(gallery_col(BORDER))
+            })
+            v.rect("dot${i}", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: dot })
+        }
+    }
+}
+
+priv fn gallery_card(s: GalleryState, e: Entry, mut v: ui.View<GalleryMsg>) {
+    let selected = s.selected_id == e.id
+    let title = txt(mut v, TEXT, 13.5, ui.FACE_SEMIBOLD)
+    let meta = txt(mut v, GALLERY_TEXT_MUTED, 11.0, ui.FACE_MONO)
+    let desc = txt(mut v, GALLERY_TEXT_SECONDARY, 11.5, ui.FACE_REGULAR)
+    let badge_ink = txt(mut v, 0xffffffu32, 10.5, ui.FACE_MEDIUM)
+    // Selected: padded prism-gradient shell (07 §2); otherwise hairline.
+    let shell = v.style(ui.Style {
+        radius: 12.0, corners: .Squircle, clip_children: true
+        pad: ui.Insets.all(1.5)
+        bg: .Some(gallery_col(BORDER))
+        gradient: if selected {
+            .Some(ui.Gradient { from: gallery_col(VIOLET_DEEP), to: gallery_col(CYAN), vertical: false })
+        } else { .None }
+    })
+    let body = v.style(ui.Style {
+        radius: 11.0, corners: .Squircle, clip_children: true
+        bg: .Some(gallery_col(GALLERY_BG_PANEL)), hover_bg: .Some(gallery_col(GALLERY_BG_RAISED))
+    })
+    let thumb = v.style(ui.Style { gradient: .Some(thumb_gradient(e.category)) })
+    let badge = v.style(ui.Style {
+        corners: .Capsule, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.55))
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    v.col("card_${e.id}", ui.Box { w: .Fill, style: shell }) { mut v =>
+        v.col("body", ui.Box { w: .Fill, style: body }) { mut v =>
+            v.stack("thumb", ui.Box { w: .Fill, h: .Fixed(150.0), style: thumb }) { mut v =>
+                if selected {
+                    v.row("badge_row", ui.Box {
+                        w: .Fill, align: .Center
+                        style: v.style(ui.Style { pad: ui.Insets.all(8.0) })
+                    }) { mut v =>
+                        v.row("badge", ui.Box { w: .Hug, style: badge }) { mut v =>
+                            v.text("badge_label", "Selected", badge_ink)
+                        }
+                        v.space()
+                    }
+                }
+            }
+            v.col("caption", ui.Box {
+                w: .Fill, gap: 4.0
+                style: v.style(ui.Style { pad: ui.Insets.all(12.0) })
+            }) { mut v =>
+                v.row("title_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                    v.text("title", e.title, title)
+                    v.space()
+                    dots_row(e, "dots", mut v)
+                }
+                v.text("meta", "${category_name(e.category)} · ${e.id}", meta)
+                v.text("desc", e.description, desc)
+            }
+        }
+    }
+    v.on_click(.Select { id: e.id.clone() })
+}
+
+priv fn gallery_centre(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
+    let heading = txt(mut v, TEXT, 19.0, ui.FACE_SEMIBOLD)
+    let muted = txt(mut v, GALLERY_TEXT_MUTED, 12.0, ui.FACE_REGULAR)
+    let input = v.style(ui.Style {
+        radius: 8.0, bg: .Some(gallery_col(GALLERY_BG_INPUT))
+        border_w: 1.0, border: .Some(gallery_col(BORDER))
+        color: .Some(gallery_col(TEXT)), pad: ui.Insets.xy(12.0, 0.0)
+    })
+    let visible = Vec.with_capacity<Entry>(entries.len())
+    for e in entries {
+        if matches(e, s) { visible.push(e.clone()) }
+    }
+    let cols = columns_for_width(v.vp().w)
+    let rows = (visible.len() + cols - 1) / cols
+    v.col("centre", ui.Box {
+        w: .Fill, h: .Fill, gap: 12.0
+        style: v.style(ui.Style {
+            bg: .Some(gallery_col(GALLERY_BG_DEEP)), pad: ui.Insets.all(16.0)
+        })
+    }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+            v.text("title", "Gallery", heading)
+            v.text("count", "${visible.len()} of ${entries.len()} generators", muted)
+            v.space()
+            v.field("search", "Search generators", s.query,
+                ui.FieldSpec { w: .Fixed(280.0), h: .Fixed(34.0), style: input },
+                |move q| .Search { query: move q })
+        }
+        // Two pill rows of five: no flex-wrap / horizontal scroll on Linux.
+        v.row("pills_a", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            pill(s, entries, .All, mut v)
+            pill(s, entries, .Abstract, mut v)
+            pill(s, entries, .Architecture, mut v)
+            pill(s, entries, .Cosmic, mut v)
+            pill(s, entries, .Geometric, mut v)
+        }
+        v.row("pills_b", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            pill(s, entries, .Luxury, mut v)
+            pill(s, entries, .Nature, mut v)
+            pill(s, entries, .Optical, mut v)
+            pill(s, entries, .Particles, mut v)
+            pill(s, entries, .Technology, mut v)
+        }
+        if visible.len() == 0 {
+            v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, justify: .Center }) { mut v =>
+                v.text("empty_title", "No generators match", heading)
+                v.text("empty_body", "Try another category, or clear the search.", muted)
+                v.button("clear", "Clear filters", .ClearFilters)
+            }
+        } else {
+            v.scroll("grid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("rows", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                    for r in 0..rows {
+                        v.row("row${r}", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                            for c in 0..cols {
+                                let i = r * cols + c
+                                if i < visible.len() {
+                                    gallery_card(s, visible[i], mut v)
+                                } else {
+                                    v.space()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn meta_row(label: str, value: str, mut v: ui.View<GalleryMsg>) {
+    let ink_label = txt(mut v, GALLERY_TEXT_MUTED, 11.5, ui.FACE_REGULAR)
+    let ink_value = txt(mut v, TEXT, 11.5, ui.FACE_MONO)
+    v.row("meta_${label}", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("label", label, ink_label)
+        v.space()
+        v.text("value", value, ink_value)
+    }
+}
+
+priv fn details(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
+    let section = txt(mut v, GALLERY_TEXT_MUTED, 10.5, ui.FACE_SEMIBOLD)
+    let heading = txt(mut v, TEXT, 16.0, ui.FACE_SEMIBOLD)
+    let body = txt(mut v, GALLERY_TEXT_SECONDARY, 12.0, ui.FACE_REGULAR)
+    let muted = txt(mut v, GALLERY_TEXT_MUTED, 12.0, ui.FACE_REGULAR)
+    let panel = v.style(ui.Style {
+        bg: .Some(gallery_col(GALLERY_BG_PANEL))
+        border_w: 1.0, border: .Some(gallery_col(BORDER))
+        pad: ui.Insets.all(16.0)
+    })
+    let primary = v.style(ui.Style {
+        radius: 8.0, corners: .Squircle, clip_children: true
+        gradient: .Some(ui.Gradient { from: gallery_col(VIOLET_DEEP), to: gallery_col(CYAN), vertical: false })
+        pad: ui.Insets.xy(16.0, 9.0)
+        hover_opacity: 0.9
+    })
+    let secondary = v.style(ui.Style {
+        radius: 8.0, corners: .Squircle, clip_children: true
+        bg: .Some(gallery_col(GALLERY_BG_RAISED)), hover_bg: .Some(gallery_col(GALLERY_BG_SELECTED))
+        border_w: 1.0, border: .Some(gallery_col(GALLERY_BORDER_VIOLET))
+        pad: ui.Insets.xy(16.0, 9.0)
+    })
+    let on_gradient = txt(mut v, 0xffffffu32, 13.0, ui.FACE_SEMIBOLD)
+    let on_secondary = txt(mut v, TEXT, 13.0, ui.FACE_MEDIUM)
+    let picked: Option<Entry> = .None
+    for e in entries {
+        if e.id == s.selected_id { picked = .Some(e.clone()) }
+    }
+    v.scroll("details", ui.Box { w: .Fixed(380.0), h: .Fill, style: panel }) { mut v =>
+        v.col("details_body", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            match picked {
+                .None => {
+                    v.text("details_label", "DETAILS", section)
+                    v.text("details_empty", "Select a generator to preview it here.", muted)
+                }
+                .Some(e) => {
+                    let thumb = v.style(ui.Style {
+                        radius: 12.0, corners: .Squircle, clip_children: true
+                        gradient: .Some(thumb_gradient(e.category))
+                    })
+                    v.text("details_label", "DETAILS", section)
+                    v.rect("preview", ui.Box { w: .Fill, h: .Fixed(214.0), style: thumb })
+                    v.text("title", e.title, heading)
+                    v.text("desc", e.description, body)
+                    meta_row("Category", category_name(e.category), mut v)
+                    meta_row("Id", e.id, mut v)
+                    meta_row("Seed", "${e.seed}", mut v)
+                    v.text("palette_label", "PALETTE", section)
+                    v.row("palette_row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                        dots_row(e, "palette_dots", mut v)
+                        v.text("palette_name", e.palette, body)
+                    }
+                    v.row("open", ui.Box { w: .Fill, justify: .Center, style: primary }) { mut v =>
+                        v.text("open_label", "Open in Script", on_gradient)
+                    }
+                    v.on_click(.OpenSelected)
+                    v.row("render", ui.Box { w: .Fill, justify: .Center, style: secondary }) { mut v =>
+                        v.text("render_label", "Render variation", on_secondary)
+                    }
+                    v.on_click(.RenderSelected)
+                }
+            }
+        }
+    }
+}
+
+/// Whole gallery workspace: centre grid + details column. The parent
+/// owns the top bar / rail / status bar and maps `GalleryMsg` into its
+/// own message type, or embeds this state and forwards messages here.
+pub fn draw(s: GalleryState, entries: [Entry], mut v: ui.View<GalleryMsg>) {
+    v.row("gallery", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        gallery_centre(s, entries, mut v)
+        details(s, entries, mut v)
+    }
+}
+
+pub fn on(mut s: GalleryState, move msg: GalleryMsg) -> Action {
+    match msg {
+        .PickCategory(c) => s.category = c
+        .Search { query } => s.query = move query
+        .Select { id } => s.selected_id = move id
+        .ClearFilters => { s.category = .All; s.query = "" }
+        .OpenSelected => return .Open { id: s.selected_id.clone() }
+        .RenderSelected => return .Render { id: s.selected_id.clone() }
+    }
+    .None
+}
+
+priv fn sample_entries() -> [Entry; 3] {
+    [
+        Entry {
+            id: "liquid-chrome", title: "Liquid Chrome", category: .Abstract
+            description: "Reflective chrome blobs, studio reflections."
+            palette: "graphite-silver"
+            dots: [0x0b0c0eu32, 0x23262bu32, 0x565d66u32, 0xa7b0bau32, 0xeef2f5u32]
+            seed: 777
+        },
+        Entry {
+            id: "obsidian-gold", title: "Obsidian Gold", category: .Luxury
+            description: "Black stone veined with gold."
+            palette: "gold"
+            dots: [0x0a0603u32, 0x160d03u32, 0x8a5a1eu32, 0xffce62u32, 0xfff3d6u32]
+            seed: 42
+        },
+        Entry {
+            id: "violet-nebula", title: "Violet Nebula", category: .Cosmic
+            description: "Deep-field violet gas and stars."
+            palette: "aurora"
+            dots: [0x0b1026u32, 0x274060u32, 0x7c5cffu32, 0x38e1ffu32, 0xffb86bu32]
+            seed: 1234
+        },
+    ]
+}
+
+test "columns follow the design-token breakpoints" {
+    assert columns_for_width(1920.0) == 5
+    assert columns_for_width(1600.0) == 4
+    assert columns_for_width(1280.0) == 3
+    assert columns_for_width(900.0) == 2
+}
+
+test "category and search filter together" {
+    let entries = sample_entries()
+    let s = GalleryState {}
+    assert matches(entries[0], s)
+    assert count_in(entries, .All) == 3
+    assert count_in(entries, .Luxury) == 1
+    let luxury = GalleryState { category: .Luxury }
+    assert matches(entries[1], luxury)
+    assert !matches(entries[0], luxury)
+    let searched = GalleryState { query: "nebula" }
+    assert matches(entries[2], searched)
+    assert !matches(entries[0], searched)
+}
+
+test "on: select then open reports the selected id" {
+    let s = GalleryState {}
+    assert on(mut s, .Select { id: "liquid-chrome" }) is .None
+    assert s.selected_id == "liquid-chrome"
+    let opened = match on(mut s, .OpenSelected) {
+        .Open { id } => id
+        _ => ""
+    }
+    assert opened == "liquid-chrome"
+    assert on(mut s, .ClearFilters) is .None
+    assert s.category == .All && s.query == ""
+}

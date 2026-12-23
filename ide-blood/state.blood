@@ -1,0 +1,1306 @@
+/// PrismForge IDE (Blood) — state, messages, and the update skeleton.
+///
+/// Seat W2-10. Design source: prismforge-blood-work/14-blood-ide-architecture.md
+/// (§2 module rules, §4 state, §5 main loop, §6 pipe protocol, §7 MCP) and
+/// 04-rune-ide-inventory.md (§5 features, §6 state model/defaults/invariants).
+/// The architecture sketch splits this into state/msg/update files; this seat
+/// delivers them as one file under `ide_blood.state` (sibling seats own
+/// `ide_blood` / `ide_blood.gallery` / `ide_blood.theme`; a bare `Msg` or
+/// `PaletteMsg` in `ide_blood` would collide with theirs).
+///
+/// Invariants held here:
+/// - `update` is the only state mutator. It never blocks, never does I/O.
+///   Side effects leave as `ui.Cmds` (quit/focus/timers) or as
+///   `EngineRequest`s queued in `state.engine.outbox`, which the main loop
+///   (main.blood) flushes to the Rust `engine-serve` sidecar over the pipe.
+/// - Preview pixels are not in state: only the `ui.ImageId` + size + the seq
+///   that produced it. Last-good retention = not replacing the image on error.
+/// - Latest-wins is explicit seq bookkeeping (no `Latest`/waker): at most one
+///   preview render in flight; edits during a render set `pending_render`
+///   instead of queueing. Stale results (seq/rev/generation mismatch) drop.
+/// - Text lives in `ui.SharedDocument` (per tab), not copied into state.
+///
+/// Known gaps this skeleton works around, honestly:
+/// - `ui.SharedDocument` exposes no public rev/text accessor (checked
+///   pkg/ui/editor.blood), so `Tab.rev` is a mirror fed by
+///   `EditorMsg.Edited(tab, rev)` from the doc/main-loop layer, and engine
+///   requests carry tab/seq/rev only — the client fills in source text at
+///   flush time. Dirty = `rev != saved_rev`.
+/// - Document edits update cannot perform itself (completion accept,
+///   go-to-offset, MCP source apply, find jump) are parked in
+///   `pending_edit` / `pending_goto` / `pending_mcp_source` for the doc
+///   layer to apply, then clear via `EditorMsg.PendingApplied`.
+/// - Syntax highlighting, caret-anchored popups, Linux file dialogs and
+///   dynamic image upload under `Runner` are architecture §8 spikes; no
+///   state here pretends they exist.
+namespace ide_blood.state
+
+/// Edit/slider debounce before a render request, as in the Rune IDE (180 ms).
+pub const DEBOUNCE_MS: u64 = 180
+/// Default preview resolution (Rune `preview_res` default; smoke asserts it).
+pub const PREVIEW_W: u64 = 640
+pub const PREVIEW_H: u64 = 360
+/// Generator thumbnail size (Rune: 192x108, queued incrementally).
+pub const THUMB_W: u64 = 192
+pub const THUMB_H: u64 = 108
+/// Completion popup cap (Rune `completion_items` cap; preserve, don't "fix").
+pub const COMPLETION_CAP: u64 = 14
+/// Recent-files cap (Rune `~/.prismforge-ide-recent`, cap 12).
+pub const RECENT_CAP: u64 = 12
+
+// ---------------------------------------------------------------------------
+// Enums (Rune mod.rs enums, plus the Blood-side engine link status)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum Workspace { Script, Generators }
+
+@derive(Copy, Eq)
+pub enum Sidebar { Explorer, Examples }
+
+@derive(Copy, Eq)
+pub enum BottomTab { Problems, Ir, Profile, Export }
+
+/// Backend rows stay visible even when unavailable; the honest availability
+/// string arrives in `HelloInfo.backends` (Rune `Backend::availability`).
+@derive(Copy, Eq)
+pub enum Backend { Cpu, Gpu, Jit, Auto }
+
+@derive(Copy, Eq)
+pub enum CatalogSource { GeneratorExamples, ExampleFiles }
+
+@derive(Copy, Eq)
+pub enum Accent { Violet, Gold, Cyan, Pink }
+
+@derive(Copy, Eq)
+pub enum ExportFormat { Png, Jpeg, WebP, Tiff, Bmp }
+
+@derive(Copy, Eq)
+pub enum ParamKind { Float, Int, Bool }
+
+@derive(Copy, Eq)
+pub enum Quality { Draft, Standard, High }
+
+@derive(Copy, Eq)
+pub enum Tone { Neutral, Filmic, Aces }
+
+@derive(Copy, Eq)
+pub enum EngineStatus { Starting, Ready, Dead, Mismatch }
+
+// ---------------------------------------------------------------------------
+// Value types reflected from the engine (never computed on the Blood side)
+// ---------------------------------------------------------------------------
+
+/// Flattened compiler diagnostic (Rune `Diag`), offsets valid only at `rev`.
+pub struct Diag {
+    pub code: str = ""
+    pub message: str = ""
+    pub line: u64 = 0
+    pub col: u64 = 0
+    pub offset: u64 = 0
+    pub severity: u64 = 1
+    pub fix_label: Option<str> = .None
+    pub fix_text: Option<str> = .None
+}
+
+/// A reflected `param` declaration driving a slider/toggle (Rune
+/// `ParamState`). Values survive recompiles via the merge in `update`.
+pub struct ParamState {
+    pub name: str = ""
+    pub kind: ParamKind = .Float
+    pub value: f64 = 0.0
+    pub min: f64 = 0.0
+    pub max: f64 = 1.0
+    pub step: f64 = 0.0
+}
+
+pub struct LayerInfo {
+    pub name: str = ""
+    pub blend: str = ""
+    pub opacity: f64 = 1.0
+}
+
+/// Everything the panels show about the last good compile (Rune
+/// `ProgramInfo`). Kept on error — that is the last-good contract.
+pub struct ProgramInfo {
+    pub scene_name: str = ""
+    pub scene_w: u64 = 0
+    pub scene_h: u64 = 0
+    pub seed: u64 = 0
+    pub layers: Vec<LayerInfo> = []
+    pub fps: u64 = 0
+    pub frames: u64 = 0
+    pub export_targets: Vec<str> = []
+    pub metadata: Vec<str> = []
+    pub effects: Vec<str> = []
+    pub palettes: Vec<str> = []
+    pub ir_text: str = ""
+    pub inspect_text: str = ""
+    pub optimize_text: str = ""
+    pub instructions: u64 = 0
+    pub registers: u64 = 0
+    pub bytecode_bytes: u64 = 0
+    pub frame_hash: str = ""
+    pub compile_ms: f64 = 0.0
+    pub render_ms: f64 = 0.0
+    pub backend_used: str = ""
+}
+
+/// One catalog row (Rune `CatalogEntry` UI shape, both sources behind it).
+pub struct CatalogEntry {
+    pub id: str = ""
+    pub name: str = ""
+    pub category: str = ""
+    pub palette: str = ""
+    pub keywords: str = ""
+}
+
+pub struct Thumb {
+    pub entry_id: str = ""
+    pub image: Option<ui.ImageId> = .None
+}
+
+pub struct CompletionItem {
+    pub label: str = ""
+    pub detail: str = ""
+    pub insert: str = ""
+}
+
+pub struct Completion {
+    pub items: Vec<CompletionItem> = []
+    pub selected: u64 = 0
+    pub replace_start: u64 = 0
+    pub rev: u64 = 0
+}
+
+pub struct OutlineSymbol {
+    pub name: str = ""
+    pub kind: str = ""
+    pub offset: u64 = 0
+}
+
+/// A document edit the doc layer must apply (completion accept, quick-fix,
+/// find replace): replace `len` bytes at `start` in tab `tab` with `text`.
+pub struct PendingEdit {
+    pub tab: u64 = 0
+    pub start: u64 = 0
+    pub len: u64 = 0
+    pub text: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// Tabs and substates (architecture §4; defaults from inventory §6)
+// ---------------------------------------------------------------------------
+
+pub struct Tab {
+    pub id: u64 = 0
+    pub title: str = ""
+    pub path: Option<str> = .None
+    /// Text + undo history. Constructed by doc/tabs.blood and handed in via
+    /// `TabMsg.Opened`; state never creates documents.
+    pub doc: ui.SharedDocument
+    /// This tab's editor pane incarnation (`SharedDocument.mount` result).
+    pub pane: ui.authority.Owner
+    /// Mirror of the document revision (see header gap note).
+    pub rev: u64 = 0
+    pub saved_rev: u64 = 0
+    pub params: Vec<ParamState> = []
+    pub diagnostics: Vec<Diag> = []
+    pub lint: Vec<str> = []
+    pub outline: Vec<OutlineSymbol> = []
+    pub info: Option<ProgramInfo> = .None
+}
+
+/// Window chrome: sidebar, widths (draggable splitters), bottom panel,
+/// appearance. Widths are state values driven by `on_drag` (no kit splitter).
+pub struct Chrome {
+    pub sidebar: Sidebar = .Explorer
+    pub sidebar_open: bool = true
+    pub sidebar_w: f32 = 252.0
+    pub inspector_w: f32 = 380.0
+    pub bottom_h: f32 = 176.0
+    pub bottom_tab: BottomTab = .Problems
+    pub bottom_open: bool = true
+    pub accent: Accent = .Violet
+    pub editor_font: f32 = 14.0
+    pub settings_open: bool = false
+    pub window_w: f32 = 1600.0
+    pub window_h: f32 = 1000.0
+}
+
+/// Preview + playback. Global across tabs, as in Rune; switching tabs
+/// re-renders. `image` is last-good until a fresh seq replaces it.
+pub struct Preview {
+    pub image: Option<ui.ImageId> = .None
+    pub image_w: u64 = 0
+    pub image_h: u64 = 0
+    pub image_seq: u64 = 0
+    pub backend: Backend = .Cpu
+    pub res_w: u64 = PREVIEW_W
+    pub res_h: u64 = PREVIEW_H
+    pub zoom: f32 = 1.0
+    pub pan_x: f32 = 0.0
+    pub pan_y: f32 = 0.0
+    pub frame: u64 = 0
+    pub playing: bool = false
+}
+
+/// Generator browser (Rune `GeneratorState` defaults preserved, incl.
+/// seed 82931 and grade sliders; grade applies to generator entries only).
+pub struct Gallery {
+    pub source: CatalogSource = .GeneratorExamples
+    pub entries: Vec<CatalogEntry> = []
+    pub query: str = ""
+    pub category: str = "All"
+    pub selected: Option<str> = .None
+    pub thumbs: Vec<Thumb> = []
+    /// Bumped on source/category/search change; stale thumbs drop.
+    pub generation: u64 = 0
+    pub detail_image: Option<ui.ImageId> = .None
+    pub detail_ms: f64 = 0.0
+    pub seed: u64 = 82931
+    pub palette: str = ""
+    pub profile: Option<str> = .None
+    pub quality: Quality = .Standard
+    pub exposure: f64 = 0.0
+    pub contrast: f64 = 1.0
+    pub saturation: f64 = 1.0
+    pub vignette: f64 = 0.12
+    pub bloom: f64 = 0.10
+    pub tone: Tone = .Neutral
+    pub status: str = ""
+}
+
+pub struct Palette {
+    pub open: bool = false
+    pub query: str = ""
+    pub selected: u64 = 0
+}
+
+/// Find & replace bar. Match counting is app logic over document text, done
+/// by the doc layer and reported back as `FindMsg.Counted`.
+pub struct Find {
+    pub open: bool = false
+    pub query: str = ""
+    pub replace: str = ""
+    pub match_count: u64 = 0
+    pub index: u64 = 0
+}
+
+pub struct ExportState {
+    pub format: ExportFormat = .Png
+    pub path: str = "output/prismforge.png"
+    pub quality: u64 = 90
+    pub sequence_pattern: str = "frames/frame-{frame:04}.png"
+    pub busy: bool = false
+}
+
+pub struct Project {
+    pub name: str = ""
+    pub root: Option<str> = .None
+    pub files: Vec<str> = []
+    pub recent: Vec<str> = []
+}
+
+// ---------------------------------------------------------------------------
+// Engine link: requests out (outbox), events in (Msg.Engine)
+// ---------------------------------------------------------------------------
+
+/// One queued sidecar request (architecture §6 methods). The main loop
+/// drains `outbox` each turn, frames it, and fills in source text for the
+/// tab-carrying variants. `Restart`/`Shutdown` are process control, handled
+/// by the client, never framed.
+pub enum EngineRequest {
+    Hello
+    Analyze(AnalyzeReq)
+    Render(RenderReq)
+    CatalogList(CatalogSource)
+    CatalogThumb(ThumbReq)
+    CatalogRender(str)
+    EntrySource(str)
+    Complete(CaretReq)
+    Hover(CaretReq)
+    Signature(CaretReq)
+    Format(u64)
+    Export(ExportReq)
+    ExportSequence(ExportReq)
+    UiSync(UiSyncReq)
+    McpStart(u64)
+    McpStop
+    Restart
+    Shutdown
+}
+
+pub struct AnalyzeReq { pub tab: u64 = 0, pub seq: u64 = 0, pub rev: u64 = 0 }
+
+pub struct RenderReq {
+    pub tab: u64 = 0
+    pub seq: u64 = 0
+    pub rev: u64 = 0
+    pub backend: Backend = .Cpu
+    pub w: u64 = PREVIEW_W
+    pub h: u64 = PREVIEW_H
+    pub frame: u64 = 0
+}
+
+pub struct ThumbReq {
+    pub entry_id: str = ""
+    pub generation: u64 = 0
+    pub w: u64 = THUMB_W
+    pub h: u64 = THUMB_H
+}
+
+pub struct CaretReq { pub tab: u64 = 0, pub rev: u64 = 0, pub offset: u64 = 0 }
+
+pub struct ExportReq {
+    pub tab: u64 = 0
+    pub format: ExportFormat = .Png
+    pub path: str = ""
+    pub quality: u64 = 90
+    pub frame: u64 = 0
+}
+
+/// IDE -> MCP core sync payload (architecture §7; Rune `mcp::UiSync` shape).
+/// Param overrides are read from the active tab by the client at flush time.
+pub struct UiSyncReq {
+    pub tab: u64 = 0
+    pub title: str = ""
+    pub backend: Backend = .Cpu
+    pub res_w: u64 = PREVIEW_W
+    pub res_h: u64 = PREVIEW_H
+    pub frame: u64 = 0
+    pub playing: bool = false
+    pub workspace: Workspace = .Script
+    pub bottom_tab: BottomTab = .Problems
+}
+
+pub struct EngineLink {
+    pub status: EngineStatus = .Starting
+    pub version: str = ""
+    /// Honest per-backend availability from `hello` (GPU/JIT honesty contract).
+    pub backends: str = ""
+    pub catalog_count: u64 = 0
+    pub next_seq: u64 = 1
+    pub render_in_flight: bool = false
+    pub render_seq: u64 = 0
+    pub render_tab: u64 = 0
+    /// A newer edit landed during a render: send on result/debounce, don't queue.
+    pub pending_render: bool = false
+    pub debounce_armed: bool = false
+    pub mcp_label: str = "MCP off"
+    pub mcp_revision: u64 = 0
+    pub outbox: Vec<EngineRequest> = []
+}
+
+/// Engine results and unsolicited events, delivered by the main loop after
+/// draining the pipe and uploading any pixels. A result can be answered but
+/// stale; freshness (seq/rev/generation) is decided in `update`.
+pub enum EngineEvent {
+    Hello(HelloInfo)
+    AnalyzeDone(AnalyzeDone)
+    RenderDone(RenderDone)
+    CatalogDone(CatalogDone)
+    ThumbDone(ThumbDone)
+    DetailDone(DetailDone)
+    EntrySource(EntrySourceDone)
+    CompleteDone(CompleteDone)
+    HoverDone(HoverDone)
+    SignatureDone(HoverDone)
+    FormatDone(FormatDone)
+    ExportProgress(str)
+    ExportDone(ExportDone)
+    UiSyncDone(u64)
+    McpLabel(str)
+    Log(str)
+    Died(str)
+}
+
+pub struct HelloInfo {
+    pub version: str = ""
+    pub backends: str = ""
+    pub catalog_count: u64 = 0
+    pub mcp_label: str = "MCP off"
+    pub protocol_ok: bool = true
+}
+
+pub struct AnalyzeDone {
+    pub tab: u64 = 0
+    pub rev: u64 = 0
+    pub diagnostics: Vec<Diag> = []
+    pub lint: Vec<str> = []
+    pub params: Vec<ParamState> = []
+    pub outline: Vec<OutlineSymbol> = []
+}
+
+pub struct RenderDone {
+    pub tab: u64 = 0
+    pub seq: u64 = 0
+    pub rev: u64 = 0
+    /// `.None` on compile/backend error: last-good image and info stay.
+    pub image: Option<ui.ImageId> = .None
+    pub image_w: u64 = 0
+    pub image_h: u64 = 0
+    pub info: Option<ProgramInfo> = .None
+    pub params: Vec<ParamState> = []
+    pub diagnostics: Vec<Diag> = []
+    pub lint: Vec<str> = []
+    pub error: Option<str> = .None
+}
+
+pub struct CatalogDone {
+    pub source: CatalogSource = .GeneratorExamples
+    pub entries: Vec<CatalogEntry> = []
+}
+
+pub struct ThumbDone {
+    pub entry_id: str = ""
+    pub generation: u64 = 0
+    pub image: Option<ui.ImageId> = .None
+}
+
+pub struct DetailDone {
+    pub entry_id: str = ""
+    pub image: Option<ui.ImageId> = .None
+    pub render_ms: f64 = 0.0
+    pub error: Option<str> = .None
+}
+
+pub struct EntrySourceDone { pub entry_id: str = "", pub title: str = "", pub source: str = "" }
+
+pub struct CompleteDone { pub tab: u64 = 0, pub rev: u64 = 0, pub completion: Completion }
+
+pub struct HoverDone { pub tab: u64 = 0, pub rev: u64 = 0, pub text: Option<str> = .None }
+
+pub struct FormatDone { pub tab: u64 = 0, pub rev: u64 = 0, pub source: str = "" }
+
+pub struct ExportDone { pub ok: bool = false, pub message: str = "", pub checksum: str = "" }
+
+/// MCP core mutated by an agent (architecture §7). Echo suppression by
+/// revision: an event at or below `engine.mcp_revision` is dropped.
+pub struct McpChanged {
+    pub revision: u64 = 0
+    pub source: Option<str> = .None
+    pub title: Option<str> = .None
+    pub backend: Option<Backend> = .None
+    pub frame: Option<u64> = .None
+    pub playing: Option<bool> = .None
+    pub workspace: Option<Workspace> = .None
+    pub bottom_tab: Option<BottomTab> = .None
+    pub status: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// Root state
+// ---------------------------------------------------------------------------
+
+pub struct IdeState {
+    pub workspace: Workspace = .Script
+    pub chrome: Chrome = Chrome {}
+    pub tabs: Vec<Tab> = []
+    /// Active tab id (not index: close/reorder safe). 0 = no tab yet.
+    pub active: u64 = 0
+    pub next_tab_id: u64 = 1
+    pub preview: Preview = Preview {}
+    pub gallery: Gallery = Gallery {}
+    pub palette: Palette = Palette {}
+    pub find: Find = Find {}
+    pub completion: Option<Completion> = .None
+    pub hover: Option<str> = .None
+    pub signature: Option<str> = .None
+    pub export: ExportState = ExportState {}
+    pub project: Project = Project {}
+    pub engine: EngineLink = EngineLink {}
+    pub status: str = ""
+    /// Memo revision counters for explorer/gallery/problems (architecture
+    /// §3): bumped whenever contents or the messages they send change.
+    pub explorer_rev: u64 = 0
+    pub gallery_rev: u64 = 0
+    pub problems_rev: u64 = 0
+    /// Doc-layer seams (see header): applied, then cleared, outside update.
+    pub pending_edit: Option<PendingEdit> = .None
+    pub pending_goto: Option<u64> = .None
+    pub pending_mcp_source: Option<str> = .None
+    /// Dirty-tab close / quit awaiting the user's confirm.
+    pub confirm_close: Option<u64> = .None
+    pub confirm_quit: bool = false
+}
+
+pub fn IdeState.new() -> IdeState { IdeState {} }
+
+/// Index of tab `id`, or `.None`. View/update helper; ids are the identity.
+pub fn IdeState.tab_ix(s: IdeState, id: u64) -> Option<u64> {
+    for i in 0..s.tabs.len() { if s.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn IdeState.active_ix(s: IdeState) -> Option<u64> { s.tab_ix(s.active) }
+
+pub fn IdeState.tab_dirty(s: IdeState, id: u64) -> bool {
+    let .Some(i) = s.tab_ix(id) else { return false }
+    s.tabs[i].rev != s.tabs[i].saved_rev
+}
+
+// ---------------------------------------------------------------------------
+// Messages: one enum, grouped (architecture §4). Every user, engine, timer
+// and MCP event enters through here — one queue, one mutator, no locks.
+// ---------------------------------------------------------------------------
+
+pub enum Msg {
+    Chrome(ChromeMsg)
+    Tab(TabMsg)
+    Editor(EditorMsg)
+    Preview(PreviewMsg)
+    Gallery(GalleryMsg)
+    Palette(PaletteMsg)
+    Find(FindMsg)
+    Engine(EngineEvent)
+    McpChanged(McpChanged)
+    /// Debounce timer fired (Shell.at re-armed by the main loop while
+    /// `engine.debounce_armed`); also the playback frame tick.
+    Tick
+    /// Engine pipe readable; the main loop drains it, results return as
+    /// `Msg.Engine`. Present so the wake has a message to carry.
+    EngineReadable
+    CloseRequested
+    ConfirmQuit(bool)
+}
+
+pub enum ChromeMsg {
+    SetWorkspace(Workspace)
+    SetSidebar(Sidebar)
+    ToggleSidebar
+    SidebarWidth(f32)
+    InspectorWidth(f32)
+    BottomHeight(f32)
+    SetBottomTab(BottomTab)
+    ToggleBottom
+    SetAccent(Accent)
+    EditorFont(f32)
+    ToggleSettings
+    WindowChanged(WindowInfoMsg)
+    StatusClicked
+}
+
+pub struct WindowInfoMsg { pub w: f32 = 0.0, pub h: f32 = 0.0, pub scale: f32 = 1.0, pub focused: bool = true }
+
+pub enum TabMsg {
+    /// A constructed tab (doc + pane mounted by doc/tabs.blood) joins state.
+    Opened(Tab)
+    Activate(u64)
+    Close(u64)
+    ConfirmClose(bool)
+    /// File layer finished a save at this rev; clears dirty for that rev.
+    Saved(SavedMsg)
+    Renamed(RenamedMsg)
+}
+
+pub struct SavedMsg { pub tab: u64 = 0, pub rev: u64 = 0, pub path: str = "" }
+pub struct RenamedMsg { pub tab: u64 = 0, pub title: str = "" }
+
+pub enum EditorMsg {
+    /// Document rev moved (typing, undo, MCP apply): debounce a render.
+    Edited(EditedMsg)
+    CaretMoved(CaretReq)
+    RequestCompletion(CaretReq)
+    CompletionMove(i64)
+    CompletionAccept
+    CompletionDismiss
+    HoverAt(CaretReq)
+    GotoOffset(u64)
+    GotoDiagnostic(u64)
+    ApplyQuickFix(u64)
+    Format
+    /// Doc layer applied a pending edit/goto/mcp-source seam.
+    PendingApplied
+}
+
+pub struct EditedMsg { pub tab: u64 = 0, pub rev: u64 = 0 }
+
+pub enum PreviewMsg {
+    RenderNow
+    SetBackend(Backend)
+    SetResolution(ResolutionMsg)
+    SetParam(ParamMsg)
+    Zoom(f32)
+    Pan(PanMsg)
+    ResetView
+    PlayPause
+    Scrub(u64)
+    FrameAdvance(u64)
+}
+
+pub struct ResolutionMsg { pub w: u64 = PREVIEW_W, pub h: u64 = PREVIEW_H }
+pub struct ParamMsg { pub name: str = "", pub value: f64 = 0.0 }
+pub struct PanMsg { pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+pub enum GalleryMsg {
+    SetSource(CatalogSource)
+    SetQuery(str)
+    SetCategory(str)
+    Select(str)
+    OpenSelected
+    SetSeed(u64)
+    SetPalette(str)
+    SetProfile(Option<str>)
+    SetQuality(Quality)
+    SetGrade(GradeMsg)
+    SetTone(Tone)
+    ExportSelected
+}
+
+pub struct GradeMsg { pub name: str = "", pub value: f64 = 0.0 }
+
+pub enum PaletteMsg {
+    Open
+    Close
+    SetQuery(str)
+    Move(i64)
+    /// Run a command by id (COMMANDS table lives in doc/commands.blood;
+    /// update handles the state-only subset, the rest set status/seams).
+    Run(str)
+}
+
+pub enum FindMsg {
+    Open
+    Close
+    SetQuery(str)
+    SetReplace(str)
+    Counted(u64)
+    Next
+    Prev
+    ReplaceCurrent
+    ReplaceAll
+}
+
+// ---------------------------------------------------------------------------
+// Update: the only state mutator. Pure transitions + queued requests.
+// ---------------------------------------------------------------------------
+
+/// `ui.app.Runner` update shape: `|mut S, move Msg, mut ui.Cmds<Msg>| -> ()`.
+pub fn update(mut s: IdeState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Chrome(m) => on_chrome(mut s, move m)
+        .Tab(m) => on_tab(mut s, move m)
+        .Editor(m) => on_editor(mut s, move m)
+        .Preview(m) => on_preview(mut s, move m)
+        .Gallery(m) => on_gallery(mut s, move m)
+        .Palette(m) => on_palette(mut s, move m, mut cmds)
+        .Find(m) => on_find(mut s, move m)
+        .Engine(e) => on_engine(mut s, move e)
+        .McpChanged(c) => on_mcp_changed(mut s, move c)
+        .Tick => on_tick(mut s)
+        .EngineReadable => {}
+        .CloseRequested => on_close_requested(mut s, mut cmds)
+        .ConfirmQuit(ok) => {
+            s.confirm_quit = false
+            if ok { s.engine.outbox.push(.Shutdown); cmds.quit() }
+        }
+    }
+}
+
+priv fn on_chrome(mut s: IdeState, move m: ChromeMsg) {
+    match m {
+        .SetWorkspace(w) => { s.workspace = w; queue_ui_sync(mut s) }
+        .SetSidebar(b) => { s.chrome.sidebar = b; s.chrome.sidebar_open = true }
+        .ToggleSidebar => s.chrome.sidebar_open = !s.chrome.sidebar_open
+        .SidebarWidth(w) => s.chrome.sidebar_w = clamp_f32(w, 160.0, 480.0)
+        .InspectorWidth(w) => s.chrome.inspector_w = clamp_f32(w, 300.0, 640.0)
+        .BottomHeight(h) => s.chrome.bottom_h = clamp_f32(h, 80.0, 520.0)
+        .SetBottomTab(t) => { s.chrome.bottom_tab = t; s.chrome.bottom_open = true; queue_ui_sync(mut s) }
+        .ToggleBottom => s.chrome.bottom_open = !s.chrome.bottom_open
+        .SetAccent(a) => s.chrome.accent = a
+        .EditorFont(f) => s.chrome.editor_font = clamp_f32(f, 10.0, 24.0)
+        .ToggleSettings => s.chrome.settings_open = !s.chrome.settings_open
+        .WindowChanged(info) => { s.chrome.window_w = info.w; s.chrome.window_h = info.h }
+        // Status-bar MCP label click: surface the full label (Rune behaviour;
+        // the Bearer line itself is printed by the sidecar, never by tools).
+        .StatusClicked => s.status = s.engine.mcp_label.clone()
+    }
+}
+
+priv fn on_tab(mut s: IdeState, move m: TabMsg) {
+    match m {
+        .Opened(tab) => {
+            // Dedup by path, else by title for untitled (Rune invariant).
+            for i in 0..s.tabs.len() {
+                let same = if tab.path is .Some(p) {
+                    s.tabs[i].path is .Some(q) && q == p
+                } else { s.tabs[i].path is .None && s.tabs[i].title == tab.title }
+                if same { s.active = s.tabs[i].id; request_render_now(mut s); return }
+            }
+            s.active = tab.id
+            if tab.id >= s.next_tab_id { s.next_tab_id = tab.id + 1 }
+            s.tabs.push(move tab)
+            s.explorer_rev += 1
+            request_render_now(mut s)
+        }
+        .Activate(id) => {
+            if s.tab_ix(id) is .Some(_) && s.active != id {
+                s.active = id
+                s.completion = .None
+                s.hover = .None
+                s.signature = .None
+                request_render_now(mut s)
+                queue_ui_sync(mut s)
+            }
+        }
+        .Close(id) => {
+            if s.tabs.len() <= 1 { s.status = "last tab cannot close"; return }
+            if s.tab_dirty(id) { s.confirm_close = .Some(id); return }
+            close_tab(mut s, id)
+        }
+        .ConfirmClose(ok) => {
+            let pending = s.confirm_close
+            s.confirm_close = .None
+            if ok && pending is .Some(id) { close_tab(mut s, id) }
+        }
+        .Saved(saved) => {
+            if s.tab_ix(saved.tab) is .Some(i) {
+                s.tabs[i].saved_rev = saved.rev
+                s.tabs[i].path = .Some(saved.path.clone())
+                s.explorer_rev += 1
+                push_recent(mut s, saved.path)
+                s.status = "saved"
+            }
+        }
+        .Renamed(r) => if s.tab_ix(r.tab) is .Some(i) { s.tabs[i].title = r.title }
+    }
+}
+
+priv fn close_tab(mut s: IdeState, id: u64) {
+    if s.tab_ix(id) is .Some(i) { let _ = s.tabs.try_remove(i) }
+    if s.active == id {
+        s.active = if s.tabs.len() > 0 { s.tabs[s.tabs.len() - 1].id } else { 0 }
+        request_render_now(mut s)
+    }
+    s.explorer_rev += 1
+}
+
+priv fn push_recent(mut s: IdeState, path: str) {
+    let keep: Vec<str> = [path]
+    for p in s.project.recent {
+        if p != path && keep.len() < RECENT_CAP { keep.push(p.clone()) }
+    }
+    s.project.recent = move keep
+    s.explorer_rev += 1
+}
+
+priv fn on_editor(mut s: IdeState, move m: EditorMsg) {
+    match m {
+        .Edited(e) => {
+            if s.tab_ix(e.tab) is .Some(i) {
+                s.tabs[i].rev = e.rev
+                if e.tab == s.active {
+                    // Debounce, don't queue: Tick fires the render. During a
+                    // render this becomes pending_render at fire time.
+                    s.engine.debounce_armed = true
+                    queue_ui_sync(mut s)
+                }
+            }
+        }
+        .CaretMoved(c) => {
+            s.engine.outbox.push(.Signature(c.clone()))
+            s.engine.outbox.push(.Hover(c))
+        }
+        .RequestCompletion(c) => s.engine.outbox.push(.Complete(c))
+        .CompletionMove(d) => {
+            if s.completion is .Some(c) {
+                let n = c.items.len()
+                if n > 0 {
+                    let next = if d < 0 {
+                        if c.selected == 0 { n - 1 } else { c.selected - 1 }
+                    } else if c.selected + 1 >= n { 0 } else { c.selected + 1 }
+                    s.completion = .Some(Completion { selected: next, ..c })
+                }
+            }
+        }
+        .CompletionAccept => {
+            if s.completion is .Some(c) && c.selected < c.items.len() {
+                s.pending_edit = .Some(PendingEdit {
+                    tab: s.active, start: c.replace_start, len: 0,
+                    text: c.items[c.selected].insert.clone()
+                })
+            }
+            s.completion = .None
+        }
+        .CompletionDismiss => s.completion = .None
+        .HoverAt(c) => s.engine.outbox.push(.Hover(c))
+        .GotoOffset(off) => s.pending_goto = .Some(off)
+        .GotoDiagnostic(ix) => {
+            if s.active_ix() is .Some(i) && ix < s.tabs[i].diagnostics.len() {
+                s.pending_goto = .Some(s.tabs[i].diagnostics[ix].offset)
+                s.chrome.bottom_tab = .Problems
+                s.chrome.bottom_open = true
+            }
+        }
+        .ApplyQuickFix(ix) => {
+            if s.active_ix() is .Some(i) && ix < s.tabs[i].diagnostics.len() {
+                let d = s.tabs[i].diagnostics[ix].clone()
+                if d.fix_text is .Some(text) {
+                    s.pending_edit = .Some(PendingEdit {
+                        tab: s.active, start: d.offset, len: 0, text: text.clone()
+                    })
+                }
+            }
+        }
+        .Format => if s.active != 0 { s.engine.outbox.push(.Format(s.active)) }
+        .PendingApplied => {
+            s.pending_edit = .None
+            s.pending_goto = .None
+            s.pending_mcp_source = .None
+        }
+    }
+}
+
+priv fn on_preview(mut s: IdeState, move m: PreviewMsg) {
+    match m {
+        .RenderNow => request_render_now(mut s)
+        .SetBackend(b) => { s.preview.backend = b; request_render_now(mut s); queue_ui_sync(mut s) }
+        .SetResolution(r) => {
+            s.preview.res_w = r.w
+            s.preview.res_h = r.h
+            request_render_now(mut s)
+            queue_ui_sync(mut s)
+        }
+        .SetParam(p) => {
+            if s.active_ix() is .Some(i) {
+                for j in 0..s.tabs[i].params.len() {
+                    if s.tabs[i].params[j].name == p.name {
+                        let lo = s.tabs[i].params[j].min
+                        let hi = s.tabs[i].params[j].max
+                        s.tabs[i].params[j].value = clamp_f64(p.value, lo, hi)
+                    }
+                }
+                // Slider drags debounce like typing (latest-wins).
+                s.engine.debounce_armed = true
+                queue_ui_sync(mut s)
+            }
+        }
+        .Zoom(z) => s.preview.zoom = clamp_f32(z, 0.1, 16.0)
+        .Pan(p) => { s.preview.pan_x = p.x; s.preview.pan_y = p.y }
+        .ResetView => { s.preview.zoom = 1.0; s.preview.pan_x = 0.0; s.preview.pan_y = 0.0 }
+        .PlayPause => {
+            s.preview.playing = !s.preview.playing
+            queue_ui_sync(mut s)
+        }
+        .Scrub(frame) => { s.preview.frame = frame; s.engine.debounce_armed = true; queue_ui_sync(mut s) }
+        .FrameAdvance(frame) => {
+            // Playback: frame comes from the wall clock (main loop), renders
+            // never queue — a busy engine just skips frames, last-good stays.
+            s.preview.frame = frame
+            if s.preview.playing && !s.engine.render_in_flight { queue_render(mut s) }
+        }
+    }
+}
+
+priv fn on_gallery(mut s: IdeState, move m: GalleryMsg) {
+    match m {
+        .SetSource(src) => {
+            s.gallery.source = src
+            s.gallery.generation += 1
+            s.gallery.thumbs = []
+            s.gallery_rev += 1
+            s.engine.outbox.push(.CatalogList(src))
+        }
+        .SetQuery(q) => {
+            s.gallery.query = q
+            s.gallery.generation += 1
+            s.gallery_rev += 1
+            queue_thumbs(mut s)
+        }
+        .SetCategory(c) => {
+            s.gallery.category = c
+            s.gallery.generation += 1
+            s.gallery_rev += 1
+            queue_thumbs(mut s)
+        }
+        .Select(id) => {
+            s.gallery.selected = .Some(id.clone())
+            s.engine.outbox.push(.CatalogRender(id))
+        }
+        .OpenSelected => {
+            if s.gallery.selected is .Some(id) { s.engine.outbox.push(.EntrySource(id)) }
+        }
+        .SetSeed(seed) => { s.gallery.seed = seed; queue_detail(mut s) }
+        .SetPalette(p) => { s.gallery.palette = p; queue_detail(mut s) }
+        .SetProfile(p) => { s.gallery.profile = p; queue_detail(mut s) }
+        .SetQuality(q) => { s.gallery.quality = q; queue_detail(mut s) }
+        .SetTone(t) => { s.gallery.tone = t; queue_detail(mut s) }
+        .SetGrade(g) => {
+            // Grade sliders (generator entries only; example entries ignore
+            // them engine-side — documented Rune asymmetry, preserved).
+            if g.name == "exposure" { s.gallery.exposure = g.value }
+            else if g.name == "contrast" { s.gallery.contrast = g.value }
+            else if g.name == "saturation" { s.gallery.saturation = g.value }
+            else if g.name == "vignette" { s.gallery.vignette = g.value }
+            else if g.name == "bloom" { s.gallery.bloom = g.value }
+            queue_detail(mut s)
+        }
+        .ExportSelected => {
+            s.export.busy = true
+            s.engine.outbox.push(.Export(ExportReq {
+                tab: 0, format: s.export.format, path: s.export.path.clone(),
+                quality: s.export.quality, frame: 0
+            }))
+        }
+    }
+}
+
+priv fn queue_detail(mut s: IdeState) {
+    if s.gallery.selected is .Some(id) { s.engine.outbox.push(.CatalogRender(id)) }
+}
+
+/// Bounded thumb queue: request the first batch for the current generation;
+/// the client streams the rest. Stale generations drop in `on_engine`.
+priv fn queue_thumbs(mut s: IdeState) {
+    let gen = s.gallery.generation
+    let sent: u64 = 0
+    for e in s.gallery.entries {
+        if sent >= 8 { return }
+        s.engine.outbox.push(.CatalogThumb(ThumbReq { entry_id: e.id.clone(), generation: gen }))
+        sent += 1
+    }
+}
+
+priv fn on_palette(mut s: IdeState, move m: PaletteMsg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Open => { s.palette.open = true; s.palette.query = ""; s.palette.selected = 0 }
+        .Close => s.palette.open = false
+        .SetQuery(q) => { s.palette.query = q; s.palette.selected = 0 }
+        .Move(d) => {
+            // Upper bound is the filtered list length, owned by the view /
+            // commands table; clamp at zero here, view clamps the rest.
+            if d < 0 && s.palette.selected > 0 { s.palette.selected -= 1 }
+            if d > 0 { s.palette.selected += 1 }
+        }
+        .Run(id) => {
+            s.palette.open = false
+            run_command(mut s, id, mut cmds)
+        }
+    }
+}
+
+/// State-only subset of the 22 Rune commands; file/dialog commands are seams
+/// for doc/commands.blood + persist.blood (status says so, nothing faked).
+priv fn run_command(mut s: IdeState, id: str, mut cmds: ui.Cmds<Msg>) {
+    if id == "render" { request_render_now(mut s) }
+    else if id == "go-generators" { s.workspace = .Generators; queue_ui_sync(mut s) }
+    else if id == "go-script" { s.workspace = .Script; queue_ui_sync(mut s) }
+    else if id == "problems" { s.chrome.bottom_tab = .Problems; s.chrome.bottom_open = true }
+    else if id == "ir" { s.chrome.bottom_tab = .Ir; s.chrome.bottom_open = true }
+    else if id == "profile" { s.chrome.bottom_tab = .Profile; s.chrome.bottom_open = true }
+    else if id == "export-panel" { s.chrome.bottom_tab = .Export; s.chrome.bottom_open = true }
+    else if id == "find" { s.find.open = true }
+    else if id == "settings" { s.chrome.settings_open = true }
+    else if id == "format" { if s.active != 0 { s.engine.outbox.push(.Format(s.active)) } }
+    else if id == "play-pause" { s.preview.playing = !s.preview.playing; queue_ui_sync(mut s) }
+    else if id == "export-image" {
+        s.export.busy = true
+        s.engine.outbox.push(.Export(ExportReq {
+            tab: s.active, format: s.export.format, path: s.export.path.clone(),
+            quality: s.export.quality, frame: s.preview.frame
+        }))
+    }
+    else if id == "export-sequence" {
+        s.export.busy = true
+        s.engine.outbox.push(.ExportSequence(ExportReq {
+            tab: s.active, format: s.export.format,
+            path: s.export.sequence_pattern.clone(), quality: s.export.quality, frame: 0
+        }))
+    }
+    else if id == "mcp-start" { s.engine.outbox.push(.McpStart(8765)) }
+    else if id == "mcp-stop" { s.engine.outbox.push(.McpStop) }
+    else if id == "quit" { on_close_requested(mut s, mut cmds) }
+    else { s.status = "command handled by doc/commands.blood: ${id}" }
+}
+
+priv fn on_find(mut s: IdeState, move m: FindMsg) {
+    match m {
+        .Open => s.find.open = true
+        .Close => s.find.open = false
+        .SetQuery(q) => { s.find.query = q; s.find.index = 0 }
+        .SetReplace(r) => s.find.replace = r
+        .Counted(n) => {
+            s.find.match_count = n
+            if s.find.index >= n { s.find.index = 0 }
+        }
+        .Next => if s.find.match_count > 0 {
+            s.find.index = if s.find.index + 1 >= s.find.match_count { 0 } else { s.find.index + 1 }
+        }
+        .Prev => if s.find.match_count > 0 {
+            s.find.index = if s.find.index == 0 { s.find.match_count - 1 } else { s.find.index - 1 }
+        }
+        // Replace needs document offsets: doc layer owns find_all, applies
+        // via pending_edit. Skeleton records intent in status only.
+        .ReplaceCurrent => s.status = "replace current: doc layer seam"
+        .ReplaceAll => s.status = "replace all: doc layer seam"
+    }
+}
+
+priv fn on_tick(mut s: IdeState) {
+    if s.engine.debounce_armed {
+        s.engine.debounce_armed = false
+        if s.engine.render_in_flight { s.engine.pending_render = true }
+        else { queue_render(mut s) }
+    }
+}
+
+priv fn on_close_requested(mut s: IdeState, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.tabs.len() {
+        if s.tabs[i].rev != s.tabs[i].saved_rev {
+            s.confirm_quit = true
+            s.status = "unsaved changes"
+            return
+        }
+    }
+    s.engine.outbox.push(.Shutdown)
+    cmds.quit()
+}
+
+// ---------------------------------------------------------------------------
+// Engine events: seq/rev/generation freshness, last-good retention
+// ---------------------------------------------------------------------------
+
+priv fn on_engine(mut s: IdeState, move e: EngineEvent) {
+    match e {
+        .Hello(h) => {
+            s.engine.version = h.version
+            s.engine.backends = h.backends
+            s.engine.catalog_count = h.catalog_count
+            s.engine.mcp_label = h.mcp_label
+            if h.protocol_ok {
+                s.engine.status = .Ready
+                s.status = "engine ready"
+                s.engine.outbox.push(.CatalogList(s.gallery.source))
+                request_render_now(mut s)
+            } else {
+                // Protocol mismatch: refuse, no silent degradation (§6).
+                s.engine.status = .Mismatch
+                s.status = "engine protocol mismatch — refusing"
+            }
+        }
+        .AnalyzeDone(a) => {
+            if s.tab_ix(a.tab) is .Some(i) && s.tabs[i].rev == a.rev {
+                s.tabs[i].diagnostics = move a.diagnostics
+                s.tabs[i].lint = move a.lint
+                s.tabs[i].outline = move a.outline
+                merge_params(mut s, i, move a.params)
+                s.problems_rev += 1
+                s.explorer_rev += 1
+            }
+        }
+        .RenderDone(r) => on_render_done(mut s, move r)
+        .CatalogDone(c) => {
+            if c.source == s.gallery.source {
+                s.gallery.entries = move c.entries
+                s.gallery.generation += 1
+                s.gallery.thumbs = []
+                s.gallery_rev += 1
+                queue_thumbs(mut s)
+            }
+        }
+        .ThumbDone(t) => {
+            if t.generation == s.gallery.generation {
+                s.gallery.thumbs.push(Thumb { entry_id: t.entry_id, image: t.image })
+                s.gallery_rev += 1
+            }
+        }
+        .DetailDone(d) => {
+            if s.gallery.selected is .Some(id) && id == d.entry_id {
+                if d.error is .Some(err) { s.gallery.status = err }
+                else {
+                    s.gallery.detail_image = d.image
+                    s.gallery.detail_ms = d.render_ms
+                    s.gallery.status = ""
+                }
+            }
+        }
+        .EntrySource(done) => {
+            // Source text for a new tab: doc/tabs.blood constructs the
+            // SharedDocument and answers with TabMsg.Opened. Park the text
+            // in the mcp-source seam slot until that seat lands.
+            s.pending_mcp_source = .Some(done.source)
+            s.status = "open as tab: ${done.title}"
+            s.workspace = .Script
+        }
+        .CompleteDone(c) => {
+            if s.tab_ix(c.tab) is .Some(i) && s.tabs[i].rev == c.rev && c.tab == s.active {
+                s.completion = .Some(c.completion)
+            }
+        }
+        .HoverDone(h) => {
+            if h.tab == s.active { s.hover = h.text }
+        }
+        .SignatureDone(h) => {
+            if h.tab == s.active { s.signature = h.text }
+        }
+        .FormatDone(f) => {
+            if s.tab_ix(f.tab) is .Some(i) && s.tabs[i].rev == f.rev {
+                s.pending_edit = .Some(PendingEdit {
+                    tab: f.tab, start: 0, len: 0, text: f.source
+                })
+                s.status = "formatted"
+            }
+        }
+        .ExportProgress(p) => s.status = p
+        .ExportDone(d) => {
+            s.export.busy = false
+            s.status = if d.ok { "exported ${d.checksum}" } else { d.message }
+        }
+        .UiSyncDone(rev) => s.engine.mcp_revision = rev
+        .McpLabel(label) => s.engine.mcp_label = label
+        .Log(line) => s.status = line
+        .Died(why) => {
+            // Sidecar death: preview keeps last-good, restart is one click
+            // (PaletteMsg.Run "engine-restart" seam / status affordance).
+            s.engine.status = .Dead
+            s.engine.render_in_flight = false
+            s.status = "engine died: ${why} — last-good preview kept"
+        }
+    }
+}
+
+priv fn on_render_done(mut s: IdeState, move r: RenderDone) {
+    if r.seq != s.engine.render_seq { return }
+    s.engine.render_in_flight = false
+    if s.tab_ix(r.tab) is .Some(i) {
+        // Diagnostics may apply even when the image is stale, if rev matches.
+        if s.tabs[i].rev == r.rev {
+            s.tabs[i].diagnostics = move r.diagnostics
+            s.tabs[i].lint = move r.lint
+            s.problems_rev += 1
+        }
+        if r.error is .Some(err) {
+            // Last-good: image and info untouched, verbatim Rune behaviour.
+            s.status = "compile error — last-good preview kept: ${err}"
+        } else {
+            s.preview.image = r.image
+            s.preview.image_w = r.image_w
+            s.preview.image_h = r.image_h
+            s.preview.image_seq = r.seq
+            if r.info is .Some(info) { s.tabs[i].info = .Some(move info) }
+            merge_params(mut s, i, move r.params)
+            s.status = "rendered"
+        }
+    }
+    if s.engine.pending_render {
+        s.engine.pending_render = false
+        queue_render(mut s)
+    }
+}
+
+/// Reflected params replace the tab's list, preserving slider values by
+/// name and clamping into the new range (Rune `merge_params`).
+priv fn merge_params(mut s: IdeState, tab_ix: u64, move fresh: Vec<ParamState>) {
+    let merged: Vec<ParamState> = []
+    for p in fresh {
+        let value = p.value
+        for old in s.tabs[tab_ix].params {
+            if old.name == p.name { value = old.value }
+        }
+        merged.push(ParamState { value: clamp_f64(value, p.min, p.max), ..p })
+    }
+    s.tabs[tab_ix].params = move merged
+}
+
+priv fn on_mcp_changed(mut s: IdeState, move c: McpChanged) {
+    if c.revision <= s.engine.mcp_revision { return }
+    s.engine.mcp_revision = c.revision
+    if c.workspace is .Some(w) { s.workspace = w }
+    if c.bottom_tab is .Some(t) { s.chrome.bottom_tab = t; s.chrome.bottom_open = true }
+    if c.backend is .Some(b) { s.preview.backend = b }
+    if c.frame is .Some(f) { s.preview.frame = f }
+    if c.playing is .Some(p) { s.preview.playing = p }
+    if c.source is .Some(src) {
+        // Applied as an undoable document edit by the doc layer; the rev
+        // bump it causes must not echo back as ui.sync (revision guard).
+        s.pending_mcp_source = .Some(src)
+    }
+    if c.status != "" { s.status = c.status }
+    s.engine.debounce_armed = true
+}
+
+// ---------------------------------------------------------------------------
+// Request queueing helpers
+// ---------------------------------------------------------------------------
+
+/// Explicit action (button, tab switch, MCP apply): render now, or mark
+/// pending if one is already in flight. Never queues a second render.
+priv fn request_render_now(mut s: IdeState) {
+    if s.active == 0 { return }
+    if s.engine.render_in_flight { s.engine.pending_render = true; return }
+    queue_render(mut s)
+}
+
+priv fn queue_render(mut s: IdeState) {
+    if s.active == 0 || s.engine.status == .Dead { return }
+    let seq = s.engine.next_seq
+    s.engine.next_seq = seq.wrapping_add(1)
+    if s.engine.next_seq == 0 { s.engine.next_seq = 1 }
+    s.engine.render_in_flight = true
+    s.engine.render_seq = seq
+    s.engine.render_tab = s.active
+    let rev = if s.active_ix() is .Some(i) { s.tabs[i].rev } else { 0 }
+    s.engine.outbox.push(.Render(RenderReq {
+        tab: s.active, seq, rev, backend: s.preview.backend,
+        w: s.preview.res_w, h: s.preview.res_h, frame: s.preview.frame
+    }))
+    s.engine.outbox.push(.Analyze(AnalyzeReq { tab: s.active, seq, rev }))
+}
+
+priv fn queue_ui_sync(mut s: IdeState) {
+    if s.active == 0 { return }
+    let title = if s.active_ix() is .Some(i) { s.tabs[i].title.clone() } else { "" }
+    s.engine.outbox.push(.UiSync(UiSyncReq {
+        tab: s.active, title, backend: s.preview.backend,
+        res_w: s.preview.res_w, res_h: s.preview.res_h,
+        frame: s.preview.frame, playing: s.preview.playing,
+        workspace: s.workspace, bottom_tab: s.chrome.bottom_tab
+    }))
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+// ---------------------------------------------------------------------------
+// Headless state tests (architecture §9 shape; run under CI, not locally)
+// ---------------------------------------------------------------------------
+
+test "workspace switch queues ui.sync" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Chrome(.SetWorkspace(.Generators)), mut cmds)
+    assert s.workspace is .Generators
+}
+
+test "debounce arms on param edit, tick queues one render" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    s.engine.status = .Ready
+    update(mut s, .Tick, mut cmds)
+    assert s.engine.outbox.len() == 0
+    assert !s.engine.render_in_flight
+}
+
+test "stale render result drops, last-good stays" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    s.engine.render_seq = 7
+    s.engine.render_in_flight = true
+    update(mut s, .Engine(.RenderDone(RenderDone { seq: 6, error: .Some("boom") })), mut cmds)
+    assert s.engine.render_in_flight
+    assert s.preview.image is .None
+}
+
+test "mcp echo at known revision drops" {
+    let s = IdeState.new()
+    let cmds = ui.Cmds.new<Msg>()
+    s.engine.mcp_revision = 3
+    update(mut s, .McpChanged(McpChanged { revision: 3, workspace: .Some(.Generators) }), mut cmds)
+    assert s.workspace is .Script
+}

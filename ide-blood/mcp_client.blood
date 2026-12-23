@@ -1,0 +1,462 @@
+/// MCP client for the PrismForge engine, seat W2-09.
+///
+/// One `prismforge mcp` stdio subprocess per open document/tab
+/// (blood-work 05-mcp-inventory.md §5 Option A): newline-delimited
+/// JSON-RPC 2.0 on the child's stdin/stdout, stderr captured separately
+/// for the log pane. The server is stateful and single-document, holds
+/// broken source, and never pushes notifications — poll `ide_status`
+/// and watch `document.revision` for external changes. Requests on one
+/// pipe are processed sequentially server-side, so a long
+/// `render_preview` blocks later calls on this client; that is why each
+/// tab owns its own child.
+///
+/// UNVERIFIED — READ BEFORE TRUSTING THIS FILE:
+/// No build/check/test was run for this seat (write-only, by order).
+/// Every Blood API below is taken from the Blood skill snapshot
+/// (blood-work 01-blood-skill.md) cross-checked against the snapshot
+/// std sources under ~/workspace/scratch/blood/std/, but none of it
+/// has been compiled. Specific unverified points are marked
+/// `UNVERIFIED:` inline; the big ones:
+///   * `std.sys.spawn_io` / `IoChild` full-duplex shape (01 only names
+///     `spawn_io`; signatures here are from std/sys/process/capture.blood).
+///   * `IoChild.write_all` / `read_stdout_within` carrying no
+///     `needs { std.sys.Process }` in the snapshot — if the pinned
+///     0.0.19 toolchain differs, the `needs` rows below grow.
+///   * `std.json.encode` on a `std.json.Value`, `ObjectBuilder`
+///     push/finish, `decode_value_bytes`, `Bytes.to_str_range/consume`.
+///   * A user struct holding the structurally-linear `IoChild`, and
+///     destructuring it back out in `close`/`abort`.
+///   * `try expr` + `Result.ok()` for optional field lookup.
+/// First CI `blood check` on this package is the judge; expect fixes.
+namespace ide_blood
+
+/// JSON-RPC protocol-level error (unknown tool/method, parse, batch).
+/// Tool-level failures are NOT this: they come back as a result with
+/// `isError:true` and surface as `McpToolError` from `call_tool`.
+pub struct McpError {
+    pub code: i64,
+    pub message: str,
+}
+
+/// A `tools/call` result with `isError:true` (bad args, compile error,
+/// path outside allowed roots, ...). `message` is the text content.
+pub struct McpToolError {
+    pub message: str,
+}
+
+/// The child's stdout reached EOF mid-request: it exited or crashed.
+/// Respawn is cheap; re-open the document and replay overrides.
+pub struct McpEof {}
+
+/// A response line broke the protocol (oversized, unparseable shape).
+pub struct McpProtocol {
+    pub message: str,
+}
+
+/// How to spawn the engine. `program` is resolved like any subprocess
+/// program name/path; `root` becomes an allowed file root on top of
+/// the child's cwd (repeatable server-side, one is enough here);
+/// `example` picks the initially open document instead of `warp`.
+pub struct McpSpawn {
+    pub program: str = "prismforge",
+    pub root: Option<str> = .None,
+    pub example: Option<str> = .None,
+    pub cwd: Option<str> = .None,
+    /// Per-read wait bound. A 4K render/export on this pipe can take
+    /// a while; timeouts fail `IoError` (TimedOut) and leave the pipe
+    /// open, but the late response would then desync request ids —
+    /// treat a timeout as fatal for the client and respawn.
+    pub request_timeout_ns: u64 = 120_000_000_000,
+}
+
+/// Server payload cap is 4 MiB per line (05 §2.4); mirror it inbound
+/// so a runaway child cannot grow `rx` without bound. A base64 PNG
+/// preview at pane size fits comfortably; a huge export preview may
+/// not — that is a server limit too, not just ours.
+priv const MAX_LINE_BYTES: u64 = 4_194_304
+
+/// A live MCP session. Structurally linear via `child`: consume with
+/// `close(move c)` (graceful: stdin EOF ends the server, drains and
+/// reaps) or `abort(move c)` (kill the process tree).
+/// UNVERIFIED: user struct wrapping `IoChild` (pattern seen in
+/// pkg/bsqlite oracle `ChildPipe`, not compiled here).
+pub struct McpClient {
+    priv child: std.sys.IoChild,
+    priv next_id: u64,
+    priv rx: std.bytes.Bytes,
+    priv request_timeout_ns: u64,
+}
+
+/// One `render_preview` reply: base64 PNG from the image content
+/// block plus the `structuredContent` meta (width/height/frame,
+/// backend_used, compile_ms/render_ms, frame_hash, diagnostics).
+/// Check meta width/height against the request: gpu/jit backends
+/// ignore requested size and render at scene resolution (05 §3.4).
+pub struct McpPreview {
+    pub png_base64: str,
+    pub mime_type: str,
+    pub meta: std.json.Value,
+}
+
+// ---------------------------------------------------------------------
+// Construction / teardown
+// ---------------------------------------------------------------------
+
+/// Spawn `prismforge mcp [--root <dir>] [--example <name>]` with
+/// piped stdin and separately captured stdout/stderr.
+/// Caller must `initialize` next; split so spawn failure and
+/// handshake failure stay distinguishable in the UI.
+/// UNVERIFIED: `std.sys.command`/`arg`/`in_dir`, `SpawnOptions.piped`.
+pub fn McpClient.spawn(cfg: McpSpawn) -> McpClient needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command(cfg.program)
+    std.sys.arg(mut cmd, "mcp")
+    if cfg.root is .Some(root) {
+        std.sys.arg(mut cmd, "--root")
+        std.sys.arg(mut cmd, root)
+    }
+    if cfg.example is .Some(example) {
+        std.sys.arg(mut cmd, "--example")
+        std.sys.arg(mut cmd, example)
+    }
+    if cfg.cwd is .Some(cwd) {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    McpClient {
+        child,
+        next_id: 1,
+        rx: std.bytes.Bytes.new(),
+        request_timeout_ns: cfg.request_timeout_ns,
+    }
+}
+
+/// Graceful stop: closing stdin ends the server (EOF rule, 05 §2.1);
+/// `IoChild.close` drains remaining stdout/stderr and reaps.
+/// UNVERIFIED: struct destructure with `..` to move `child` out.
+pub fn McpClient.close(move c: McpClient) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let McpClient { child, .. } = move c
+    std.sys.IoChild.close(move child)?
+}
+
+/// Hard stop for a wedged/crashed session: kills the process tree.
+pub fn McpClient.abort(move c: McpClient) needs { std.sys.Process } {
+    let McpClient { child, .. } = move c
+    std.sys.IoChild.abort(move child)
+}
+
+pub fn McpClient.pid(c: McpClient) -> u32 {
+    c.child.pid()
+}
+
+/// Non-blocking drain of whatever the server logged to stderr
+/// (startup banner, diagnostics). Returns "" when nothing is ready.
+/// Note `read_stdout_within` already drains stderr internally to
+/// avoid pipe deadlock; this only surfaces what is buffered.
+/// UNVERIFIED: zero-timeout read failing TimedOut vs returning 0.
+pub fn McpClient.drain_stderr(mut c: McpClient) -> str fails { std.sys.IoError, std.Malformed } {
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = try {
+        c.child.read_stderr_within(mut chunk, 0)?
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+    if n == 0 {
+        ""
+    } else {
+        chunk.to_str()?
+    }
+}
+
+// ---------------------------------------------------------------------
+// JSON helpers (std.json.Value DOM; shapes per 05 §2.3)
+// ---------------------------------------------------------------------
+
+priv fn empty_obj() -> std.json.Value {
+    std.json.ObjectBuilder.finish(move std.json.object())
+}
+
+priv fn str_value(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+priv fn u64_value(n: u64) -> std.json.Value {
+    // Number keeps exact text; interpolation is the u64 -> str path.
+    // UNVERIFIED: interpolation inside a struct literal field.
+    std.json.Value.Number { value: std.json.Number { text: "$n" } }
+}
+
+/// Optional object field. `Value.get` fails `NotFound` on a miss and
+/// on non-objects, which is exactly the optional shape wanted here.
+/// UNVERIFIED: `(try ...).ok()` idiom.
+priv fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match (try v.get(key)).ok() {
+        .Some(found) => .Some(found),
+        .None => .None,
+    }
+}
+
+priv fn str_field(v: std.json.Value, key: str) -> Option<str> {
+    match field(v, key) {
+        .Some(std.json.Value.Str { value }) => .Some(value),
+        _ => .None,
+    }
+}
+
+priv fn bool_field(v: std.json.Value, key: str) -> bool {
+    match field(v, key) {
+        .Some(std.json.Value.Bool { value }) => value,
+        _ => false,
+    }
+}
+
+/// First text content block of a tool result, for error messages.
+priv fn first_text(result: std.json.Value) -> str {
+    match field(result, "content") {
+        .Some(content) => match (try content.at(0)).ok() {
+            .Some(block) => str_field(block, "text") ?? "",
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+// ---------------------------------------------------------------------
+// NDJSON JSON-RPC transport
+// ---------------------------------------------------------------------
+
+/// Serialize one request line (no trailing newline; sender adds it).
+/// Pure, so the wire shape is testable without a subprocess.
+/// UNVERIFIED: `std.json.encode` generic inference on `Value`, and
+/// `ObjectBuilder.push` cloning key+value (per snapshot source).
+priv fn build_request(id: u64, method: str, params: std.json.Value) -> str {
+    let obj: std.json.ObjectBuilder = std.json.object()
+    obj.push("jsonrpc", str_value("2.0"))
+    obj.push("id", u64_value(id))
+    obj.push("method", str_value(method))
+    obj.push("params", params)
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}
+
+priv fn build_notification(method: str, params: std.json.Value) -> str {
+    let obj: std.json.ObjectBuilder = std.json.object()
+    obj.push("jsonrpc", str_value("2.0"))
+    obj.push("method", str_value(method))
+    obj.push("params", params)
+    std.json.encode(std.json.ObjectBuilder.finish(move obj))
+}
+
+/// Interpret one response line for request `want_id`.
+/// `.None` = not our response (notification or stale id): keep
+/// reading. The server sends no notifications today (05 §2), but
+/// skipping them is cheaper than desyncing if that changes.
+priv fn response_result(line: str, want_id: u64) -> Option<std.json.Value> fails { McpError, std.json.Bad } {
+    let msg: std.json.Value = std.json.decode_value_bytes(line, std.json.MAX_DEPTH)?
+    match field(msg, "id") {
+        .Some(std.json.Value.Number { value }) => {
+            if value.text != "$want_id" {
+                return .None
+            }
+        },
+        _ => return .None,
+    }
+    if field(msg, "error") is .Some(err) {
+        let code_text: str = match field(err, "code") {
+            .Some(std.json.Value.Number { value }) => value.text.clone(),
+            _ => "0",
+        }
+        fail McpError {
+            code: std.num.parse_i64(code_text) ?? 0,
+            message: str_field(err, "message") ?? "unknown MCP error",
+        }
+    }
+    .Some(field(msg, "result") ?? std.json.Value.Null)
+}
+
+/// Read one newline-terminated line from the child's stdout,
+/// buffering any partial tail in `rx` for the next call.
+priv fn McpClient.read_line(mut c: McpClient) -> str fails { std.sys.IoError, McpEof, McpProtocol, std.Malformed } {
+    loop {
+        let view: [u8] = c.rx.view_of()
+        for i in 0..view.len() {
+            if view[i] == '\n' {
+                // UNVERIFIED: Bytes.to_str_range / consume signatures.
+                let line: str = c.rx.to_str_range(0, i)?
+                c.rx.consume(i + 1)
+                return line
+            }
+        }
+        if c.rx.len() > MAX_LINE_BYTES {
+            fail McpProtocol { message: "MCP response line exceeds 4 MiB cap" }
+        }
+        // Read into a scratch buffer, then append: avoids borrowing
+        // `c.child` and `c.rx` mutably in the same call.
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+        let n: u64 = c.child.read_stdout_within(mut chunk, c.request_timeout_ns)?
+        if n == 0 {
+            fail McpEof {}
+        }
+        c.rx.push_bytes(chunk.view_of())
+    }
+}
+
+priv fn McpClient.send_line(mut c: McpClient, line: str) fails { std.sys.IoError } {
+    c.child.write_all(line)?
+    c.child.write_all("\n")?
+}
+
+/// One JSON-RPC request/response round trip. Returns the raw
+/// `result` value; protocol errors fail `McpError`.
+pub fn McpClient.request(mut c: McpClient, method: str, params: std.json.Value) -> std.json.Value fails { std.sys.IoError, McpError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    let id: u64 = c.next_id
+    c.next_id += 1
+    c.send_line(build_request(id, method, params))?
+    loop {
+        let line: str = c.read_line()?
+        if !line.is_empty() {
+            if response_result(line, id)? is .Some(result) {
+                return result
+            }
+        }
+    }
+}
+
+/// Fire-and-forget notification (no id, no response expected).
+pub fn McpClient.notify(mut c: McpClient, method: str, params: std.json.Value) fails { std.sys.IoError } {
+    c.send_line(build_notification(method, params))?
+}
+
+// ---------------------------------------------------------------------
+// MCP session + tool helpers (tool catalogue: 05 §3)
+// ---------------------------------------------------------------------
+
+/// `initialize` handshake (protocol 2025-03-26) followed by the
+/// `notifications/initialized` notification. Returns the server's
+/// result: negotiated protocolVersion, capabilities, serverInfo,
+/// usage instructions.
+pub fn McpClient.initialize(mut c: McpClient) -> std.json.Value fails { std.sys.IoError, McpError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    let client_info: std.json.ObjectBuilder = std.json.object()
+    client_info.push("name", str_value("prismforge-ide-blood"))
+    client_info.push("version", str_value("0.1.0"))
+    let params: std.json.ObjectBuilder = std.json.object()
+    params.push("protocolVersion", str_value("2025-03-26"))
+    params.push("capabilities", empty_obj())
+    params.push("clientInfo", std.json.ObjectBuilder.finish(move client_info))
+    let result: std.json.Value = c.request("initialize", std.json.ObjectBuilder.finish(move params))?
+    c.notify("notifications/initialized", empty_obj())?
+    result
+}
+
+/// `tools/list`: all 31 tool definitions with input schemas.
+pub fn McpClient.tools_list(mut c: McpClient) -> std.json.Value fails { std.sys.IoError, McpError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    c.request("tools/list", empty_obj())?
+}
+
+/// Raw `tools/call`: full result envelope (`content`,
+/// `structuredContent`, `isError`). Tool failure fails
+/// `McpToolError` here so no caller can forget the isError check
+/// (05 §2.3); protocol failure (unknown tool) fails `McpError`.
+pub fn McpClient.call_tool_raw(mut c: McpClient, name: str, arguments: std.json.Value) -> std.json.Value fails { std.sys.IoError, McpError, McpToolError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    let params: std.json.ObjectBuilder = std.json.object()
+    params.push("name", str_value(name))
+    params.push("arguments", arguments)
+    let result: std.json.Value = c.request("tools/call", std.json.ObjectBuilder.finish(move params))?
+    if bool_field(result, "isError") {
+        fail McpToolError { message: first_text(result) }
+    }
+    result
+}
+
+/// `tools/call` returning `structuredContent` (the machine-readable
+/// payload; the duplicated text block is ignored, per 05 §2.3).
+/// Falls back to the whole result if a tool ever omits it.
+pub fn McpClient.call_tool(mut c: McpClient, name: str, arguments: std.json.Value) -> std.json.Value fails { std.sys.IoError, McpError, McpToolError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    let result: std.json.Value = c.call_tool_raw(name, arguments)?
+    field(result, "structuredContent") ?? result
+}
+
+/// `ide_status`: server, document (incl. revision), settings,
+/// program, diagnostics summary, params, last_preview, roots, limits.
+/// Poll this to notice external edits — there is no push channel.
+pub fn McpClient.ide_status(mut c: McpClient) -> std.json.Value fails { std.sys.IoError, McpError, McpToolError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    c.call_tool("ide_status", empty_obj())?
+}
+
+/// `list_generators [category]`: the 100 generator designs for the
+/// browser pane; open one with `open_example {name: <id>}`.
+pub fn McpClient.list_generators(mut c: McpClient, category: Option<str>) -> std.json.Value fails { std.sys.IoError, McpError, McpToolError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    let args: std.json.ObjectBuilder = std.json.object()
+    if category is .Some(name) {
+        args.push("category", str_value(name))
+    }
+    c.call_tool("list_generators", std.json.ObjectBuilder.finish(move args))?
+}
+
+/// `set_source {source}`: replace the document. Broken source is
+/// kept server-side and last-good preview retained; the reply is
+/// document + full diagnostics (0-based line/column, byte span,
+/// quick fixes) for the problems panel. Debounce editor edits
+/// before calling; source cap is 1 MiB server-side.
+pub fn McpClient.set_source(mut c: McpClient, source: str) -> std.json.Value fails { std.sys.IoError, McpError, McpToolError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    let args: std.json.ObjectBuilder = std.json.object()
+    args.push("source", str_value(source))
+    c.call_tool("set_source", std.json.ObjectBuilder.finish(move args))?
+}
+
+/// `render_preview [width] [height] [frame]`: base64 PNG + meta.
+/// Defaults server-side: set_resolution or 640x360, current frame.
+/// Compile failure fails `McpToolError` with diagnostics embedded
+/// in the message text. Use meta `frame_hash`/`non_uniform` for
+/// cheap change/blank detection before decoding the PNG.
+pub fn McpClient.render_preview(mut c: McpClient, width: Option<u64>, height: Option<u64>, frame: Option<u64>) -> McpPreview fails { std.sys.IoError, McpError, McpToolError, McpEof, McpProtocol, std.json.Bad, std.Malformed } {
+    let args: std.json.ObjectBuilder = std.json.object()
+    if width is .Some(w) {
+        args.push("width", u64_value(w))
+    }
+    if height is .Some(h) {
+        args.push("height", u64_value(h))
+    }
+    if frame is .Some(f) {
+        args.push("frame", u64_value(f))
+    }
+    let result: std.json.Value = c.call_tool_raw("render_preview", std.json.ObjectBuilder.finish(move args))?
+    let meta: std.json.Value = field(result, "structuredContent") ?? empty_obj()
+    // content[0] is the image block; content[1] repeats meta as text.
+    let block: std.json.Value = match field(result, "content") {
+        .Some(content) => (try content.at(0)).ok() ?? empty_obj(),
+        .None => empty_obj(),
+    }
+    McpPreview {
+        png_base64: str_field(block, "data") ?? "",
+        mime_type: str_field(block, "mimeType") ?? "image/png",
+        meta,
+    }
+}
+
+// ---------------------------------------------------------------------
+// Pure wire-shape tests (no subprocess, no caps needed)
+// ---------------------------------------------------------------------
+
+test "request line is NDJSON JSON-RPC with matching id" {
+    let line: str = build_request(7, "tools/call", empty_obj())
+    assert line.contains("\"jsonrpc\":\"2.0\"")
+    assert line.contains("\"id\":7")
+    assert line.contains("\"method\":\"tools/call\"")
+    assert !line.contains("\n")
+}
+
+test "response_result skips foreign ids and surfaces protocol errors" {
+    let foreign: Option<std.json.Value> = response_result(
+        "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}", 7)?
+    assert foreign is .None
+    let mine: Option<std.json.Value> = response_result(
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}", 7)?
+    assert mine is .Some(_)
+    let code: i64 = try {
+        let _ = response_result(
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32602,\"message\":\"unknown tool\"}}", 7)?
+        0
+    } catch {
+        McpError { code, .. } => code,
+    }
+    assert code == -32602
+}

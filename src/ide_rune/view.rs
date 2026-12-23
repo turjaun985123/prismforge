@@ -389,11 +389,11 @@ fn top_bar(state: &IdeState, win_w: f32) -> El {
                 theme::mono_small(),
                 theme::faint(),
             )
-                .padding(2.0)
-                .px(6.0)
-                .radius(6.0)
-                .fill(theme::panel2())
-                .border(1.0, theme::line()),
+            .padding(2.0)
+            .px(6.0)
+            .radius(6.0)
+            .fill(theme::panel2())
+            .border(1.0, theme::line()),
         );
     if wide {
         bar = bar

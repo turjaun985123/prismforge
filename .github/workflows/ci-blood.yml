@@ -1,0 +1,229 @@
+name: CI Blood IDE (headless verified)
+
+# Blood counterpart of ci-ide.yml (Rune). ide-blood is a Blood package
+# (ide-blood/package.blood, entry ide_blood.main), not a Cargo feature:
+# no rust-toolchain / rust-cache here. Toolchain and wgpu-native are
+# pinned exactly; Blood is pre-alpha with no back-compat before 1.0,
+# so "latest" is never acceptable. Bump the pins together with
+# `toolchain:` in ide-blood/package.blood.
+
+on:
+  push:
+    # blood-port until the port merges to main, then drop it.
+    branches: [main, blood-port]
+    paths:
+      - "ide-blood/**"
+      - ".github/workflows/ci-blood.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-blood-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.19"
+  # Hermetic pin (mirrors ci-compare.yml): a missing/mismatched
+  # toolchain is an error, never a silent auto-download.
+  BLOOD_TOOLCHAIN_AUTO: "0"
+  WGPU_NATIVE_TAG: "v29.0.1.1"
+  WGPU_NATIVE_ASSET: "wgpu-linux-x86_64-release.zip"
+  WGPU_NATIVE_SHA256: "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+
+jobs:
+  blood:
+    name: Blood IDE build + headless render
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record runner facts
+        run: |
+          mkdir -p headless dist
+          {
+            uname -a
+            grep -m1 "model name" /proc/cpuinfo || true
+            nproc
+            free -h | head -2
+          } | tee headless/runner.txt
+          # x86-64-v3 baseline, labelled generic fallback on older
+          # runners (mirrors ci-compare.yml) instead of SIGILL.
+          if grep -qm1 'avx2' /proc/cpuinfo && grep -qm1 'bmi2' /proc/cpuinfo; then
+            echo "blood_cpu=x86-64-v3" | tee -a headless/runner.txt
+          else
+            echo "BLOOD_CPU=generic" >> "$GITHUB_ENV"
+            echo "blood_cpu=generic-runner-lacks-v3" | tee -a headless/runner.txt
+          fi
+
+      # pkg/ui on Linux: Clang >= 19, Vulkan driver, wgpu-native v29,
+      # dev packages for Wayland/XCB/xkbcommon/FreeType/HarfBuzz/
+      # Fontconfig (+ dbus-1, optional= in pkg/ui/package.blood).
+      # Without the dev packages the build still succeeds but the
+      # renderer is silently absent and ui.run returns 2 — the
+      # UI_LINUX_HAS_WGPU build below turns that into a build error.
+      - name: Install Linux UI dependencies (Clang 19+, dev libraries, Vulkan)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libfreetype-dev libharfbuzz-dev \
+            libfontconfig-dev libxkbcommon-dev libxcb1-dev \
+            libxcb-randr0-dev libdbus-1-dev \
+            mesa-vulkan-drivers vulkan-tools pkg-config unzip
+          clang_major() { "$1" --version | head -1 | sed -E 's/.*clang version ([0-9]+).*/\1/'; }
+          CLANG=""
+          if command -v clang >/dev/null && [ "$(clang_major clang)" -ge 19 ]; then
+            CLANG=clang
+          else
+            for v in 21 20 19; do
+              if apt-cache show "clang-$v" >/dev/null 2>&1; then
+                sudo apt-get install -y --no-install-recommends "clang-$v"
+                CLANG="clang-$v"
+                break
+              fi
+            done
+          fi
+          if [ -z "$CLANG" ]; then
+            # Ubuntu releases whose repos top out below Clang 19.
+            codename="$(lsb_release -cs)"
+            curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+              | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+            echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-19 main" \
+              | sudo tee /etc/apt/sources.list.d/llvm-19.list >/dev/null
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang-19
+            CLANG=clang-19
+          fi
+          "$CLANG" --version
+          test "$(clang_major "$CLANG")" -ge 19
+          echo "BLOOD_CLANG=$CLANG" >> "$GITHUB_ENV"
+
+      - name: Install wgpu-native v29 into /usr/local (pinned, SHA-256 verified)
+        run: |
+          curl -fsSLO "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_NATIVE_TAG/$WGPU_NATIVE_ASSET"
+          echo "$WGPU_NATIVE_SHA256  $WGPU_NATIVE_ASSET" | sha256sum -c -
+          sudo unzip -o -q "$WGPU_NATIVE_ASSET" -d /usr/local
+          sudo ldconfig
+          test -f /usr/local/include/webgpu/webgpu.h
+          test -f /usr/local/lib/libwgpu_native.so
+          ls -lh /usr/local/lib/libwgpu_native.so
+
+      # Blood clears CPATH/C_INCLUDE_PATH for native packages; the
+      # BLOOD_CC wrapper is the documented route (pkg/ui/README.md).
+      # UI_LINUX_HAS_WGPU=1 makes missing wgpu headers a build error
+      # instead of a silently renderer-less binary.
+      - name: Write BLOOD_CC wrapper (UI_LINUX_HAS_WGPU=1)
+        run: |
+          cat > "$RUNNER_TEMP/wgpu-cc" <<EOF
+          #!/bin/sh
+          exec $BLOOD_CLANG -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib "\$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/wgpu-cc"
+          echo "BLOOD_CC=$RUNNER_TEMP/wgpu-cc" >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/wgpu-cc"
+
+      # Installer script pinned to the same release tag it installs;
+      # it SHA-256-verifies the toolchain archive against the
+      # release SHA256SUMS.txt before extracting.
+      - name: Install Blood toolchain (pinned)
+        run: |
+          curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version | tee headless/blood-version.txt
+          grep -q "blood $BLOOD_VERSION" headless/blood-version.txt
+
+      # Fetch .Blood deps (ui) at the compiler's release tag and pin
+      # them in package.lock (rides the artifact, like Cargo.lock in
+      # ci-ide.yml). Everything after this runs offline: a missing
+      # pin must fail, not silently download something else.
+      - name: Fetch and lock Blood packages
+        working-directory: ide-blood
+        run: |
+          blood pkg lock
+          ls -lh package.lock
+
+      - name: Check, lint, test (Blood finish gate, offline)
+        working-directory: ide-blood
+        env:
+          BLOOD_OFFLINE: "1"
+        run: |
+          blood --frozen check
+          blood --frozen lint
+          blood --frozen test
+
+      - name: Build ide-blood (release; no --dev)
+        working-directory: ide-blood
+        env:
+          BLOOD_OFFLINE: "1"
+        run: |
+          blood --frozen build ide_blood.main -o ../dist/ide-blood
+          ls -lh ../dist/ide-blood
+          stat -c%s ../dist/ide-blood
+
+      # Renderer really linked in, not the optional= silent degrade.
+      - name: Assert wgpu renderer is linked (ldd)
+        run: |
+          file dist/ide-blood | tee headless/file.txt
+          ldd dist/ide-blood | tee headless/ldd.txt
+          grep -q "libwgpu_native.so" headless/ldd.txt
+          ! grep -q "not found" headless/ldd.txt
+
+      - name: Smoke (version, help, smoke, bad flag)
+        run: |
+          ./dist/ide-blood --version | tee smoke.txt
+          grep -q "prismforge ide-blood" smoke.txt
+          ./dist/ide-blood --help | tee -a smoke.txt
+          grep -q -- "--smoke" smoke.txt
+          ./dist/ide-blood --smoke | tee -a smoke.txt
+          grep -q "ide-blood smoke ok" smoke.txt
+          set +e
+          ./dist/ide-blood --nope
+          test $? -eq 2
+
+      # Offscreen native-GPU render (ui.smoke precedent:
+      # --headless-render out.png --frames N). Hard gate: if the
+      # flag is missing or the PNG is blank, this job is red —
+      # a renderer-less build must never pass as verified.
+      - name: Headless render (non-blank PNG assert)
+        run: |
+          ./dist/ide-blood --headless-render headless/ide-blood.png --frames 20
+          ls -lh headless/ide-blood.png
+          python3 - <<'PY'
+          import struct, sys, zlib
+
+          data = open("headless/ide-blood.png", "rb").read()
+          assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+          pos, idat, w, h = 8, b"", 0, 0
+          while pos < len(data):
+              (length,) = struct.unpack(">I", data[pos:pos + 4])
+              kind = data[pos + 4:pos + 8]
+              chunk = data[pos + 8:pos + 8 + length]
+              if kind == b"IHDR":
+                  w, h = struct.unpack(">II", chunk[:8])
+              elif kind == b"IDAT":
+                  idat += chunk
+              pos += 12 + length
+          raw = zlib.decompress(idat)
+          distinct = len(set(raw))
+          print(f"png {w}x{h} bytes={len(data)} raw={len(raw)} distinct_raw_bytes={distinct}")
+          assert w >= 800 and h >= 600, f"unexpected PNG size {w}x{h}"
+          # A blank frame's filtered scanlines are near-constant;
+          # a real IDE frame (bars, rail, text) is not.
+          assert distinct > 32, "headless PNG looks blank"
+          PY
+
+      - name: Upload binary, headless PNG, lockfile, diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-blood-headless
+          path: |
+            headless/
+            dist/ide-blood
+            ide-blood/package.lock
+            smoke.txt
+          if-no-files-found: error
+          retention-days: 30
