@@ -22,8 +22,12 @@ fn frac1(x: float) -> float {
 
 // Tape-local coordinates: origin at frame centre, x along the tape,
 // y across it. The band centreline flutters with a gentle sine.
+// Framing scale 0.55: at 1.0 the strip crossed both side edges
+// (torn ends off-canvas, artwork bbox = full width); scaled, the
+// whole strip including torn ends and shadow sits inside the
+// canvas margins (CI bbox assert).
 fn tape_q(p: vec2) -> vec2 {
-    return rotate(p - vec2(0.5, 0.5), -0.40);
+    return rotate((p - vec2(0.5, 0.5)) / 0.55, -0.40);
 }
 
 fn tape_dy(q: vec2) -> float {
@@ -45,11 +49,11 @@ scene "Caution Tape" {
     seed 1353;
     background #E8E6E1;
 
-    // Studio backdrop: soft radial falloff.
+    // Studio backdrop: flat declared bg colour. (A radial gradient
+    // here pushed the corners past the CI corner tolerance and made
+    // the artwork bbox span the full canvas.)
     layer backdrop {
-        let p = vec2(uv.x * aspect, uv.y);
-        let d = length(p - vec2(0.5, 0.5));
-        color = mix(bg * 1.05, bg * 0.90, smoothstep(0.1, 0.85, d));
+        color = bg;
         alpha = 1.0;
     }
 
@@ -88,6 +92,8 @@ scene "Caution Tape" {
         alpha = tape_mask(q, 0.006);
     }
 
-    effects { vignette(0.12); }
+    // Subtle vignette only: corner factor 1 - 2*0.03 = 0.94 linear
+    // (~7/255 in sRGB), inside the CI corner tolerance.
+    effects { vignette(0.03); }
     export "caution-tape.png";
 }

@@ -181,7 +181,11 @@ fn albedo_of(mat: float, q: vec3) -> color {
 }
 
 
-fn camera_eye() -> vec3 { return vec3(0.0, 2.2, 5.4); }
+// Eye dollied back along the view axis by 1/0.88 from the original
+// (0, 2.2, 5.4) so the composition scales ~0.88 and the leaning /
+// flat chips sit inside the canvas margins instead of touching
+// the left/right edges (CI bbox assert).
+fn camera_eye() -> vec3 { return vec3(0.0, 2.432, 6.136); }
 fn camera_target() -> vec3 { return vec3(0.0, 0.5, 0.0); }
 fn camera_fov() -> float { return 40.0; }
 fn shadow_radius() -> float { return 2.0; }

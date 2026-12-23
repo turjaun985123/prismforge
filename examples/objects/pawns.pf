@@ -3,7 +3,7 @@
 // Original stylized approximation: five glossy pawns in a row, each
 // a smooth union of base, plinth, tapered body, collar and head,
 // shaded with a cylindrical highlight, specular dot and rim light
-// over a studio wall/floor backdrop with soft contact shadows. Not
+// over a flat studio background with soft contact shadows. Not
 // a 3D render and not traced from a photograph; the pawns are flat
 // distance-field silhouettes, so they cannot be re-posed or relit
 // from another angle.
@@ -42,15 +42,12 @@ scene "Pawns" {
     seed 1907;
     background #F2EEE7;
 
-    // Studio backdrop: wall above the ground line, floor below,
-    // with a soft horizon blend.
+    // Studio backdrop: flat declared bg colour. (A wall/floor
+    // gradient here pushed the corners past the CI corner tolerance
+    // and made the artwork bbox span the full canvas; the contact
+    // shadows still ground the row at GROUND_Y.)
     layer backdrop {
-        let wall = mix(bg * 1.04, bg * 0.97,
-            smoothstep(0.0, GROUND_Y, uv.y));
-        let floor_col = mix(bg * 0.93, bg * 0.86,
-            smoothstep(GROUND_Y, 1.0, uv.y));
-        color = mix(wall, floor_col,
-            smoothstep(GROUND_Y - 0.012, GROUND_Y + 0.012, uv.y));
+        color = bg;
         alpha = 1.0;
     }
 
@@ -109,6 +106,8 @@ scene "Pawns" {
         alpha = fill(best_d, 0.004);
     }
 
-    effects { vignette(0.10); }
+    // Subtle vignette only: corner factor 1 - 2*0.03 = 0.94 linear
+    // (~7/255 in sRGB), inside the CI corner tolerance.
+    effects { vignette(0.03); }
     export "pawns.png";
 }

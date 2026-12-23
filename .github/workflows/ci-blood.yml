@@ -114,11 +114,16 @@ jobs:
       # BLOOD_CC wrapper is the documented route (pkg/ui/README.md).
       # UI_LINUX_HAS_WGPU=1 makes missing wgpu headers a build error
       # instead of a silently renderer-less binary.
+      # -fgnu-inline-asm: pkg/ui linux shell_linux.c UI_LINUX_DEP_LIB
+      # uses __asm__ to emit the .deplibs section; without it Clang
+      # fails "GNU-style inline assembly is disabled" (CI 51329499548).
+      # It must follow "$@" so it wins over any -fno-gnu-inline-asm
+      # Blood passes itself (last -f/-fno flag wins in Clang).
       - name: Write BLOOD_CC wrapper (UI_LINUX_HAS_WGPU=1)
         run: |
           cat > "$RUNNER_TEMP/wgpu-cc" <<EOF
           #!/bin/sh
-          exec $BLOOD_CLANG -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib "\$@"
+          exec $BLOOD_CLANG -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib "\$@" -fgnu-inline-asm
           EOF
           chmod +x "$RUNNER_TEMP/wgpu-cc"
           echo "BLOOD_CC=$RUNNER_TEMP/wgpu-cc" >> "$GITHUB_ENV"

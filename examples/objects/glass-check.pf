@@ -31,11 +31,13 @@ scene "Glass Checkmark" {
     seed 4242;
     background #EEF3F6;
 
-    // Studio backdrop with a faint badge ring behind the tick.
+    // Studio backdrop: flat declared bg colour (a radial gradient
+    // here pushed the corners past the CI corner tolerance and made
+    // the artwork bbox span the full canvas), with a faint badge
+    // ring behind the tick.
     layer backdrop {
         let p = vec2(uv.x * aspect, uv.y);
-        let d = length(p - vec2(0.5, 0.5));
-        var col = mix(bg * 1.04, bg * 0.92, smoothstep(0.1, 0.85, d));
+        var col = bg;
         let ring = stroke(sd_circle(p - vec2(0.5, 0.5), 0.375), 0.0035);
         col = mix(col, hsv(hue, 0.35, 0.80), ring * 0.35);
         color = col;
@@ -87,6 +89,8 @@ scene "Glass Checkmark" {
         alpha = mask * 0.95;
     }
 
-    effects { vignette(0.10); }
+    // Subtle vignette only: corner factor 1 - 2*0.03 = 0.94 linear
+    // (~7/255 in sRGB), inside the CI corner tolerance.
+    effects { vignette(0.03); }
     export "glass-check.png";
 }
