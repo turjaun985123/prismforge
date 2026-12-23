@@ -447,7 +447,7 @@ fn top_bar(state: &IdeState, win_w: f32) -> El {
                 .padding(8.0)
                 .px(12.0)
                 .radius(10.0)
-                .fill(theme::panel2())
+            .fill(theme::panel2())
                 .border(1.0, theme::line())
                 .hover(Color::WHITE.alpha(0.05))
                 .cursor(Cursor::Pointer)
@@ -472,11 +472,11 @@ fn top_bar(state: &IdeState, win_w: f32) -> El {
                 )
                 .child(
                     txt("Ctrl P".to_string(), theme::mono_small(), theme::muted())
-                        .padding(2.0)
-                        .px(6.0)
+                    .padding(2.0)
+                    .px(6.0)
                         .radius(5.0)
                         .fill(theme::panel3())
-                        .border(1.0, theme::line()),
+                    .border(1.0, theme::line()),
                 ),
         )
         .child(el().grow(1.0))
@@ -1295,7 +1295,7 @@ fn timeline_panel(state: &IdeState) -> Option<El> {
                 .child(
                     el().grow(1.0)
                         .h(18.0)
-                        .radius(6.0)
+                    .radius(6.0)
                         .fill(color.alpha(0.16))
                         .border(1.0, color.alpha(0.45))
                         .clip_rounded(6.0)
