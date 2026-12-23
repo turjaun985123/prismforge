@@ -1152,14 +1152,7 @@ fn minimap(state: &IdeState, height: f32) -> El {
             .w(width);
         map = map.child(row().child(el().w(indent.min(24.0))).child(bar));
     }
-    let viewport_y = 8.0 + caret_line as f32 * (line_h + 1.0);
-    map.child(
-        el().absolute(4.0, viewport_y.min(height - 48.0).max(4.0))
-            .size(76.0, 44.0)
-            .radius(6.0)
-            .border(1.0, theme::cyan().alpha(0.4))
-            .fill(theme::cyan().alpha(0.05)),
-    )
+    map
 }
 
 fn script_workspace(state: &IdeState, win_w: f32, win_h: f32) -> El {
@@ -1367,20 +1360,24 @@ fn timeline_panel(state: &IdeState) -> Option<El> {
                                 }
                             })
                             .child(
-                                el().w(300.0).h(5.0).radius(999.0).fill(theme::panel3()).child(
-                                    el().w((300.0 * fraction).max(6.0))
-                                        .h(5.0)
-                                        .radius(999.0)
-                                        .linear_gradient(
-                                            std::f32::consts::FRAC_PI_2,
-                                            theme::prism_stops(),
-                                        ),
-                                ),
+                                el().w(300.0)
+                                    .h(5.0)
+                                    .radius(999.0)
+                                    .fill(theme::panel3())
+                                    .child(
+                                        el().w((300.0 * fraction).max(6.0))
+                                            .h(5.0)
+                                            .radius(999.0)
+                                            .linear_gradient(
+                                                std::f32::consts::FRAC_PI_2,
+                                                theme::prism_stops(),
+                                            ),
+                                    ),
                             ),
                     )
                     .child(badge(
                         format!(
-                            "Frame {:03} / {} · {:.2}s · {:.0} fps",
+                            "Frame {:03}/{} · {:.2}s · {:.0}fps",
                             state.frame,
                             frames,
                             state.frame as f32 / fps.max(1.0),
@@ -1767,7 +1764,7 @@ fn palette_swatches(hexes: &[String]) -> El {
             Color::WHITE.alpha(0.92)
         };
         row_el = row_el.child(
-            el().w(58.0)
+            el().w(54.0)
                 .h(40.0)
                 .radius(9.0)
                 .fill(color)
@@ -1880,8 +1877,7 @@ fn param_controls(state: &IdeState, track_w: f32) -> Vec<El> {
     };
     if tab.params.is_empty() {
         return vec![txt(
-            "Declare a param with a range to get live sliders here."
-                .to_string(),
+            "Declare a param with a range to get live sliders here.".to_string(),
             theme::small(),
             theme::faint(),
         )];
