@@ -133,7 +133,7 @@ jobs:
         run: |
           test "$(find examples/generators -name '*.pf' | wc -l)" -eq 100
           test -f examples/generators/index.toml
-          zip -qr dist/prismforge-examples.zip examples docs skills ide-blood README.md CHANGELOG.md LICENSE
+          zip -qr dist/prismforge-examples.zip examples docs skills ide-blood README.md CHANGELOG.md LICENSE -x 'ide-blood/.blood/*' 'ide-blood/.blood-db/*'
           zip -qr dist/prismforge-skill.zip skills/prismforge
           unzip -l dist/prismforge-examples.zip | grep -c 'examples/generators/.*\.pf'
           cd dist && sha256sum prismforge-* > SHA256SUMS && cat SHA256SUMS
