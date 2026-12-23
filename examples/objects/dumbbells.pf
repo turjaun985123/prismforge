@@ -115,29 +115,46 @@ fn metal_color() -> color {
 }
 
 fn dumbbell(q: vec3, center: vec3, yaw: float) -> Hit {
-    let p = rot_y(q - center, yaw);
-    let bar = hit(capsule3(p, vec3(-0.88, 0.0, 0.0), vec3(0.88, 0.0, 0.0), 0.085), 2.0, 0.35, 1.0);
-    let grip = hit(capsule3(p, vec3(-0.34, 0.0, 0.0), vec3(0.34, 0.0, 0.0), 0.105), 3.0, 0.7, 0.0);
-    let plate_l1 = hit(cylinder3(rot_z(p - vec3(-0.56, 0.0, 0.0), 1.5708), 0.09, 0.42), 0.0, 0.42, 0.0);
-    let plate_r1 = hit(cylinder3(rot_z(p - vec3(0.56, 0.0, 0.0), 1.5708), 0.09, 0.42), 0.0, 0.42, 0.0);
-    let plate_l2 = hit(cylinder3(rot_z(p - vec3(-0.76, 0.0, 0.0), 1.5708), 0.07, 0.33), 0.0, 0.42, 0.0);
-    let plate_r2 = hit(cylinder3(rot_z(p - vec3(0.76, 0.0, 0.0), 1.5708), 0.07, 0.33), 0.0, 0.42, 0.0);
-    let ring_l = hit(torus3(rot_z(p - vec3(-0.84, 0.0, 0.0), 1.5708), 0.22, 0.032), 1.0, 0.35, 0.0);
-    let ring_r = hit(torus3(rot_z(p - vec3(0.84, 0.0, 0.0), 1.5708), 0.22, 0.032), 1.0, 0.35, 0.0);
-    let collar_l = hit(cylinder3(rot_z(p - vec3(-0.42, 0.0, 0.0), 1.5708), 0.045, 0.15), 2.0, 0.3, 1.0);
-    let collar_r = hit(cylinder3(rot_z(p - vec3(0.42, 0.0, 0.0), 1.5708), 0.045, 0.15), 2.0, 0.3, 1.0);
+    // The dumbbell is mirror-symmetric about x = 0, so fold x
+    // once and emit each plate/ring/collar a single time (the
+    // unrolled left/right pairs exceeded the 8192 register
+    // limit, E0801). Plates, rings and collars are axis-X
+    // cylinders/torus: with radial = length(yz) their SDFs are
+    // max(radial - r, abs(x - cx) - h) and
+    // length(vec2(radial - major, x - cx)) - minor, exactly the
+    // old cylinder3/torus3(rot_z(p - c, 1.5708)) forms without
+    // a sin/cos rotation per part. Same geometry, same look.
+    let local = rot_y(q - center, yaw);
+    let p = vec3(abs(local.x), local.y, local.z);
+    let radial = length(vec2(p.y, p.z));
+    let bar = hit(capsule3(p, vec3(0.0, 0.0, 0.0), vec3(0.88, 0.0, 0.0), 0.085), 2.0, 0.35, 1.0);
+    let grip = hit(capsule3(p, vec3(0.0, 0.0, 0.0), vec3(0.34, 0.0, 0.0), 0.105), 3.0, 0.7, 0.0);
+    let plate1 = hit(max(radial - 0.42, abs(p.x - 0.56) - 0.09), 0.0, 0.42, 0.0);
+    let plate2 = hit(max(radial - 0.33, abs(p.x - 0.76) - 0.07), 0.0, 0.42, 0.0);
+    let ring = hit(length(vec2(radial - 0.22, p.x - 0.84)) - 0.032, 1.0, 0.35, 0.0);
+    let collar = hit(max(radial - 0.15, abs(p.x - 0.42) - 0.045), 2.0, 0.3, 1.0);
     var body = union_hit(bar, grip);
-    body = union_hit(body, union_hit(plate_l1, plate_r1));
-    body = union_hit(body, union_hit(plate_l2, plate_r2));
-    body = union_hit(body, union_hit(ring_l, ring_r));
-    return union_hit(body, union_hit(collar_l, collar_r));
+    body = union_hit(body, plate1);
+    body = union_hit(body, plate2);
+    body = union_hit(body, ring);
+    return union_hit(body, collar);
 }
 
 fn map_scene(p: vec3) -> Hit {
     let q = rot_y(p, angle);
-    let front = dumbbell(q, vec3(-0.5, 0.42, 0.42), 0.55);
-    let back = dumbbell(q, vec3(0.55, 0.42, -0.5), -0.4);
-    return union_hit(front, back);
+    // Looped over the pair (coins/chrome-orbs idiom) so
+    // dumbbell() is emitted once, not unrolled per instance:
+    // the unrolled version exceeded the 8192 register limit.
+    var body = hit(100.0, 0.0, 0.5, 0.0);
+    let centers = [
+        vec3(-0.5, 0.42, 0.42),
+        vec3(0.55, 0.42, -0.5)
+    ];
+    let yaws = [0.55, -0.4];
+    for i in 0..2 {
+        body = union_hit(body, dumbbell(q, centers[i], yaws[i]));
+    }
+    return body;
 }
 
 fn albedo_of(mat: float, q: vec3) -> color {

@@ -546,7 +546,7 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
                         .Some(s.ide.tabs[i].doc.clone())
                     } else { .None }
                     let owner: Option<ui.authority.Owner> = if active_ix(s) is .Some(i) {
-                        .Some(s.ide.tabs[i].pane.clone())
+                        .Some(s.ide.tabs[i].pane)
                     } else { .None }
                     editor_pane(editor_vm(s), |m: EditorPaneMsg| -> RootMsg { RootMsg.Editor(m) }, doc, owner, mut v)
                     if timeline_vm(s) is .Some(timeline) {

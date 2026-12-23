@@ -526,12 +526,12 @@ priv fn sidebar_list<Msg>(
         style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
     })
     if s.mode == .Explorer {
-        explorer_body(s, mut v, st.clone(), send)
+        explorer_body(s, mut v, st, send)
     } else {
-        examples_body(s, mut v, st.clone(), send)
+        examples_body(s, mut v, st, send)
     }
-    outline_section(s, mut v, st.clone(), send)
-    libraries_section(s, mut v, st.clone(), send)
+    outline_section(s, mut v, st, send)
+    libraries_section(s, mut v, st, send)
     v.end(move list_g)
     v.end(move scroll_g)
 }
@@ -548,8 +548,8 @@ priv fn sidebar_root<Msg>(
 ) {
     v.row("sidebar", ui.Box { w: .Fixed(s.width), h: .Fill, gap: 0.0 }) { mut v =>
         v.col("sidebar_body", ui.Box { style: panel, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            sidebar_head(s, mut v, st.clone(), send)
-            sidebar_list(s, mut v, st.clone(), send)
+            sidebar_head(s, mut v, st, send)
+            sidebar_list(s, mut v, st, send)
         }
         v.rect("sidebar_divider", ui.Box { style: divider, w: .Fixed(1.0), h: .Fill })
     }

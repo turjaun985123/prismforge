@@ -44,7 +44,17 @@ NONBLANK_STDDEV_MIN = 5.0       # per-channel luminance-ish stddev, 0..255
 UNIQUE_COLOURS_MIN = 500        # halftone field should be far above this
 SMOOTH_MAX_MEDIAN_RATIO = 4.0   # max consecutive step vs median step
 CLOSURE_MEAN_MAX = 0.5          # frame48 vs frame0 mean|d|; expect exactly 0
-FIDELITY_MEAN_MAX = 6.0         # mp4-decoded vs kept PNG, CRF 18 halftone
+# Calibrated from the first artifact (CI Video 51328236241), replacing
+# the 6.0 guesswork value: measured mp4-vs-PNG mean|d| was
+# {0: 5.80, 24: 6.08, 47: 6.41} with seam/closure/motion all passing,
+# i.e. a correct encode already sits at ~6. That is expected here:
+# the halftone dot field is high-frequency chroma detail, so yuv420p
+# chroma subsampling plus CRF 18 DCT quantisation shifts most pixels
+# by a few counts even when nothing is wrong. 8.0 keeps ~25% headroom
+# over the worst measured frame while staying meaningful: a wrong
+# colour matrix/range (the failure this assert exists to catch) is a
+# systematic shift of tens of counts, far above 8.
+FIDELITY_MEAN_MAX = 8.0         # mp4-decoded vs kept PNG, CRF 18 halftone
 SUN_PRESENT_MIN_FRAMES = 24     # orange mask found in >= half the frames
 # Orange sun mask, from the reference palette (sun #F59A23 / #E4572E).
 # GUESSWORK until calibrated against the authored scene's actual inks.
