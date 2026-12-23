@@ -34,6 +34,7 @@ prismforge/
 │   ├── palettes.md           <- all 50 palette names
 │   ├── examples-index.md     <- 54 example programs grouped by feature
 │   ├── workflows.md          <- which tool for which job
+│   ├── mcp.md                <- LIVE MCP control: transports, 32 tools, security
 │   └── repo-development.md   <- CI map, laws, adding features
 ├── templates/                <- copy-and-edit .pf starters
 │   ├── starter-2d.pf         <- minimal layer program

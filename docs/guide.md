@@ -565,7 +565,7 @@ texture programs optimized too; `ir`/`optimize-report` also print the typed HIR/
 emit-wgsl, watch/sweep/compile-dir, fuzz (deterministic mutational
 fuzzing of lexer/parser/decoder/verifier/imports, JSON counts),
 init/build/clean/package,
-serve/lsp/doctor. Run `prismforge <command> --help` for flags.
+serve/lsp/mcp/doctor. Run `prismforge <command> --help` for flags.
 
 Workflows: wallpaper (`render --design ... --resolution 3840x2160`),
 stock pack (`batch --all --variations 5` + validate + metadata +
@@ -588,3 +588,110 @@ to sell (MIT engine); use centered_uv for geometry; reproduce with
 same source + seed + params; full spec in docs/language-reference.md,
 docs/grammar.ebnf, docs/bytecode-specification.md; 54 examples in
 examples/.
+
+## Live MCP control (AI agents)
+
+PrismForge is an MCP (Model Context Protocol) server: an agent can
+open, edit, diagnose, render and export the live document instead of
+shelling out per change. JSON-RPC 2.0, MCP protocol 2025-03-26
+(2025-06-18 / 2024-11-05 clients also accepted):
+`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`,
+`resources/read`, `prompts/list` (empty). HTTP is streamable-HTTP
+style single-endpoint `POST /mcp` with one JSON response per
+request — no SSE stream, no server-initiated notifications, no
+batching. Stdio is newline-delimited JSON-RPC.
+
+Transports:
+
+- `prismforge mcp` — headless core over stdio (no window, CI/agent
+  friendly). Options: `--example <name>`, `--root <dir>` (repeatable
+  extra allowed root for file tools).
+- `prismforge mcp --http-port <port>` — headless core over loopback
+  HTTP; prints URL + session token (`--http-port 0` picks a free
+  port).
+- `prismforge-ide --mcp` — same stdio server from the IDE binary.
+- `prismforge-ide --mcp-port <port>` — the IDE window hosts MCP over
+  loopback HTTP sharing the window's document: MCP edits land in the
+  editor/preview on the next frame, UI edits are visible to MCP
+  `get_source`/`ide_status`. Token printed to stdout and shown in
+  the status bar (`MCP 127.0.0.1:<port> · token …`, click for full
+  connection details). Command palette (Ctrl+P) → "Start MCP
+  Server" / "Stop MCP Server" (default port 8765) works in any
+  running window.
+
+Connect an agent (stdio):
+
+```json
+{
+  "mcpServers": {
+    "prismforge": { "command": "prismforge", "args": ["mcp"] }
+  }
+}
+```
+
+Connect to the live IDE window (HTTP):
+
+```json
+{
+  "mcpServers": {
+    "prismforge-ide": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer <session-token>" }
+    }
+  }
+}
+```
+
+Tools (32): `ide_status`, `list_examples`, `list_generators`
+(categories + counts), `list_palettes`, `list_profiles`,
+`open_example` (embedded example, generator id, or
+`examples/<name>.pf`), `open_file`, `new_scene`, `get_source`,
+`set_source`, `apply_patch` (exact find/replace; errors when absent
+or ambiguous), `insert_text` (offset or line/column), `save_file`,
+`list_params`, `set_param` (clamped to the declared range like the
+IDE sliders; `null` clears), `set_seed`, `set_palette` (palette id
+or custom stops; replaces the scene's `main` palette, else first
+declared), `set_profile` (art-director grade after render),
+`set_resolution`, `set_backend` (cpu/gpu/jit/auto, honest
+availability), `render_preview` (PNG image content + timings, frame
+hash, luminance stddev, diagnostics), `get_diagnostics`,
+`format_source`, `export_image` (custom size/format),
+`export_sequence` (pattern/dir, frames, fps), `animation_seek`,
+`animation_play`, `animation_pause`, `list_commands`, `run_command`,
+`screenshot_ide`.
+
+Resources: `prismforge://source`, `prismforge://diagnostics`,
+`prismforge://preview` (last-preview metadata, last-good across
+compile errors), `prismforge://status`.
+
+Example session (tool calls): `ide_status` → `open_example
+{"name":"warp"}` → `list_params` → `set_param {"name":"strength",
+"value":2.4}` → `render_preview {"width":640,"height":360}` (look at
+the image) → `apply_patch` to tweak a colour → `get_diagnostics` →
+`export_image {"path":"output/warp.png","width":3840,"height":2160}`.
+
+Security and honest limits:
+
+- HTTP binds `127.0.0.1` only and requires the per-session bearer
+  token (`Authorization: Bearer <token>`); non-loopback
+  `Host`/`Origin` headers are rejected (DNS-rebinding defence);
+  payloads are capped at 4 MiB, source at 1 MiB, renders at
+  16384 px per side / 64 Mpx, sequences at 600 frames.
+- File tools are confined to the working directory plus `--root`
+  directories; `..` traversal and symlink escapes outside those
+  roots are rejected. `open_file`/`save_file` only touch `.pf`.
+- The token is shown in the IDE / printed at startup and is never
+  returned by tools.
+- `screenshot_ide` is not available through MCP — the window is
+  rendered by Rune tooling (`prismforge-ide --snap out.png --scene
+  script --size 1600x1000 --settle`); the tool returns that guidance
+  as an error. Use `render_preview` for the scene image.
+- Headless `animation_play` records playing state; only the live
+  window advances frames. Headless `render_preview` renders the
+  current frame (seek first).
+- Seed/palette/profile/resolution/backend are shared render
+  settings: in the live window they mirror the generator browser
+  and preview controls.
+- GPU/JIT backends report honestly when not compiled in
+  (`--features gpu` / `--features jit`); `auto` falls back to CPU.

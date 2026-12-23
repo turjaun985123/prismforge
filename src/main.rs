@@ -210,6 +210,24 @@ enum Command {
     },
     /// Run the PrismScript language server over stdio
     Lsp,
+    /// Run the MCP (Model Context Protocol) control server: live
+    /// agent control of the document/preview/export. Stdio by
+    /// default; --http-port serves loopback HTTP with a session
+    /// token instead. File tools are confined to the working
+    /// directory plus any --root directories.
+    Mcp {
+        /// Serve MCP over http://127.0.0.1:<port>/mcp (0 = pick a
+        /// free port) instead of stdio; prints URL + bearer token
+        #[arg(long)]
+        http_port: Option<u16>,
+        /// Extra allowed root directory for MCP file tools
+        /// (repeatable); the working directory is always allowed
+        #[arg(long = "root")]
+        roots: Vec<PathBuf>,
+        /// Open this example/generator id at startup
+        #[arg(long)]
+        example: Option<String>,
+    },
     /// Deterministic mutational fuzzing (lexer/parser/decoder/
     /// verifier/imports); bounded by iterations and seconds
     Fuzz {
@@ -637,6 +655,11 @@ fn main() -> Result<()> {
             resolution,
         } => script_gpu_bench(&file, iterations, &resolution),
         Command::Lsp => prismforge::lsp::serve_lsp(),
+        Command::Mcp {
+            http_port,
+            roots,
+            example,
+        } => serve_mcp(http_port, &roots, example.as_deref()),
         Command::Fuzz {
             iterations,
             seconds,
@@ -677,6 +700,35 @@ fn main() -> Result<()> {
         } => contact_sheet_command(&input, columns, html),
         Command::Compare { input, threshold } => compare_command(&input, threshold),
         Command::Doctor => doctor(),
+    }
+}
+
+fn serve_mcp(http_port: Option<u16>, roots: &[PathBuf], example: Option<&str>) -> Result<()> {
+    let handle = prismforge::mcp::ControlHandle::new(roots);
+    if let Some(example) = example {
+        let result = handle
+            .call_tool("open_example", &serde_json::json!({ "name": example }))
+            .map_err(|message| anyhow::anyhow!(message))?;
+        if result["isError"] == true {
+            bail!("opening example '{example}' failed: {result}");
+        }
+    }
+    match http_port {
+        None => prismforge::mcp::serve_stdio(&handle),
+        Some(port) => {
+            handle.set_transport("http (headless)");
+            let (port, token) = handle
+                .start_http(port)
+                .map_err(|message| anyhow::anyhow!(message))?;
+            println!("PrismForge MCP server (headless core, live document control)");
+            println!("  url:   http://127.0.0.1:{port}/mcp");
+            println!("  token: {token}");
+            println!("  auth:  Authorization: Bearer {token}");
+            println!("Loopback only. Ctrl+C to stop.");
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
     }
 }
 

@@ -28,33 +28,21 @@ use crate::compiler::types;
 use crate::compiler::{Analysis, analyze};
 use crate::engine::{Framebuffer, Profile, Quality, RenderSettings, ToneMapping};
 use crate::export::{ImageFormat, ManifestInput, build_manifest, file_checksum, save_image};
+use crate::mcp::{ControlHandle, UiSync};
 use crate::script::{self, ParamInfo, Program};
 
 pub use theme::Accent;
 pub use view::view;
 
-/// Examples embedded in the binary so the IDE works from any
-/// directory. Disk `examples/*.pf` beside the working directory are
-/// merged into the browser and take precedence.
-pub const EMBEDDED_EXAMPLES: &[(&str, &str)] = &[
-    ("first", include_str!("../../examples/first.pf")),
-    ("warp", include_str!("../../examples/warp.pf")),
-    ("nebula", include_str!("../../examples/nebula.pf")),
-    ("aurora", include_str!("../../examples/aurora.pf")),
-    ("liquid", include_str!("../../examples/liquid.pf")),
-    ("marble", include_str!("../../examples/marble.pf")),
-    ("prism", include_str!("../../examples/prism.pf")),
-    ("sunset", include_str!("../../examples/sunset.pf")),
-    (
-        "galaxy-particles",
-        include_str!("../../examples/galaxy-particles.pf"),
-    ),
-    ("animation", include_str!("../../examples/animation.pf")),
-    ("studio-gold", include_str!("../../examples/studio-gold.pf")),
-    ("geometry", include_str!("../../examples/geometry.pf")),
-];
+/// Examples embedded in the binary (shared with the MCP control
+/// core in `crate::mcp`, so IDE and agents open the same set).
+pub use crate::mcp::{EMBEDDED_EXAMPLES, NEW_SCENE};
 
-const NEW_SCENE: &str = "scene \"Untitled\" {\n    resolution 1280 x 720;\n    seed 82931;\n    background #070812;\n    palette prism { #070812, #2A1A5E, #FF77CC, #FFCE62, #00DAFF }\n    layer main {\n        let p = domain_warp(centered_uv * 2.0, 1.4);\n        let n = fbm(p * 1.8, octaves: 6);\n        color = gradient(prism, clamp(n * 1.15, 0.0, 1.0));\n    }\n    effects { vignette(0.22); }\n    export \"untitled.png\";\n}\n";
+/// MCP HTTP port requested on the command line
+/// (`prismforge-ide --mcp-port <port>`), read once by
+/// `IdeState::new`. Unset for normal window/tooling runs; the
+/// command palette can start/stop the server at any time.
+static MCP_PORT: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Workspace {
@@ -637,6 +625,16 @@ pub const COMMANDS: &[Command] = &[
         title: "Open Example: Nebula",
         hint: "",
     },
+    Command {
+        id: "mcp-start",
+        title: "Start MCP Server (127.0.0.1:8765)",
+        hint: "",
+    },
+    Command {
+        id: "mcp-stop",
+        title: "Stop MCP Server",
+        hint: "",
+    },
 ];
 
 /// Whole IDE state.
@@ -684,6 +682,14 @@ pub struct IdeState {
     latest: Latest<RenderOutcome>,
     render_seq: u64,
     pub rendering: bool,
+    /// Shared MCP control core: the same document MCP agents drive.
+    /// Two-way synced in `poll` (see `sync_mcp`).
+    pub mcp: ControlHandle,
+    mcp_synced_revision: u64,
+    mcp_synced_source: String,
+    mcp_synced_fingerprint: String,
+    /// Status-bar label: "MCP off" or "MCP 127.0.0.1:<port> · token …".
+    pub mcp_label: String,
 }
 
 pub struct Completion {
@@ -945,6 +951,11 @@ impl IdeState {
             latest: Latest::default().debounce(Duration::from_millis(180)),
             render_seq: 0,
             rendering: false,
+            mcp: ControlHandle::new(&[]),
+            mcp_synced_revision: 0,
+            mcp_synced_source: String::new(),
+            mcp_synced_fingerprint: String::new(),
+            mcp_label: "MCP off".to_string(),
         };
         state.scan_project();
         let warp = EMBEDDED_EXAMPLES
@@ -954,6 +965,13 @@ impl IdeState {
             .unwrap_or(NEW_SCENE);
         state.open_source("warp.pf".to_string(), None, warp.to_string());
         state.render_now();
+        // Seed the shared MCP core from the initial tab and mark
+        // everything synced, so the first poll is a no-op.
+        state.mcp.set_transport("live IDE window");
+        state.push_ui_to_mcp();
+        if let Some(Some(port)) = MCP_PORT.get() {
+            state.start_mcp_http(*port);
+        }
         state
     }
 
@@ -1127,7 +1145,7 @@ impl IdeState {
 
     /// Called from the Rune poll hook every frame.
     pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let mut changed = false;
+        let mut changed = self.sync_mcp(clock);
         if let Some(outcome) = self.latest.take() {
             self.apply_outcome(outcome);
             changed = true;
@@ -1155,6 +1173,219 @@ impl IdeState {
             changed = true;
         }
         changed
+    }
+
+    // -- live MCP binding ------------------------------------------------
+    //
+    // The shared control core (`crate::mcp`) is the same document
+    // MCP agents drive. `sync_mcp` runs on every Rune poll tick:
+    // a core revision bump means an MCP edit landed, so it is
+    // pulled into the editor/preview; otherwise UI edits (source,
+    // params, backend, frame, workspace) are pushed to the core so
+    // MCP `get_source`/`ide_status` see them. The mutex is only
+    // held for the snapshot/push clones, never during rendering.
+
+    fn mcp_fingerprint(&self) -> String {
+        let mut overrides: Vec<(String, String)> = self
+            .active_tab()
+            .map(|tab| tab.overrides().into_iter().collect())
+            .unwrap_or_default();
+        overrides.sort();
+        let generator_settings = if self.workspace == Workspace::Generators {
+            format!(
+                "{}|{}|{}",
+                self.generators.seed,
+                self.generators.palette,
+                self.generators.profile.as_deref().unwrap_or("")
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "{}|{:?}|{}|{}|{:?}|{:?}|{:?}|{generator_settings}",
+            self.backend.label(),
+            self.preview_res,
+            self.frame,
+            self.playing,
+            self.workspace,
+            self.bottom_tab,
+            overrides
+        )
+    }
+
+    fn push_ui_to_mcp(&mut self) {
+        let Some(tab) = self.active_tab() else { return };
+        let ui = UiSync {
+            title: tab.title.clone(),
+            path: tab.path.clone(),
+            source: tab.edit.text.clone(),
+            overrides: tab.overrides().into_iter().collect(),
+            backend: match self.backend {
+                Backend::Cpu => crate::mcp::Backend::Cpu,
+                Backend::Gpu => crate::mcp::Backend::Gpu,
+                Backend::Jit => crate::mcp::Backend::Jit,
+                Backend::Auto => crate::mcp::Backend::Auto,
+            },
+            preview_res: self.preview_res,
+            frame: self.frame,
+            playing: self.playing,
+            workspace: match self.workspace {
+                Workspace::Script => "script".to_string(),
+                Workspace::Generators => "generators".to_string(),
+            },
+            bottom_tab: match self.bottom_tab {
+                BottomTab::Problems => "problems".to_string(),
+                BottomTab::Ir => "ir".to_string(),
+                BottomTab::Profile => "profile".to_string(),
+                BottomTab::Export => "export".to_string(),
+            },
+        };
+        let source = ui.source.clone();
+        let fingerprint = self.mcp_fingerprint();
+        let mut revision = self.mcp.push_ui(ui);
+        if self.workspace == Workspace::Generators {
+            revision = self.mcp.set_generator_settings(
+                self.generators.seed,
+                self.generators.palette.clone(),
+                self.generators.profile.clone(),
+            );
+        }
+        self.mcp_synced_revision = revision;
+        self.mcp_synced_source = source;
+        self.mcp_synced_fingerprint = fingerprint;
+    }
+
+    fn sync_mcp(&mut self, clock: f64) -> bool {
+        let core_revision = self.mcp.revision();
+        if core_revision != self.mcp_synced_revision {
+            // MCP edit landed: pull it into the window.
+            let snap = self.mcp.snapshot();
+            self.apply_mcp_snapshot(&snap, clock);
+            self.mcp_synced_revision = core_revision;
+            self.mcp_synced_source = self
+                .active_tab()
+                .map(|tab| tab.edit.text.clone())
+                .unwrap_or_default();
+            self.mcp_synced_fingerprint = self.mcp_fingerprint();
+            self.refresh_mcp_label();
+            return true;
+        }
+        let text_changed = self
+            .active_tab()
+            .is_some_and(|tab| tab.edit.text != self.mcp_synced_source);
+        if text_changed || self.mcp_fingerprint() != self.mcp_synced_fingerprint {
+            self.push_ui_to_mcp();
+        }
+        false
+    }
+
+    fn apply_mcp_snapshot(&mut self, snap: &crate::mcp::Snapshot, clock: f64) {
+        let tab_differs = self.active_tab().is_none_or(|tab| {
+            tab.title != snap.title || tab.path != snap.path
+        });
+        if tab_differs {
+            self.open_source(snap.title.clone(), snap.path.clone(), snap.source.clone());
+        }
+        if let Some(tab) = self.active_tab_mut() {
+            if tab.edit.text != snap.source {
+                tab.edit.replace_text(snap.source.clone());
+            }
+        }
+        self.backend = match snap.backend {
+            crate::mcp::Backend::Cpu => Backend::Cpu,
+            crate::mcp::Backend::Gpu => Backend::Gpu,
+            crate::mcp::Backend::Jit => Backend::Jit,
+            crate::mcp::Backend::Auto => Backend::Auto,
+        };
+        if let Some(resolution) = snap.resolution {
+            self.preview_res = resolution;
+        }
+        self.frame = snap.frame;
+        if snap.playing != self.playing {
+            self.toggle_play(clock);
+            self.frame = snap.frame;
+        }
+        self.workspace = if snap.workspace == "generators" {
+            Workspace::Generators
+        } else {
+            Workspace::Script
+        };
+        self.bottom_tab = match snap.bottom_tab.as_str() {
+            "ir" => BottomTab::Ir,
+            "profile" => BottomTab::Profile,
+            "export" => BottomTab::Export,
+            _ => BottomTab::Problems,
+        };
+        if let Some(seed) = snap.seed {
+            self.generators.seed = seed;
+        }
+        self.generators.palette = snap.palette.clone().unwrap_or_default();
+        self.generators.profile = snap.profile.clone();
+        self.render_now();
+        // Parameter overrides land on the reflected sliders.
+        let mut params_changed = false;
+        if let Some(tab) = self.active_tab_mut() {
+            for param in &mut tab.params {
+                if let Some(value) = snap.overrides.get(&param.name) {
+                    let parsed = match value.as_str() {
+                        "true" => Some(1.0),
+                        "false" => Some(0.0),
+                        text => text.parse::<f32>().ok(),
+                    };
+                    if let Some(parsed) = parsed {
+                        if (param.value - parsed).abs() > f32::EPSILON {
+                            param.value = parsed;
+                            params_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if params_changed {
+            self.render_now();
+        }
+        if self.workspace == Workspace::Generators {
+            self.queue_thumbs();
+            self.render_generator_now();
+        }
+        self.status = snap.status.clone();
+    }
+
+    pub fn start_mcp_http(&mut self, port: u16) {
+        match self.mcp.start_http(port) {
+            Ok((port, token)) => {
+                println!("PrismForge MCP live control (this IDE window)");
+                println!("  url:   http://127.0.0.1:{port}/mcp");
+                println!("  token: {token}");
+                println!("  auth:  Authorization: Bearer {token}");
+                self.mcp.set_transport("live IDE window + http");
+                self.status = format!("MCP live on 127.0.0.1:{port}/mcp · token {token}");
+            }
+            Err(message) => {
+                self.status = message;
+            }
+        }
+        self.refresh_mcp_label();
+    }
+
+    fn refresh_mcp_label(&mut self) {
+        self.mcp_label = match self.mcp.http_info() {
+            Some((port, token)) => format!("MCP 127.0.0.1:{port} · token {token}"),
+            None => "MCP off".to_string(),
+        };
+    }
+
+    /// Status-bar MCP indicator click: surface the full connection
+    /// details in the status line.
+    pub fn mcp_status_click(&mut self) {
+        self.status = match self.mcp.http_info() {
+            Some((port, token)) => format!(
+                "MCP http://127.0.0.1:{port}/mcp · Authorization: Bearer {token}"
+            ),
+            None => {
+                "MCP off — command palette (Ctrl+P): Start MCP Server".to_string()
+            }
+        };
     }
 
     pub fn toggle_play(&mut self, clock: f64) {
@@ -1688,6 +1919,15 @@ impl IdeState {
             "example-warp" => self.open_example("warp"),
             "example-animation" => self.open_example("animation"),
             "example-nebula" => self.open_example("nebula"),
+            "mcp-start" => self.start_mcp_http(8765),
+            "mcp-stop" => {
+                if self.mcp.stop_http() {
+                    self.status = "MCP server stopped".to_string();
+                } else {
+                    self.status = "MCP server is not running".to_string();
+                }
+                self.refresh_mcp_label();
+            }
             _ => {}
         }
     }
@@ -2227,6 +2467,14 @@ pub fn run() {
     rune::App::new(app_spec()).on_key_capture(on_key).run();
 }
 
+/// Run the IDE window hosting live MCP control on
+/// 127.0.0.1:`port` (token printed to stdout and shown in the
+/// status bar). MCP edits land in this window's editor/preview.
+pub fn run_with_mcp(port: u16) {
+    let _ = MCP_PORT.set(Some(port));
+    run();
+}
+
 /// Headless smoke used by CI (`--smoke`): exercises the real state
 /// machine end to end and asserts a non-uniform preview.
 pub fn smoke() -> Result<String> {
@@ -2304,6 +2552,40 @@ pub fn smoke() -> Result<String> {
         .and_then(|t| t.info.as_ref())
         .expect("program info");
     anyhow::ensure!(!info.frame_hash.is_empty(), "frame hash");
+    // Live MCP binding: an MCP tool edit must land in the editor
+    // state on the next sync tick, and a UI edit must be visible
+    // to MCP get_source. This is the same core the HTTP server in
+    // the window drives.
+    let set = state
+        .mcp
+        .call_tool(
+            "set_param",
+            &serde_json::json!({ "name": "strength", "value": 3.0 }),
+        )
+        .map_err(|message| anyhow::anyhow!(message))?;
+    anyhow::ensure!(set["isError"] == false, "mcp set_param: {set}");
+    anyhow::ensure!(state.sync_mcp(0.0), "mcp edit pulled into IDE");
+    let strength = state
+        .active_tab()
+        .and_then(|t| t.params.iter().find(|p| p.name == "strength"))
+        .map(|p| p.value)
+        .unwrap_or_default();
+    anyhow::ensure!((strength - 3.0).abs() < 0.001, "slider synced: {strength}");
+    if let Some(tab) = state.active_tab_mut() {
+        let edited = tab.edit.text.replace("seed 777", "seed 778");
+        tab.edit.replace_text(edited);
+    }
+    state.sync_mcp(0.0);
+    let source = state
+        .mcp
+        .call_tool("get_source", &serde_json::json!({}))
+        .map_err(|message| anyhow::anyhow!(message))?;
+    anyhow::ensure!(
+        source["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("seed 778")),
+        "UI edit visible to MCP get_source"
+    );
     Ok(format!(
         "smoke ok: preview {}x{}, {} params, {} generator examples, {} palettes, {} thumbs, hash {}",
         state.preview_size.0,

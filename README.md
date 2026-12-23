@@ -273,6 +273,68 @@ Rune). The egui Desktop Studio above remains the lightweight editor;
 the IDE is the full-featured one. CI renders every IDE scene to PNG
 headlessly (`ci-ide.yml`) and uploads them as artifacts.
 
+
+## Live MCP control (for AI agents)
+
+PrismForge speaks the [Model Context Protocol](https://modelcontextprotocol.io)
+(JSON-RPC 2.0, protocol 2025-03-26) so an agent can drive the document
+live: open examples/generators/files, edit source, read diagnostics,
+tune params/seed/palette/profile/resolution/backend, render previews
+(PNG image content), and export images/sequences — 32 tools plus
+`prismforge://source|diagnostics|preview|status` resources.
+
+```sh
+prismforge mcp                        # headless core over stdio
+prismforge mcp --http-port 8765       # headless core, loopback HTTP + token
+prismforge-ide --mcp                  # same stdio server from the IDE binary
+prismforge-ide --mcp-port 8765        # IDE window hosting live MCP control
+```
+
+With `--mcp-port` the window and the agent share one document: MCP
+edits appear in the editor/preview on the next frame, UI edits are
+visible to MCP `get_source`/`ide_status`. The command palette
+(Ctrl+P → "Start MCP Server", default port 8765) does the same from a
+running window; the status bar shows `MCP 127.0.0.1:<port> · token …`.
+
+Agent config (stdio):
+
+```json
+{
+  "mcpServers": {
+    "prismforge": { "command": "prismforge", "args": ["mcp"] }
+  }
+}
+```
+
+Agent config (live IDE window over HTTP; token from the IDE status
+bar / stdout at startup):
+
+```json
+{
+  "mcpServers": {
+    "prismforge-ide": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer <session-token>" }
+    }
+  }
+}
+```
+
+Security: HTTP binds `127.0.0.1` only, requires the per-session
+bearer token, rejects non-loopback `Host`/`Origin` headers, and caps
+payloads (4 MiB). File tools (`open_file`, `save_file`,
+`export_image`, `export_sequence`) are confined to the working
+directory plus any `--root <dir>` directories — traversal and symlink
+escapes are rejected. Source is capped at 1 MiB. Honest limits: the
+HTTP transport is single-endpoint `POST /mcp` request/response (no
+SSE stream, no server notifications, no batching); `screenshot_ide`
+is not available through MCP (use the Rune headless tooling
+`prismforge-ide --snap out.png --scene script`); headless
+`animation_play` records state while the live window advances frames.
+Full tool table and example session: [docs/guide.md](docs/guide.md)
+and the agent skill reference `skills/prismforge/references/mcp.md`.
+
 ## Development
 
 Verification runs in GitHub Actions CI: `cargo fmt --check`,

@@ -1917,6 +1917,10 @@ fn status_bar(state: &IdeState) -> El {
                 .truncate(),
         )
         .child(txt(caret, theme::mono_small(), theme::faint()))
+        .child(
+            txt(state.mcp_label.clone(), theme::mono_small(), theme::muted())
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.mcp_status_click()),
+        )
         .child(txt(
             format!("{} backend", state.backend.label()),
             theme::small(),

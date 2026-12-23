@@ -1,0 +1,79 @@
+name: CI MCP (live control protocol)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/mcp.rs"
+      - "src/main.rs"
+      - "src/lib.rs"
+      - "src/ide_rune/**"
+      - "src/bin/prismforge-ide.rs"
+      - "src/script.rs"
+      - "src/compiler/**"
+      - "src/catalog.rs"
+      - "src/engine.rs"
+      - "src/color.rs"
+      - "src/export.rs"
+      - "tests/mcp_integration.rs"
+      - "examples/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-mcp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-mcp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mcp:
+    name: MCP stdio + HTTP protocol tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mcp
+      - name: Format sources (diff checked below; formatted files ride the artifact)
+        run: cargo fmt
+      - name: Upload formatted sources
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-mcp-formatted
+          path: |
+            src/mcp.rs
+            src/main.rs
+            src/lib.rs
+            src/ide_rune/
+            src/bin/prismforge-ide.rs
+            tests/mcp_integration.rs
+          if-no-files-found: error
+      - name: Format check (committed sources must already be formatted)
+        run: git diff --exit-code
+      - name: Clippy (MCP code must be warning-free)
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: MCP unit tests (dispatch, tools, path guard, HTTP token)
+        run: cargo test --release mcp::
+      - name: MCP integration tests (spawned stdio + HTTP servers)
+        run: cargo test --release --test mcp_integration
+      - name: Headless stdio smoke (initialize + tools/list)
+        run: |
+          cargo build --release --bin prismforge
+          printf '%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            | ./target/release/prismforge mcp > mcp-smoke.jsonl
+          grep -q '"protocolVersion":"2025-03-26"' mcp-smoke.jsonl
+          grep -q '"name":"render_preview"' mcp-smoke.jsonl
+          grep -q '"name":"screenshot_ide"' mcp-smoke.jsonl
+          wc -l mcp-smoke.jsonl

@@ -21,6 +21,7 @@ pub mod ide_rune;
 #[cfg(feature = "jit")]
 pub mod jit;
 pub mod lsp;
+pub mod mcp;
 pub mod noise;
 pub mod quality;
 pub mod script;

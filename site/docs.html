@@ -48,6 +48,7 @@
   <a href="#cli">CLI reference</a>
   <a href="#workflows">Workflows</a>
   <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#mcp">Live MCP control</a>
   <a href="#faq">FAQ</a>
 </aside>
 <div class="docs-body">
@@ -506,6 +507,46 @@ optimize-report view; the desktop Studio mirrors this.</p></article>
 <tr><td>Slow render</td><td><code>profile</code> first; lower fbm octaves, simulation iterations, DOF samples; try --backend jit for 2D.</td></tr>
 <tr><td>Output file exists</td><td>Pass --overwrite where supported, or choose another -o path.</td></tr>
 </table></article>
+
+<article id="mcp"><h3>Live MCP control (AI agents)</h3>
+<p>PrismForge is an MCP (Model Context Protocol) server — JSON-RPC 2.0,
+protocol 2025-03-26 — so an agent can open, edit, diagnose, render and
+export the live document: 32 tools (<code>ide_status</code>,
+<code>open_example</code>, <code>set_source</code>/<code>apply_patch</code>,
+<code>set_param</code>/<code>set_seed</code>/<code>set_palette</code>,
+<code>render_preview</code> returning a PNG image,
+<code>export_image</code>/<code>export_sequence</code>, …) plus
+<code>prismforge://source|diagnostics|preview|status</code> resources.</p>
+<pre><code>prismforge mcp                      # headless core over stdio
+prismforge mcp --http-port 8765     # headless core, loopback HTTP + token
+prismforge-ide --mcp                # same stdio server from the IDE binary
+prismforge-ide --mcp-port 8765      # IDE window hosting live MCP control</code></pre>
+<p>With <code>--mcp-port</code> the window and the agent share one
+document: MCP edits appear in the editor/preview on the next frame, UI
+edits are visible to MCP. The command palette (Ctrl+P) can start/stop
+the server too; the status bar shows
+<code>MCP 127.0.0.1:&lt;port&gt; · token …</code>.</p>
+<pre><code>{
+  "mcpServers": {
+    "prismforge": { "command": "prismforge", "args": ["mcp"] },
+    "prismforge-ide": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer &lt;session-token&gt;" }
+    }
+  }
+}</code></pre>
+<p>Security: HTTP binds 127.0.0.1 only, requires the per-session bearer
+token, rejects non-loopback Host/Origin headers, caps payloads at
+4 MiB and source at 1 MiB. File tools are confined to the working
+directory plus <code>--root</code> directories; traversal and symlink
+escapes are rejected. Honest limits: single-endpoint
+<code>POST /mcp</code> request/response (no SSE stream or batching);
+<code>screenshot_ide</code> is unavailable through MCP (use
+<code>prismforge-ide --snap out.png --scene script</code>); headless
+<code>animation_play</code> records state while the live window advances
+frames. Full tool table: <code>docs/guide.md</code> in the repo.</p>
+</article>
 
 <article id="faq"><h3>FAQ</h3>
 <p><b>Is it AI image generation?</b> No — every pixel is computed by
