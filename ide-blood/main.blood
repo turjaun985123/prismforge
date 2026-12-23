@@ -582,7 +582,7 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
                 let vm = preview_vm(s)
                 v.scope("preview",
                     |move m: ide_blood.preview.PreviewMsg| -> RootMsg { .Preview(move m) },
-                    |mut pv| ide_blood.preview.draw(move vm, s.ide.chrome.inspector_w, mut pv, preview_identity))
+                    |mut pv| ide_blood.preview.draw(vm.clone(), s.ide.chrome.inspector_w, mut pv, preview_identity))
             }
         }
         confirm_bar(s, mut v)
