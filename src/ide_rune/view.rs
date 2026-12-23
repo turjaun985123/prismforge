@@ -1,8 +1,13 @@
-//! Rune view tree for the PrismForge IDE: top bar, activity rail,
-//! explorer/examples sidebar, script workspace (tabs + code editor +
-//! bottom panels + preview inspector), generator browser, command
-//! palette and settings overlays. All state lives in `super`; this
-//! module only lays out and wires handlers.
+//! Rune view tree for the PrismForge IDE, laid out to the
+//! user-approved concept (round 2): charcoal-navy glass panels,
+//! violet -> cyan / violet -> amber gradients, explorer + outline
+//! + libraries, editor + real minimap, live preview with real
+//! badges, gradient parameter sliders with value chips, palette
+//! swatches with hex, gallery pills/cards/details, animation
+//! timeline tracks from real layers, rich status bar with MCP.
+//! All state lives in `super`; this module only lays out and
+//! wires handlers. Nothing shown is invented: outline, minimap,
+//! badges, seeds, palettes and timeline all read live state.
 
 use rune::{
     Color, Cursor, Cx, El, FileDialogOptions, Icon, Phase, ScrollSpec, TextDecoration, TextEdit,
@@ -11,17 +16,24 @@ use rune::{
 use rune_kit::{CodeEditor, Slider};
 
 use super::theme::{self, Accent};
-use super::{Backend, BottomTab, IdeState, Sidebar, Workspace, highlight_spans};
-use crate::color::PALETTES;
+use super::{Backend, BottomTab, IdeState, Sidebar, Workspace, highlight_spans, outline_symbols};
+use crate::color::{PALETTES, find_palette};
+use crate::compiler::types::STDLIB_NAMESPACES;
 use crate::engine::Quality;
 use crate::export::ImageFormat;
 
-const TOP_H: f32 = 50.0;
-const STATUS_H: f32 = 28.0;
-const RAIL_W: f32 = 54.0;
-const SIDEBAR_W: f32 = 262.0;
-const INSPECTOR_W: f32 = 452.0;
-const BOTTOM_H: f32 = 212.0;
+const TOP_H: f32 = 56.0;
+const STATUS_H: f32 = 30.0;
+const RAIL_W: f32 = 52.0;
+const BOTTOM_H: f32 = 196.0;
+
+fn sidebar_w(win_w: f32) -> f32 {
+    if win_w >= 1450.0 { 252.0 } else { 226.0 }
+}
+
+fn inspector_w(win_w: f32) -> f32 {
+    (win_w * 0.285).clamp(348.0, 452.0)
+}
 
 fn txt(content: impl Into<String>, style: rune::TextStyle, color: Color) -> El {
     text(content.into()).font(style).color(color)
@@ -31,20 +43,51 @@ fn caption(content: &str) -> El {
     txt(content.to_uppercase(), theme::caption(), theme::faint())
 }
 
+fn dot(color: Color, size: f32) -> El {
+    el().size(size, size).radius(999.0).fill(color)
+}
+
+/// Small glass badge (resolution / backend / ms over previews).
+fn badge(label: String, dot_color: Option<Color>) -> El {
+    let mut b = row()
+        .items_center()
+        .gap(6.0)
+        .padding(4.0)
+        .px(9.0)
+        .radius(999.0)
+        .fill(Color::srgb(0x0a0d1a).alpha(0.78))
+        .border(1.0, theme::line().alpha(0.8));
+    if let Some(c) = dot_color {
+        b = b.child(dot(c, 7.0));
+    }
+    b.child(txt(label, theme::mono_small(), theme::text()))
+}
+
+fn value_chip(label: String) -> El {
+    el().w(56.0)
+        .center()
+        .padding(4.0)
+        .radius(theme::R_CHIP)
+        .fill(theme::panel())
+        .border(1.0, theme::line())
+        .child(txt(label, theme::mono_small(), theme::text()))
+}
+
 fn chip(label: String, active: bool, accent: Accent) -> El {
     let (fill, ink) = if active {
-        (accent.color().alpha(0.18), accent.color())
+        (theme::violet().alpha(0.22), theme::text())
     } else {
         (theme::panel2(), theme::muted())
     };
+    let _ = accent;
     el().padding(5.0)
-        .px(9.0)
+        .px(11.0)
         .radius(999.0)
         .fill(fill)
         .border(
             1.0,
             if active {
-                accent.color().alpha(0.55)
+                theme::violet().alpha(0.65)
             } else {
                 theme::line()
             },
@@ -55,48 +98,60 @@ fn chip(label: String, active: bool, accent: Accent) -> El {
 }
 
 fn icon_button(icon_ref: &'static Icon, label: &str, active: bool, accent: Accent) -> El {
+    let _ = accent;
     el().size(34.0, 34.0)
         .center()
-        .radius(9.0)
+        .radius(10.0)
         .fill(if active {
-            accent.color().alpha(0.16)
+            theme::violet().alpha(0.2)
         } else {
             Color::TRANSPARENT
         })
+        .border(
+            1.0,
+            if active {
+                theme::violet().alpha(0.5)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover(Color::WHITE.alpha(0.06))
         .cursor(Cursor::Pointer)
         .label(label.to_string())
         .help(label.to_string())
         .child(icon(icon_ref, 17.0).color(if active {
-            accent.color()
+            theme::cyan()
         } else {
             theme::muted()
         }))
 }
 
+/// Gradient primary action (violet -> blue -> cyan), white ink.
 fn primary_button(icon_ref: &'static Icon, label: &str, accent: Accent) -> El {
+    let _ = accent;
     row()
         .items_center()
         .gap(7.0)
-        .padding(7.0)
-        .px(14.0)
-        .radius(9.0)
-        .fill(accent.color())
-        .hover(Color::WHITE.alpha(0.12))
+        .padding(8.0)
+        .px(16.0)
+        .radius(10.0)
+        .linear_gradient(std::f32::consts::FRAC_PI_2, theme::primary_stops())
+        .shadow(0.0, 10.0, theme::violet().alpha(0.35))
+        .hover(Color::WHITE.alpha(0.14))
         .cursor(Cursor::Pointer)
         .label(label.to_string())
-        .child(icon(icon_ref, 15.0).color(accent.ink()))
-        .child(txt(label.to_string(), theme::label(), accent.ink()))
+        .child(icon(icon_ref, 15.0).color(Color::WHITE))
+        .child(txt(label.to_string(), theme::label(), Color::WHITE))
 }
 
 fn ghost_button(icon_ref: &'static Icon, label: &str) -> El {
     row()
         .items_center()
         .gap(7.0)
-        .padding(7.0)
-        .px(12.0)
-        .radius(9.0)
-        .fill(theme::panel2())
+        .padding(8.0)
+        .px(13.0)
+        .radius(10.0)
+        .fill(theme::glass())
         .border(1.0, theme::line())
         .hover(Color::WHITE.alpha(0.06))
         .cursor(Cursor::Pointer)
@@ -107,11 +162,12 @@ fn ghost_button(icon_ref: &'static Icon, label: &str) -> El {
 
 fn section(title: &str, children: Vec<El>) -> El {
     col()
-        .gap(8.0)
-        .padding(12.0)
-        .radius(12.0)
-        .fill(theme::panel())
+        .gap(9.0)
+        .padding(13.0)
+        .radius(theme::R_CARD)
+        .fill(theme::glass())
         .border(1.0, theme::line())
+        .shadow(0.0, 12.0, Color::BLACK.alpha(0.28))
         .child(caption(title))
         .children(children)
 }
@@ -137,13 +193,87 @@ fn field(
         .single_line()
         .placeholder(placeholder.to_string(), theme::faint())
         .color(theme::text())
-        .fill(theme::panel2())
-        .radius(8.0)
+        .fill(theme::panel())
+        .radius(9.0)
         .border(1.0, theme::line())
         .padding(7.0)
         .px(10.0)
         .grow(1.0)
         .on_edit(bind)
+}
+
+/// Gradient slider row from the concept: label, violet -> cyan
+/// (or violet -> amber) fill track with white knob, value chip.
+/// Drag reports (fraction, settled); settled is false mid-drag.
+fn gradient_slider(
+    label: String,
+    value_text: String,
+    fraction: f32,
+    warm: bool,
+    track_w: f32,
+    on_drag: impl Fn(&mut IdeState, f32, bool) + 'static,
+) -> El {
+    let fraction = fraction.clamp(0.0, 1.0);
+    let fill_w = (track_w * fraction).max(6.0);
+    row()
+        .items_center()
+        .gap(10.0)
+        .child(txt(label, theme::label(), theme::muted()).w(88.0).truncate())
+        .child(
+            el().w(track_w)
+                .h(22.0)
+                .center_y()
+                .cursor(Cursor::Pointer)
+                .label("slider")
+                .on_drag(move |state: &mut IdeState, drag, _tx: &mut Tx| {
+                    if drag.w > 0.0 {
+                        on_drag(
+                            state,
+                            (drag.x / drag.w).clamp(0.0, 1.0),
+                            drag.phase != Phase::Move,
+                        );
+                    }
+                })
+                .child(
+                    el().w(track_w)
+                        .h(5.0)
+                        .radius(999.0)
+                        .fill(theme::panel3())
+                        .child(
+                            el().w(fill_w)
+                                .h(5.0)
+                                .radius(999.0)
+                                .linear_gradient(
+                                    std::f32::consts::FRAC_PI_2,
+                                    theme::slider_stops(warm),
+                                ),
+                        )
+                        .child(
+                            el().size(15.0, 15.0)
+                                .absolute((track_w * fraction - 7.5).clamp(0.0, track_w - 15.0), -5.0)
+                                .radius(999.0)
+                                .fill(Color::WHITE)
+                                .shadow(0.0, 6.0, Color::BLACK.alpha(0.45)),
+                        ),
+                ),
+        )
+        .child(value_chip(value_text))
+}
+
+fn is_warm(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["warm", "contrast", "glow", "exposure", "amber", "heat", "gold"]
+        .iter()
+        .any(|k| n.contains(k))
+}
+
+fn pretty_name(name: &str) -> String {
+    let spaced = name.replace('_', " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => spaced,
+    }
 }
 
 pub fn open_file_dialog(state: &mut IdeState, tx: &mut Tx) {
@@ -184,26 +314,27 @@ pub fn save_file_dialog(state: &mut IdeState, tx: &mut Tx) {
 
 pub fn view(state: &IdeState, cx: &mut Cx<IdeState>) -> El {
     let (win_w, win_h) = cx.window_size();
+    let show_sidebar = state.sidebar_open && state.workspace == Workspace::Script;
     let mut root = col()
         .size(win_w, win_h)
         .fill(theme::bg())
-        .child(top_bar(state))
+        .child(top_bar(state, win_w))
         .child(
             row()
                 .grow(1.0)
                 .min_h(0.0)
                 .child(rail(state))
-                .children(if state.sidebar_open {
-                    vec![sidebar(state)]
+                .children(if show_sidebar {
+                    vec![sidebar(state, win_w)]
                 } else {
                     Vec::new()
                 })
                 .child(match state.workspace {
                     Workspace::Script => script_workspace(state, win_w, win_h),
-                    Workspace::Generators => generator_workspace(state, win_h),
+                    Workspace::Generators => generator_workspace(state, win_w, win_h),
                 }),
         )
-        .child(status_bar(state));
+        .child(status_bar(state, win_w));
     if state.palette_open {
         root = root.child(command_palette(state, win_w, win_h));
     }
@@ -218,151 +349,157 @@ pub fn view(state: &IdeState, cx: &mut Cx<IdeState>) -> El {
     root
 }
 
-fn top_bar(state: &IdeState) -> El {
+fn menu_item(label: &'static str) -> El {
+    el().padding(5.0)
+        .px(8.0)
+        .radius(7.0)
+        .hover(Color::WHITE.alpha(0.06))
+        .cursor(Cursor::Pointer)
+        .label(label.to_string())
+        .child(txt(label.to_string(), theme::body(), theme::muted()))
+}
+
+fn top_bar(state: &IdeState, win_w: f32) -> El {
     let accent = state.accent;
-    let active_title = state
-        .active_tab()
-        .map(|t| {
-            if t.dirty() {
-                format!("{} •", t.title)
-            } else {
-                t.title.clone()
-            }
-        })
-        .unwrap_or_default();
-    let mut backends = row()
-        .gap(4.0)
-        .padding(3.0)
-        .radius(10.0)
-        .fill(theme::panel2())
-        .border(1.0, theme::line());
-    for backend in [Backend::Cpu, Backend::Gpu, Backend::Jit, Backend::Auto] {
-        let active = state.backend == backend;
-        backends = backends.child(
-            el().padding(4.0)
-                .px(10.0)
-                .radius(7.0)
-                .fill(if active {
-                    accent.color().alpha(0.18)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(Color::WHITE.alpha(0.06))
-                .cursor(Cursor::Pointer)
-                .label(format!("Backend {}", backend.label()))
-                .help(format!("{} — {}", backend.label(), backend.availability()))
-                .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
-                    state.backend = backend;
-                    state.status =
-                        format!("backend {} ({})", backend.label(), backend.availability());
-                    state.render_now();
-                })
-                .child(txt(
-                    backend.label().to_string(),
-                    theme::small(),
-                    if active {
-                        accent.color()
-                    } else {
-                        theme::muted()
-                    },
-                )),
+    let wide = win_w >= 1420.0;
+    let mut bar = row()
+        .grow(1.0)
+        .items_center()
+        .gap(12.0)
+        .px(14.0)
+        .fill(theme::panel())
+        .child(
+            el().size(34.0, 34.0)
+                .center()
+                .radius(10.0)
+                .linear_gradient(0.8, theme::prism_stops())
+                .shadow(0.0, 10.0, theme::violet().alpha(0.4))
+                .child(icon(&theme::PRISM, 19.0).color(Color::WHITE)),
+        )
+        .child(txt("PrismForge".to_string(), theme::title(), theme::text()))
+        .child(
+            txt("v2.0.0".to_string(), theme::mono_small(), theme::faint())
+                .padding(2.0)
+                .px(6.0)
+                .radius(6.0)
+                .fill(theme::panel2())
+                .border(1.0, theme::line()),
         );
+    if wide {
+        bar = bar
+            .child(
+                menu_item("File")
+                    .help("Open a .pf file (Ctrl+O)")
+                    .on_press(|state: &mut IdeState, tx: &mut Tx| open_file_dialog(state, tx)),
+            )
+            .child(
+                menu_item("Edit")
+                    .help("Find & replace (Ctrl+F)")
+                    .on_press(|state: &mut IdeState, tx: &mut Tx| {
+                        state.workspace = Workspace::Script;
+                        state.find_open = true;
+                        tx.focus("find-input", false);
+                    }),
+            )
+            .child(
+                menu_item("View")
+                    .help("Toggle explorer sidebar")
+                    .on_press(|state: &mut IdeState, _tx: &mut Tx| {
+                        state.workspace = Workspace::Script;
+                        state.sidebar_open = !state.sidebar_open;
+                    }),
+            )
+            .child(menu_item("Run").help("Compile & render (F5)").on_press(
+                |state: &mut IdeState, _tx: &mut Tx| state.render_now(),
+            ))
+            .child(
+                menu_item("Library")
+                    .help("Generator browser (Ctrl+2)")
+                    .on_press(|state: &mut IdeState, _tx: &mut Tx| {
+                        state.workspace = Workspace::Generators;
+                        state.queue_thumbs();
+                        if state.generators.preview_size.0 == 0 {
+                            state.render_generator_now();
+                        }
+                    }),
+            )
+            .child(menu_item("Help").help("Settings & shortcuts").on_press(
+                |state: &mut IdeState, _tx: &mut Tx| state.settings_open = true,
+            ));
     }
-    col()
-        .h(TOP_H)
+    bar = bar
+        .child(el().grow(1.0))
         .child(
             row()
-                .grow(1.0)
                 .items_center()
-                .gap(14.0)
-                .px(14.0)
-                .fill(theme::panel())
+                .gap(8.0)
+                .w(if wide { 360.0 } else { 280.0 })
+                .padding(8.0)
+                .px(12.0)
+                .radius(10.0)
+                .fill(theme::panel2())
+                .border(1.0, theme::line())
+                .hover(Color::WHITE.alpha(0.05))
+                .cursor(Cursor::Pointer)
+                .key("command-palette-button")
+                .label("Command palette")
+                .help("Command palette (Ctrl+P)")
+                .on_press(|state: &mut IdeState, tx: &mut Tx| {
+                    state.palette_open = true;
+                    state.palette_index = 0;
+                    state.palette_query.replace_text("");
+                    tx.focus("command-palette-input", false);
+                })
+                .child(icon(&theme::SEARCH, 14.0).color(theme::faint()))
                 .child(
-                    el().size(32.0, 32.0)
-                        .center()
-                        .radius(9.0)
-                        .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops())
-                        .child(icon(&theme::PRISM, 18.0).color(Color::srgb(0x14102a))),
+                    txt(
+                        "Search files, commands…".to_string(),
+                        theme::body(),
+                        theme::faint(),
+                    )
+                    .grow(1.0)
+                    .truncate(),
                 )
                 .child(
-                    col()
-                        .gap(1.0)
-                        .child(txt(
-                            "PrismForge IDE".to_string(),
-                            theme::title(),
-                            theme::text(),
-                        ))
-                        .child(txt(
-                            match state.workspace {
-                                Workspace::Script => active_title,
-                                Workspace::Generators => {
-                                    format!(
-                                        "{} designs · 50 palettes",
-                                        state.generators.catalog.entries.len()
-                                    )
-                                }
-                            },
-                            theme::small(),
-                            theme::faint(),
-                        )),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    row()
-                        .items_center()
-                        .gap(8.0)
-                        .w(340.0)
-                        .padding(7.0)
-                        .px(12.0)
-                        .radius(9.0)
-                        .fill(theme::panel2())
-                        .border(1.0, theme::line())
-                        .hover(Color::WHITE.alpha(0.05))
-                        .cursor(Cursor::Pointer)
-                        .key("command-palette-button")
-                        .label("Command palette")
-                        .help("Command palette (Ctrl+P)")
-                        .on_press(|state: &mut IdeState, tx: &mut Tx| {
-                            state.palette_open = true;
-                            state.palette_index = 0;
-                            state.palette_query.replace_text("");
-                            tx.focus("command-palette-input", false);
-                        })
-                        .child(icon(&theme::SEARCH, 14.0).color(theme::faint()))
-                        .child(
-                            txt(
-                                "Search commands, examples, actions…".to_string(),
-                                theme::body(),
-                                theme::faint(),
-                            )
-                            .grow(1.0),
-                        )
-                        .child(
-                            txt("Ctrl P".to_string(), theme::mono_small(), theme::muted())
-                                .padding(2.0)
-                                .px(6.0)
-                                .radius(5.0)
-                                .fill(theme::panel3())
-                                .border(1.0, theme::line()),
-                        ),
-                )
-                .child(el().grow(1.0))
-                .child(backends)
-                .child(
-                    primary_button(&theme::RENDER, "Render", accent)
-                        .key("render-button")
-                        .on_press(|state: &mut IdeState, _tx: &mut Tx| state.render_now()),
-                )
-                .child(
-                    ghost_button(&theme::EXPORT, "Export")
-                        .key("export-button")
-                        .on_press(|state: &mut IdeState, _tx: &mut Tx| {
-                            state.bottom_open = true;
-                            state.bottom_tab = BottomTab::Export;
-                            state.workspace = Workspace::Script;
-                        }),
+                    txt("Ctrl P".to_string(), theme::mono_small(), theme::muted())
+                        .padding(2.0)
+                        .px(6.0)
+                        .radius(5.0)
+                        .fill(theme::panel3())
+                        .border(1.0, theme::line()),
                 ),
         )
+        .child(el().grow(1.0))
+        .child(
+            icon_button(&theme::CLOCK, "History (recent files)", false, accent).on_press(
+                |state: &mut IdeState, _tx: &mut Tx| {
+                    state.workspace = Workspace::Script;
+                    state.sidebar = Sidebar::Explorer;
+                    state.sidebar_open = true;
+                },
+            ),
+        )
+        .child(
+            icon_button(&theme::GEAR, "Settings", state.settings_open, accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.settings_open = true),
+        )
+        .child(
+            primary_button(&theme::PLAY, "Render", accent)
+                .key("render-button")
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.render_now()),
+        )
+        .child(
+            ghost_button(&theme::EXPORT, "Export")
+                .key("export-button")
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| {
+                    state.bottom_open = true;
+                    state.bottom_tab = BottomTab::Export;
+                    state.workspace = Workspace::Script;
+                }),
+        );
+    col()
+        .h(TOP_H)
+        .child(bar)
         .child(
             el().h(2.0)
                 .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
@@ -371,6 +508,22 @@ fn top_bar(state: &IdeState) -> El {
 
 fn rail(state: &IdeState) -> El {
     let accent = state.accent;
+    let item = |icon_ref: &'static Icon, label: &str, active: bool| -> El {
+        row()
+            .items_center()
+            .gap(0.0)
+            .child(
+                el().w(3.0)
+                    .h(26.0)
+                    .radius(999.0)
+                    .fill(if active {
+                        theme::cyan()
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+            )
+            .child(icon_button(icon_ref, label, active, accent))
+    };
     col()
         .w(RAIL_W)
         .items_center()
@@ -379,13 +532,12 @@ fn rail(state: &IdeState) -> El {
         .fill(theme::panel())
         .border_sides([0.0, 1.0, 0.0, 0.0], theme::line())
         .child(
-            icon_button(
+            item(
                 &theme::FOLDER,
                 "Explorer",
                 state.sidebar_open
                     && state.sidebar == Sidebar::Explorer
                     && state.workspace == Workspace::Script,
-                accent,
             )
             .on_press(|state: &mut IdeState, _tx: &mut Tx| {
                 state.workspace = Workspace::Script;
@@ -398,22 +550,20 @@ fn rail(state: &IdeState) -> El {
             }),
         )
         .child(
-            icon_button(
+            item(
                 &theme::CODE,
                 "Script workspace",
                 state.workspace == Workspace::Script,
-                accent,
             )
             .on_press(|state: &mut IdeState, _tx: &mut Tx| {
                 state.workspace = Workspace::Script;
             }),
         )
         .child(
-            icon_button(
+            item(
                 &theme::GRID,
                 "Generator browser",
                 state.workspace == Workspace::Generators,
-                accent,
             )
             .key("rail-generators")
             .on_press(|state: &mut IdeState, _tx: &mut Tx| {
@@ -425,11 +575,10 @@ fn rail(state: &IdeState) -> El {
             }),
         )
         .child(
-            icon_button(
+            item(
                 &theme::WAND,
                 "Examples",
                 state.sidebar_open && state.sidebar == Sidebar::Examples,
-                accent,
             )
             .key("rail-examples")
             .on_press(|state: &mut IdeState, _tx: &mut Tx| {
@@ -444,9 +593,10 @@ fn rail(state: &IdeState) -> El {
         )
         .child(el().grow(1.0))
         .child(
-            icon_button(&theme::GEAR, "Settings", state.settings_open, accent)
+            item(&theme::GEAR, "Settings", state.settings_open)
                 .on_press(|state: &mut IdeState, _tx: &mut Tx| state.settings_open = true),
         )
+        .child(icon(&theme::PRISM, 20.0).color(theme::violet()))
 }
 
 fn sidebar_row(
@@ -456,6 +606,7 @@ fn sidebar_row(
     active: bool,
     accent: Accent,
 ) -> El {
+    let _ = accent;
     row()
         .items_center()
         .gap(8.0)
@@ -463,14 +614,22 @@ fn sidebar_row(
         .px(9.0)
         .radius(8.0)
         .fill(if active {
-            accent.color().alpha(0.14)
+            theme::violet().alpha(0.24)
         } else {
             Color::TRANSPARENT
         })
+        .border(
+            1.0,
+            if active {
+                theme::violet().alpha(0.45)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover(Color::WHITE.alpha(0.05))
         .cursor(Cursor::Pointer)
         .child(icon(icon_ref, 14.0).color(if active {
-            accent.color()
+            theme::cyan()
         } else {
             theme::faint()
         }))
@@ -490,15 +649,142 @@ fn sidebar_row(
         .child(txt(detail, theme::small(), theme::faint()))
 }
 
-fn sidebar(state: &IdeState) -> El {
+fn outline_and_libraries(state: &IdeState) -> Vec<El> {
+    let accent = state.accent;
+    let mut out: Vec<El> = Vec::new();
+    out.push(el().h(6.0));
+    out.push(
+        row()
+            .items_center()
+            .gap(6.0)
+            .child(icon(&theme::CHEV, 12.0).color(theme::faint()))
+            .child(caption("Outline")),
+    );
+    let symbols = state
+        .active_tab()
+        .map(|t| outline_symbols(&t.edit.text))
+        .unwrap_or_default();
+    if symbols.is_empty() {
+        out.push(txt(
+            "No declarations yet.".to_string(),
+            theme::small(),
+            theme::faint(),
+        ));
+    }
+    for symbol in symbols.into_iter().take(7) {
+        let (icon_ref, color): (&'static Icon, Color) = match symbol.kind {
+            "fn" => (&theme::FN, theme::cyan()),
+            "scene" => (&theme::PRISM, theme::violet()),
+            "layer" => (&theme::LAYERS, theme::amber()),
+            "palette" => (&theme::PALETTE, theme::pink()),
+            _ => (&theme::SLIDERS, theme::green()),
+        };
+        let offset = symbol.offset;
+        out.push(
+            row()
+                .items_center()
+                .gap(8.0)
+                .padding(5.0)
+                .px(9.0)
+                .radius(8.0)
+                .hover(Color::WHITE.alpha(0.05))
+                .cursor(Cursor::Pointer)
+                .label(format!("Outline {}", symbol.name))
+                .help(format!("{} — jump to declaration", symbol.kind))
+                .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.goto_offset(offset))
+                .child(icon(icon_ref, 14.0).color(color))
+                .child(txt(symbol.name, theme::body(), theme::muted()).grow(1.0).truncate())
+                .child(txt(symbol.kind.to_string(), theme::small(), theme::faint())),
+        );
+    }
+    out.push(el().h(6.0));
+    out.push(
+        row()
+            .items_center()
+            .child(caption("Libraries").grow(1.0))
+            .child(txt(
+                "stdlib".to_string(),
+                theme::small(),
+                theme::faint(),
+            )),
+    );
+    // Real stdlib namespaces, two compact columns.
+    let mut grid = col().gap(3.0);
+    for pair in STDLIB_NAMESPACES.chunks(2) {
+        let mut r = row().gap(3.0);
+        for ns in pair {
+            let ns_name = *ns;
+            r = r.child(
+                row()
+                    .items_center()
+                    .gap(6.0)
+                    .grow(1.0)
+                    .padding(5.0)
+                    .px(8.0)
+                    .radius(8.0)
+                    .fill(theme::panel2().alpha(0.6))
+                    .hover(Color::WHITE.alpha(0.05))
+                    .cursor(Cursor::Pointer)
+                    .help(format!("{ns_name}.* — qualified builtin access, no import needed"))
+                    .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                        state.status = format!(
+                            "stdlib namespace {ns_name}: call {ns_name}.<builtin>(...) or import it"
+                        );
+                    })
+                    .child(icon(&theme::CUBE, 13.0).color(theme::violet()))
+                    .child(txt(ns_name.to_string(), theme::small(), theme::muted()).truncate()),
+            );
+        }
+        grid = grid.child(r);
+    }
+    let _ = accent;
+    out.push(grid);
+    out
+}
+
+fn sidebar(state: &IdeState, win_w: f32) -> El {
     let accent = state.accent;
     let mut body = col().gap(3.0).padding(10.0);
     match state.sidebar {
         Sidebar::Explorer => {
-            body = body.child(caption(match &state.project_name {
-                Some(name) => name.as_str(),
-                None => "Project",
-            }));
+            body = body.child(
+                row()
+                    .items_center()
+                    .gap(9.0)
+                    .padding(9.0)
+                    .radius(theme::R_PANEL)
+                    .fill(theme::glass())
+                    .border(1.0, theme::line())
+                    .child(icon(&theme::PRISM, 18.0).color(theme::violet()))
+                    .child(
+                        col()
+                            .gap(1.0)
+                            .child(txt(
+                                state
+                                    .project_name
+                                    .clone()
+                                    .unwrap_or_else(|| "PrismForge".to_string())
+                                    .to_uppercase(),
+                                theme::label(),
+                                theme::text(),
+                            ))
+                            .child(txt(
+                                state
+                                    .active_tab()
+                                    .map(|t| t.title.clone())
+                                    .unwrap_or_default(),
+                                theme::small(),
+                                theme::faint(),
+                            )),
+                    ),
+            );
+            body = body.child(el().h(4.0)).child(
+                row()
+                    .items_center()
+                    .gap(6.0)
+                    .child(icon(&theme::CHEV, 12.0).color(theme::faint()))
+                    .child(caption("examples")),
+            );
             if state.project_files.is_empty() {
                 body = body.child(txt(
                     "No .pf files under the working directory. Open a file or pick an example."
@@ -507,7 +793,7 @@ fn sidebar(state: &IdeState) -> El {
                     theme::faint(),
                 ));
             }
-            for path in state.project_files.iter().take(60) {
+            for path in state.project_files.iter().take(11) {
                 let label = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -524,27 +810,29 @@ fn sidebar(state: &IdeState) -> El {
                     ),
                 );
             }
-            body = body.child(el().h(10.0)).child(caption("Recent"));
-            if state.recent.is_empty() {
+            if state.project_files.len() > 11 {
                 body = body.child(txt(
-                    "Files you open or save appear here.".to_string(),
+                    format!("+ {} more .pf files", state.project_files.len() - 11),
                     theme::small(),
                     theme::faint(),
                 ));
             }
-            for path in state.recent.iter().take(10) {
-                let label = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let path = path.clone();
-                body = body.child(
-                    sidebar_row(&theme::FILE, label, String::new(), false, accent)
-                        .help(path.display().to_string())
-                        .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
-                            state.open_path(path.clone());
-                        }),
-                );
+            if !state.recent.is_empty() {
+                body = body.child(el().h(4.0)).child(caption("Recent"));
+                for path in state.recent.iter().take(3) {
+                    let label = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let path = path.clone();
+                    body = body.child(
+                        sidebar_row(&theme::CLOCK, label, String::new(), false, accent)
+                            .help(path.display().to_string())
+                            .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                                state.open_path(path.clone());
+                            }),
+                    );
+                }
             }
         }
         Sidebar::Examples => {
@@ -570,8 +858,11 @@ fn sidebar(state: &IdeState) -> El {
             }
         }
     }
+    for extra in outline_and_libraries(state) {
+        body = body.child(extra);
+    }
     col()
-        .w(SIDEBAR_W)
+        .w(sidebar_w(win_w))
         .fill(theme::panel())
         .border_sides([0.0, 1.0, 0.0, 0.0], theme::line())
         .child(
@@ -615,6 +906,23 @@ fn sidebar(state: &IdeState) -> El {
         )
 }
 
+fn breadcrumb(state: &IdeState) -> String {
+    match state.active_tab() {
+        Some(tab) => match &tab.path {
+            Some(path) => {
+                let parent = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "project".to_string());
+                format!("{parent}  /  {}", tab.title)
+            }
+            None => format!("examples  /  {}", tab.title),
+        },
+        None => String::new(),
+    }
+}
+
 fn tab_strip(state: &IdeState) -> El {
     let accent = state.accent;
     let mut strip = row()
@@ -627,74 +935,87 @@ fn tab_strip(state: &IdeState) -> El {
     for (index, tab) in state.tabs.iter().enumerate() {
         let active = index == state.active;
         let errors = tab.diagnostics.iter().filter(|d| d.severity == 1).count();
-        strip = strip.child(
-            row()
-                .items_center()
-                .gap(7.0)
-                .padding(6.0)
-                .px(11.0)
-                .radius(8.0)
-                .fill(if active {
-                    theme::panel3()
+        let mut tab_el = col()
+            .radius(9.0)
+            .fill(if active {
+                theme::panel3()
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if active {
+                    theme::violet().alpha(0.5)
                 } else {
                     Color::TRANSPARENT
-                })
-                .border(
-                    1.0,
-                    if active {
-                        accent.color().alpha(0.45)
+                },
+            )
+            .hover(Color::WHITE.alpha(0.05))
+            .cursor(Cursor::Pointer)
+            .key(format!("tab-{}", tab.id))
+            .label(format!("Tab {}", tab.title))
+            .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.select_tab(index))
+            .child(
+                row()
+                    .items_center()
+                    .gap(7.0)
+                    .padding(6.0)
+                    .px(11.0)
+                    .child(icon(&theme::PRISM, 13.0).color(if active {
+                        theme::cyan()
                     } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .hover(Color::WHITE.alpha(0.05))
-                .cursor(Cursor::Pointer)
-                .key(format!("tab-{}", tab.id))
-                .label(format!("Tab {}", tab.title))
-                .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.select_tab(index))
-                .child(icon(&theme::FILE, 13.0).color(if active {
-                    accent.color()
-                } else {
-                    theme::faint()
-                }))
-                .child(txt(
-                    tab.title.clone(),
-                    theme::label(),
-                    if active {
-                        theme::text()
+                        theme::faint()
+                    }))
+                    .child(txt(
+                        tab.title.clone(),
+                        theme::label(),
+                        if active {
+                            theme::text()
+                        } else {
+                            theme::muted()
+                        },
+                    ))
+                    .children(if errors > 0 {
+                        vec![
+                            txt(errors.to_string(), theme::small(), Color::WHITE)
+                                .padding(1.0)
+                                .px(6.0)
+                                .radius(999.0)
+                                .fill(theme::red()),
+                        ]
+                    } else if tab.dirty() {
+                        vec![dot(theme::amber(), 7.0)]
                     } else {
-                        theme::muted()
-                    },
-                ))
-                .children(if errors > 0 {
-                    vec![
-                        txt(errors.to_string(), theme::small(), Color::WHITE)
-                            .padding(1.0)
-                            .px(6.0)
-                            .radius(999.0)
-                            .fill(theme::red()),
-                    ]
-                } else if tab.dirty() {
-                    vec![el().size(7.0, 7.0).radius(999.0).fill(accent.color())]
-                } else {
-                    Vec::new()
-                })
-                .child(
-                    el().size(18.0, 18.0)
-                        .center()
-                        .radius(5.0)
-                        .hover(Color::WHITE.alpha(0.1))
-                        .cursor(Cursor::Pointer)
-                        .label(format!("Close {}", tab.title))
-                        .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.close_tab(index))
-                        .child(icon(&theme::CLOSE, 10.0).color(theme::faint())),
-                ),
-        );
+                        Vec::new()
+                    })
+                    .child(
+                        el().size(18.0, 18.0)
+                            .center()
+                            .radius(5.0)
+                            .hover(Color::WHITE.alpha(0.1))
+                            .cursor(Cursor::Pointer)
+                            .label(format!("Close {}", tab.title))
+                            .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                                state.close_tab(index)
+                            })
+                            .child(icon(&theme::CLOSE, 10.0).color(theme::faint())),
+                    ),
+            );
+        if active {
+            tab_el = tab_el.child(
+                el().h(2.0)
+                    .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
+            );
+        }
+        strip = strip.child(tab_el);
     }
-    strip.child(
-        icon_button(&theme::PLUS, "New scene", false, accent)
-            .on_press(|state: &mut IdeState, _tx: &mut Tx| state.new_scene()),
-    )
+    strip
+        .child(
+            icon_button(&theme::PLUS, "New scene", false, accent)
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.new_scene()),
+        )
+        .child(el().grow(1.0))
+        .child(txt(breadcrumb(state), theme::small(), theme::faint()).truncate())
 }
 
 fn find_bar(state: &IdeState) -> El {
@@ -748,18 +1069,104 @@ fn find_bar(state: &IdeState) -> El {
         )
 }
 
-fn script_workspace(state: &IdeState, _win_w: f32, win_h: f32) -> El {
+/// Real minimap: one bar per source line, width from line length,
+/// colour from line kind (comment / keyword / hex / code), caret
+/// viewport box, click/drag jumps the caret.
+fn minimap(state: &IdeState, height: f32) -> El {
+    let Some(tab) = state.active_tab() else {
+        return el().w(84.0);
+    };
+    let source = &tab.edit.text;
+    let lines: Vec<&str> = source.lines().collect();
+    let total = lines.len().max(1);
+    let line_h = (height / total as f32).clamp(2.0, 5.0);
+    let shown = ((height / line_h) as usize).min(total);
+    let caret_line = tab.edit.line_of_byte(tab.edit.range().1);
+    let mut map = col()
+        .w(84.0)
+        .h(height)
+        .padding(8.0)
+        .gap(1.0)
+        .fill(theme::panel().alpha(0.65))
+        .border_sides([0.0, 0.0, 0.0, 1.0], theme::line())
+        .cursor(Cursor::Pointer)
+        .label("Minimap")
+        .help("Minimap — click to jump")
+        .on_drag(move |state: &mut IdeState, drag, _tx: &mut Tx| {
+            if drag.h > 0.0 {
+                if let Some(tab) = state.active_tab() {
+                    let total_lines = tab.edit.text.lines().count().max(1);
+                    let target = ((drag.y / drag.h).clamp(0.0, 1.0) * total_lines as f32) as usize;
+                    let offset = tab
+                        .edit
+                        .text
+                        .lines()
+                        .take(target)
+                        .map(|l| l.len() + 1)
+                        .sum::<usize>();
+                    state.goto_offset(offset);
+                }
+            }
+        });
+    for (index, line) in lines.iter().take(shown).enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            map = map.child(el().h(line_h));
+            continue;
+        }
+        let indent = (line.len() - trimmed.len()) as f32 * 1.6;
+        let width = (trimmed.len() as f32 * 1.15).clamp(6.0, 62.0);
+        let color = if trimmed.starts_with("//") {
+            theme::faint().alpha(0.55)
+        } else if trimmed.starts_with("scene")
+            || trimmed.starts_with("fn ")
+            || trimmed.starts_with("param")
+            || trimmed.starts_with("layer")
+        {
+            theme::violet().alpha(0.9)
+        } else if trimmed.contains('#') {
+            theme::amber().alpha(0.85)
+        } else if trimmed.contains('"') {
+            theme::gold().alpha(0.8)
+        } else {
+            theme::muted().alpha(0.5)
+        };
+        let bar = el()
+            .h((line_h - 1.0).max(1.5))
+            .radius(2.0)
+            .fill(if index == caret_line {
+                theme::cyan()
+            } else {
+                color
+            })
+            .w(width);
+        map = map.child(row().child(el().w(indent.min(24.0))).child(bar));
+    }
+    map
+}
+
+fn script_workspace(state: &IdeState, win_w: f32, win_h: f32) -> El {
     let accent = state.accent;
     let kit = theme::kit(accent);
     let tab = state.active_tab();
-    let bottom_h = if state.bottom_open { BOTTOM_H } else { 36.0 };
+    let bottom_h = if state.bottom_open { BOTTOM_H } else { 38.0 };
     let find_h = if state.find_open { 48.0 } else { 0.0 };
     let sig_h = if state.signature_text.is_some() {
         28.0
     } else {
         0.0
     };
-    let editor_h = (win_h - TOP_H - STATUS_H - 46.0 - find_h - sig_h - bottom_h).max(180.0);
+    let timeline_h = if tab
+        .and_then(|t| t.info.as_ref())
+        .and_then(|i| i.animation)
+        .is_some()
+    {
+        118.0
+    } else {
+        0.0
+    };
+    let editor_h =
+        (win_h - TOP_H - STATUS_H - 48.0 - find_h - sig_h - bottom_h - timeline_h).max(170.0);
     let mut center = col().grow(1.0).min_w(0.0).fill(theme::editor_bg());
     center = center.child(tab_strip(state));
     if state.find_open {
@@ -796,12 +1203,18 @@ fn script_workspace(state: &IdeState, _win_w: f32, win_h: f32) -> El {
             .style(theme::mono(state.editor_font))
             .height(editor_h)
             .tab_width(4)
-            .caret_color(accent.color())
+            .caret_color(theme::cyan())
             .placeholder("Write PrismScript…  Ctrl+Space for completion")
             .key(format!("editor-{}", tab.id))
             .label("PrismScript editor")
             .build(&kit);
-        center = center.child(el().fill(theme::editor_bg()).child(editor));
+        center = center.child(
+            row()
+                .h(editor_h)
+                .fill(theme::editor_bg())
+                .child(el().grow(1.0).min_w(0.0).child(editor))
+                .child(minimap(state, editor_h)),
+        );
     }
     if let Some(signature) = &state.signature_text {
         center = center.child(
@@ -812,16 +1225,154 @@ fn script_workspace(state: &IdeState, _win_w: f32, win_h: f32) -> El {
                 .px(12.0)
                 .fill(theme::panel2())
                 .border_sides([1.0, 0.0, 0.0, 0.0], theme::line())
-                .child(icon(&theme::CODE, 13.0).color(accent.color()))
+                .child(icon(&theme::CODE, 13.0).color(theme::cyan()))
                 .child(txt(signature.clone(), theme::mono_small(), theme::text()).truncate()),
         );
+    }
+    if timeline_h > 0.0 {
+        if let Some(tl) = timeline_panel(state) {
+            center = center.child(tl);
+        }
     }
     center = center.child(bottom_panel(state));
     row()
         .grow(1.0)
         .min_w(0.0)
         .child(center)
-        .child(script_inspector(state, win_h))
+        .child(script_inspector(state, win_w))
+}
+
+/// Animation timeline from real data: one track per scene layer,
+/// gradient bars, playhead at the current frame, transport.
+fn timeline_panel(state: &IdeState) -> Option<El> {
+    let info = state.active_tab()?.info.as_ref()?;
+    let (fps, frames) = info.animation?;
+    let fraction = if frames > 1 {
+        state.frame as f32 / (frames - 1) as f32
+    } else {
+        0.0
+    };
+    let track_colors: [Color; 4] = [
+        theme::violet(),
+        theme::cyan(),
+        theme::pink(),
+        theme::amber(),
+    ];
+    let mut tracks = col().gap(5.0).grow(1.0).min_w(0.0);
+    let layers: Vec<(String, String, f32)> = if info.layers.is_empty() {
+        vec![(info.name.clone(), "normal".to_string(), 1.0)]
+    } else {
+        info.layers.clone()
+    };
+    for (index, (name, blend, opacity)) in layers.iter().take(3).enumerate() {
+        let color = track_colors[index % track_colors.len()];
+        tracks = tracks.child(
+            row()
+                .items_center()
+                .gap(10.0)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(6.0)
+                        .w(128.0)
+                        .child(icon(&theme::LAYERS, 13.0).color(color))
+                        .child(txt(name.clone(), theme::small(), theme::muted()).truncate()),
+                )
+                .child(
+                    el().grow(1.0)
+                        .h(18.0)
+                        .radius(6.0)
+                        .fill(color.alpha(0.16))
+                        .border(1.0, color.alpha(0.45))
+                        .cursor(Cursor::Pointer)
+                        .label(format!("Track {name}"))
+                        .help(format!("{blend} · opacity {opacity:.2} — drag to scrub"))
+                        .on_drag(move |state: &mut IdeState, drag, _tx: &mut Tx| {
+                            if drag.w > 0.0 {
+                                state.scrub_to(drag.x / drag.w);
+                            }
+                        })
+                        .child(
+                            el().h(18.0)
+                                .radius(6.0)
+                                .linear_gradient(
+                                    std::f32::consts::FRAC_PI_2,
+                                    [(0.0, color.alpha(0.75)), (1.0, color.alpha(0.25))],
+                                )
+                                .w(300.0 * opacity.clamp(0.15, 1.0)),
+                        ),
+                ),
+        );
+    }
+    Some(
+        col()
+            .h(118.0)
+            .gap(8.0)
+            .padding(10.0)
+            .px(14.0)
+            .fill(theme::panel())
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme::line())
+            .child(
+                row()
+                    .items_center()
+                    .gap(10.0)
+                    .child(caption("Timeline"))
+                    .child(
+                        icon_button(
+                            if state.playing {
+                                &theme::PAUSE
+                            } else {
+                                &theme::PLAY
+                            },
+                            if state.playing { "Pause" } else { "Play" },
+                            state.playing,
+                            state.accent,
+                        )
+                        .key("timeline-play")
+                        .on_press(|state: &mut IdeState, tx: &mut Tx| {
+                            let clock = tx.clock();
+                            state.toggle_play(clock);
+                        }),
+                    )
+                    .child(
+                        el().grow(1.0)
+                            .h(22.0)
+                            .center_y()
+                            .cursor(Cursor::Pointer)
+                            .label("Animation scrub bar")
+                            .on_drag(move |state: &mut IdeState, drag, _tx: &mut Tx| {
+                                if drag.w > 0.0 {
+                                    state.scrub_to(drag.x / drag.w);
+                                }
+                            })
+                            .child(
+                                el().h(5.0)
+                                    .radius(999.0)
+                                    .fill(theme::panel3())
+                                    .child(
+                                        el().w((240.0 * fraction).max(6.0))
+                                            .h(5.0)
+                                            .radius(999.0)
+                                            .linear_gradient(
+                                                std::f32::consts::FRAC_PI_2,
+                                                theme::prism_stops(),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(badge(
+                        format!(
+                            "Frame {:03} / {} · {:.2}s · {:.0} fps",
+                            state.frame,
+                            frames,
+                            state.frame as f32 / fps.max(1.0),
+                            fps
+                        ),
+                        Some(theme::cyan()),
+                    )),
+            )
+            .child(tracks),
+    )
 }
 
 fn bottom_panel(state: &IdeState) -> El {
@@ -838,18 +1389,17 @@ fn bottom_panel(state: &IdeState) -> El {
         .fill(theme::panel())
         .border_sides([1.0, 0.0, 0.0, 0.0], theme::line());
     for (tab, label) in [
-        (BottomTab::Problems, format!("Problems ({errors})")),
+        (BottomTab::Problems, format!("OUTPUT · Problems ({errors})")),
         (BottomTab::Ir, "IR & Bytecode".to_string()),
         (BottomTab::Profile, "Profile".to_string()),
         (BottomTab::Export, "Export".to_string()),
     ] {
         let active = state.bottom_tab == tab && state.bottom_open;
         header = header.child(
-            el().padding(5.0)
-                .px(11.0)
+            col()
                 .radius(7.0)
                 .fill(if active {
-                    accent.color().alpha(0.16)
+                    theme::violet().alpha(0.18)
                 } else {
                     Color::TRANSPARENT
                 })
@@ -864,15 +1414,26 @@ fn bottom_panel(state: &IdeState) -> El {
                         state.bottom_open = true;
                     }
                 })
-                .child(txt(
-                    label,
-                    theme::small(),
-                    if active {
-                        accent.color()
-                    } else {
-                        theme::muted()
-                    },
-                )),
+                .child(
+                    txt(
+                        label,
+                        theme::small(),
+                        if active {
+                            theme::text()
+                        } else {
+                            theme::muted()
+                        },
+                    )
+                    .padding(5.0)
+                    .px(11.0),
+                )
+                .children(if active {
+                    vec![el()
+                        .h(2.0)
+                        .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops())]
+                } else {
+                    Vec::new()
+                }),
         );
     }
     header = header
@@ -898,7 +1459,7 @@ fn bottom_panel(state: &IdeState) -> El {
     if state.bottom_open {
         panel = panel.child(
             col()
-                .h(BOTTOM_H - 42.0)
+                .h(BOTTOM_H - 44.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(match state.bottom_tab {
@@ -919,6 +1480,37 @@ fn problems_body(state: &IdeState) -> El {
         return body;
     };
     if tab.diagnostics.is_empty() && tab.lint.is_empty() {
+        if let Some(info) = &tab.info {
+            body = body.child(
+                row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(icon(&theme::CHECK, 15.0).color(theme::green()))
+                    .child(txt(
+                        format!(
+                            "Compiled in {:.1} ms — 0 errors, 0 warnings",
+                            info.compile_ms
+                        ),
+                        theme::body(),
+                        theme::muted(),
+                    )),
+            );
+            body = body.child(txt(
+                format!(
+                    "{} pass · preview {}x{} · scene {}x{} · seed {} · render {:.1} ms",
+                    info.backend_used,
+                    info.preview_w,
+                    info.preview_h,
+                    info.width,
+                    info.height,
+                    info.seed,
+                    info.render_ms
+                ),
+                theme::small(),
+                theme::faint(),
+            ));
+            return body;
+        }
         return body.child(
             row()
                 .items_center()
@@ -944,6 +1536,7 @@ fn problems_body(state: &IdeState) -> El {
             .px(10.0)
             .radius(8.0)
             .fill(theme::panel2())
+            .border(1.0, color.alpha(0.35))
             .hover(Color::WHITE.alpha(0.04))
             .cursor(Cursor::Pointer)
             .label(format!("Problem {}", diag.message))
@@ -1137,25 +1730,88 @@ fn export_body(state: &IdeState) -> El {
         ))
 }
 
+fn hex_color(hex: &str) -> Color {
+    let value =
+        u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x888888);
+    Color::srgb(value)
+}
+
+/// Palette swatch chips with hex labels (concept PALETTE row).
+fn palette_swatches(hexes: &[String]) -> El {
+    let mut row_el = row().gap(6.0).flex_wrap();
+    for hex in hexes.iter().take(6) {
+        let color = hex_color(hex);
+        row_el = row_el.child(
+            el().w(64.0)
+                .h(40.0)
+                .radius(9.0)
+                .fill(color)
+                .border(1.0, theme::line())
+                .center()
+                .label(format!("Palette colour {hex}"))
+                .help(hex.clone())
+                .child(txt(
+                    hex.to_uppercase(),
+                    theme::mono_small(),
+                    Color::WHITE.alpha(0.92),
+                )),
+        );
+    }
+    row_el
+}
+
+/// Hex colours declared in the source palette block, else the
+/// named library palette the scene references.
+fn scene_palette_hexes(state: &IdeState) -> (String, Vec<String>) {
+    if let Some(tab) = state.active_tab() {
+        let mut hexes: Vec<String> = Vec::new();
+        for token in tab.edit.text.split(|c: char| !(c.is_ascii_hexdigit() || c == '#')) {
+            if token.len() == 7 && token.starts_with('#') && !hexes.contains(&token.to_string()) {
+                hexes.push(token.to_string());
+            }
+        }
+        if hexes.len() >= 2 {
+            let name = tab
+                .info
+                .as_ref()
+                .and_then(|i| i.palettes.first().cloned())
+                .unwrap_or_else(|| "scene".to_string());
+            return (name, hexes);
+        }
+        if let Some(name) = tab.info.as_ref().and_then(|i| i.palettes.first()) {
+            if let Some(palette) = find_palette(name) {
+                return (
+                    palette.name.to_string(),
+                    palette.hex.iter().map(|h| h.to_string()).collect(),
+                );
+            }
+        }
+    }
+    (String::new(), Vec::new())
+}
+
 fn preview_canvas(
     pixels: &rune::Pixels,
     size: (u32, u32),
     zoom: f32,
     pan: [f32; 2],
     label: &str,
+    width: f32,
+    badges: Vec<(String, Option<Color>, bool)>,
 ) -> El {
-    let width = INSPECTOR_W - 24.0;
     let height = width * 9.0 / 16.0;
     let image_w = width * zoom;
     let image_h = height * zoom;
     let left = (width - image_w) / 2.0 + pan[0];
     let top = (height - image_h) / 2.0 + pan[1];
+    // Gradient shell approximates the concept's prism edge glow.
     let mut canvas = el()
         .size(width, height)
-        .radius(12.0)
+        .radius(14.0)
         .fill(Color::srgb(0x05050d))
-        .border(1.0, theme::line())
-        .clip_rounded(12.0)
+        .border(1.0, theme::violet().alpha(0.45))
+        .shadow(0.0, 18.0, theme::violet().alpha(0.22))
+        .clip_rounded(14.0)
         .cursor(Cursor::Grab)
         .label(label.to_string())
         .on_drag(|state: &mut IdeState, drag, _tx: &mut Tx| {
@@ -1181,83 +1837,19 @@ fn preview_canvas(
             theme::faint(),
         )));
     }
+    for (text_label, dot_color, right) in badges {
+        let badge_w = 26.0 + text_label.len() as f32 * 6.4;
+        let x = if right {
+            (width - badge_w - 10.0).max(10.0)
+        } else {
+            10.0
+        };
+        canvas = canvas.child(el().absolute(x, 10.0).child(badge(text_label, dot_color)));
+    }
     canvas
 }
 
-fn timeline(state: &IdeState) -> Option<El> {
-    let info = state.active_tab()?.info.as_ref()?;
-    let (fps, frames) = info.animation?;
-    let fraction = if frames > 1 {
-        state.frame as f32 / (frames - 1) as f32
-    } else {
-        0.0
-    };
-    let width = INSPECTOR_W - 24.0;
-    let track_w = width - 150.0;
-    Some(
-        row()
-            .items_center()
-            .gap(10.0)
-            .child(
-                icon_button(
-                    if state.playing {
-                        &theme::PAUSE
-                    } else {
-                        &theme::PLAY
-                    },
-                    if state.playing { "Pause" } else { "Play" },
-                    state.playing,
-                    state.accent,
-                )
-                .key("timeline-play")
-                .on_press(|state: &mut IdeState, tx: &mut Tx| {
-                    let clock = tx.clock();
-                    state.toggle_play(clock);
-                }),
-            )
-            .child(
-                el().w(track_w)
-                    .h(22.0)
-                    .center_y()
-                    .cursor(Cursor::Pointer)
-                    .label("Animation scrub bar")
-                    .on_drag(move |state: &mut IdeState, drag, _tx: &mut Tx| {
-                        if drag.w > 0.0 {
-                            state.scrub_to(drag.x / drag.w);
-                        }
-                    })
-                    .child(
-                        el().w(track_w)
-                            .h(5.0)
-                            .radius(999.0)
-                            .fill(theme::panel3())
-                            .child(
-                                el().w((track_w * fraction).max(5.0))
-                                    .h(5.0)
-                                    .radius(999.0)
-                                    .linear_gradient(
-                                        std::f32::consts::FRAC_PI_2,
-                                        theme::prism_stops(),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(txt(
-                format!(
-                    "{}/{} · {:.2}s · {:.0}fps",
-                    state.frame,
-                    frames,
-                    state.frame as f32 / fps.max(1.0),
-                    fps
-                ),
-                theme::mono_small(),
-                theme::muted(),
-            )),
-    )
-}
-
-fn param_controls(state: &IdeState) -> Vec<El> {
-    let kit = theme::kit(state.accent);
+fn param_controls(state: &IdeState, track_w: f32) -> Vec<El> {
     let Some(tab) = state.active_tab() else {
         return Vec::new();
     };
@@ -1272,46 +1864,39 @@ fn param_controls(state: &IdeState) -> Vec<El> {
     let mut rows = Vec::new();
     for (index, param) in tab.params.iter().enumerate() {
         if param.is_slider() {
-            rows.push(
-                col()
-                    .gap(2.0)
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(txt(
-                                format!("{}  ({})", param.name, param.ty),
-                                theme::label(),
-                                theme::text(),
-                            ))
-                            .child(txt(
-                                format!("{:.3}", param.value),
-                                theme::mono_small(),
-                                state.accent.color(),
-                            )),
-                    )
-                    .child(
-                        Slider::new(format!("param-{index}"), param.value)
-                            .range(param.min..=param.max)
-                            .hide_label()
-                            .fill()
-                            .on_change(move |state: &mut IdeState, value, _done| {
-                                if let Some(tab) = state.tabs.get_mut(state.active) {
-                                    if let Some(param) = tab.params.get_mut(index) {
-                                        param.value = value;
-                                    }
-                                }
-                                state.request_render();
-                            })
-                            .build(&kit),
-                    ),
-            );
+            let (min, max, value) = (param.min, param.max, param.value);
+            let fraction = if max > min {
+                (value - min) / (max - min)
+            } else {
+                0.0
+            };
+            let value_text = if param.ty == "int" {
+                format!("{:.0}", value)
+            } else {
+                format!("{value:.2}")
+            };
+            rows.push(gradient_slider(
+                pretty_name(&param.name),
+                value_text,
+                fraction,
+                is_warm(&param.name),
+                track_w,
+                move |state: &mut IdeState, fraction, _settled| {
+                    if let Some(tab) = state.tabs.get_mut(state.active) {
+                        if let Some(param) = tab.params.get_mut(index) {
+                            param.value = min + fraction * (max - min);
+                        }
+                    }
+                    state.request_render();
+                },
+            ));
         } else if param.ty == "bool" {
             let on = param.value > 0.5;
             rows.push(
                 row()
                     .justify_between()
                     .items_center()
-                    .child(txt(param.name.clone(), theme::label(), theme::text()))
+                    .child(txt(pretty_name(&param.name), theme::label(), theme::muted()))
                     .child(
                         chip(
                             if on { "true".into() } else { "false".into() },
@@ -1337,9 +1922,53 @@ fn param_controls(state: &IdeState) -> Vec<El> {
     rows
 }
 
-fn script_inspector(state: &IdeState, _win_h: f32) -> El {
+fn backend_segment(state: &IdeState) -> El {
+    let mut backends = row()
+        .gap(4.0)
+        .padding(3.0)
+        .radius(10.0)
+        .fill(theme::panel())
+        .border(1.0, theme::line());
+    for backend in [Backend::Cpu, Backend::Gpu, Backend::Jit, Backend::Auto] {
+        let active = state.backend == backend;
+        backends = backends.child(
+            el().padding(4.0)
+                .px(10.0)
+                .radius(7.0)
+                .fill(if active {
+                    theme::violet().alpha(0.28)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(Color::WHITE.alpha(0.06))
+                .cursor(Cursor::Pointer)
+                .label(format!("Backend {}", backend.label()))
+                .help(format!("{} — {}", backend.label(), backend.availability()))
+                .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                    state.backend = backend;
+                    state.status =
+                        format!("backend {} ({})", backend.label(), backend.availability());
+                    state.render_now();
+                })
+                .child(txt(
+                    backend.label().to_string(),
+                    theme::small(),
+                    if active {
+                        theme::text()
+                    } else {
+                        theme::muted()
+                    },
+                )),
+        );
+    }
+    backends
+}
+
+fn script_inspector(state: &IdeState, win_w: f32) -> El {
     let accent = state.accent;
-    let kit = theme::kit(accent);
+    let width = inspector_w(win_w);
+    let inner = width - 24.0;
+    let track_w = (inner - 26.0 - 88.0 - 56.0 - 20.0).max(90.0);
     let info = state.active_tab().and_then(|t| t.info.as_ref());
     let mut resolutions = row().gap(5.0);
     for (w, h) in [(480u32, 270u32), (640, 360), (960, 540)] {
@@ -1352,7 +1981,58 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
         ));
     }
     let mut sections: Vec<El> = Vec::new();
-    sections.push(section("Parameters", param_controls(state)));
+    let mut param_rows = param_controls(state, track_w);
+    if let Some(info) = info {
+        param_rows.push(
+            row()
+                .items_center()
+                .gap(10.0)
+                .child(txt("Seed".to_string(), theme::label(), theme::muted()).w(88.0))
+                .child(
+                    el().grow(1.0)
+                        .padding(7.0)
+                        .px(11.0)
+                        .radius(9.0)
+                        .fill(theme::panel())
+                        .border(1.0, theme::line())
+                        .child(txt(
+                            info.seed.to_string(),
+                            theme::mono_small(),
+                            theme::text(),
+                        )),
+                )
+                .child(badge(
+                    format!("{}x{}", info.width, info.height),
+                    None,
+                )),
+        );
+    }
+    sections.push(section("Parameters", param_rows));
+    let (palette_name, palette_hexes) = scene_palette_hexes(state);
+    if !palette_hexes.is_empty() {
+        sections.push(section(
+            &format!("Palette · {palette_name}"),
+            vec![palette_swatches(&palette_hexes)],
+        ));
+    }
+    sections.push(
+        row()
+            .gap(8.0)
+            .child(
+                primary_button(&theme::EXPORT, "Export PNG", accent)
+                    .grow(1.0)
+                    .on_press(|state: &mut IdeState, _tx: &mut Tx| state.export_script_now()),
+            )
+            .child(
+                ghost_button(&theme::COPY, "Save .pf").on_press(
+                    |state: &mut IdeState, tx: &mut Tx| {
+                        if !state.save_active() {
+                            save_file_dialog(state, tx);
+                        }
+                    },
+                ),
+            ),
+    );
     if let Some(hover) = &state.hover_text {
         sections.push(section(
             "Hover",
@@ -1365,6 +2045,8 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
             kv("resolution", format!("{}x{}", info.width, info.height)),
             kv("seed", info.seed.to_string()),
             kv("backend", info.backend_used.clone()),
+            kv("compile", format!("{:.1} ms", info.compile_ms)),
+            kv("render", format!("{:.1} ms", info.render_ms)),
         ];
         if let Some(export) = &info.export {
             scene_rows.push(kv("export", export.clone()));
@@ -1383,7 +2065,13 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
                 .map(|(name, blend, opacity)| {
                     row()
                         .justify_between()
-                        .child(txt(name.clone(), theme::body(), theme::text()))
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(7.0)
+                                .child(icon(&theme::LAYERS, 13.0).color(theme::violet()))
+                                .child(txt(name.clone(), theme::body(), theme::text())),
+                        )
                         .child(txt(
                             format!("{blend} · {opacity:.2}"),
                             theme::mono_small(),
@@ -1405,8 +2093,19 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
             sections.push(section("Effects & metadata", rows));
         }
     }
+    let badges: Vec<(String, Option<Color>, bool)> = match info {
+        Some(info) => vec![
+            (format!("{} x {}", info.width, info.height), None, false),
+            (
+                format!("{}  {:.0}ms", info.backend_used, info.render_ms),
+                Some(theme::green()),
+                true,
+            ),
+        ],
+        None => Vec::new(),
+    };
     col()
-        .w(INSPECTOR_W)
+        .w(width)
         .fill(theme::panel())
         .border_sides([0.0, 0.0, 0.0, 1.0], theme::line())
         .child(
@@ -1417,6 +2116,7 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
                     row()
                         .items_center()
                         .gap(8.0)
+                        .child(dot(theme::green(), 8.0))
                         .child(caption("Live preview"))
                         .child(el().grow(1.0))
                         .child(txt(
@@ -1435,31 +2135,28 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
                     state.zoom,
                     state.pan,
                     "Scene preview. Drag to pan, scroll to zoom.",
+                    inner,
+                    badges,
                 ))
-                .children(timeline(state).into_iter().collect::<Vec<_>>())
                 .child(
                     row()
                         .items_center()
                         .gap(8.0)
                         .child(resolutions)
                         .child(el().grow(1.0))
-                        .child(caption("Zoom"))
-                        .child(
-                            Slider::new("preview-zoom", state.zoom)
-                                .range(0.5..=4.0)
-                                .hide_label()
-                                .width(110.0)
-                                .on_change(|state: &mut IdeState, value, _done| {
-                                    state.zoom = value;
-                                })
-                                .build(&kit),
-                        )
                         .child(chip("Fit".to_string(), false, accent).on_press(
                             |state: &mut IdeState, _tx: &mut Tx| {
                                 state.zoom = 1.0;
                                 state.pan = [0.0, 0.0];
                             },
                         )),
+                )
+                .child(
+                    row()
+                        .items_center()
+                        .gap(8.0)
+                        .child(caption("Backend"))
+                        .child(backend_segment(state)),
                 ),
         )
         .child(
@@ -1471,23 +2168,30 @@ fn script_inspector(state: &IdeState, _win_h: f32) -> El {
         )
 }
 
+fn palette_dots(palette_id: &str) -> El {
+    let mut row_el = row().gap(4.0);
+    if let Some(palette) = find_palette(palette_id) {
+        for hex in palette.hex.iter().take(5) {
+            row_el = row_el.child(
+                el().size(13.0, 13.0)
+                    .radius(999.0)
+                    .fill(hex_color(hex))
+                    .border(1.0, theme::line()),
+            );
+        }
+    }
+    row_el
+}
+
 fn generator_card(state: &IdeState, info: &super::CatalogEntry) -> El {
-    let accent = state.accent;
     let selected = state.generators.selected == info.id;
     let id = info.id.to_string();
+    let card_w = 252.0;
     let mut card = col()
-        .w(246.0)
-        .radius(13.0)
+        .w(card_w)
+        .radius(14.0)
         .fill(theme::panel())
-        .border(
-            1.0,
-            if selected {
-                accent.color()
-            } else {
-                theme::line()
-            },
-        )
-        .clip_rounded(13.0)
+        .clip_rounded(14.0)
         .hover(Color::WHITE.alpha(0.04))
         .cursor(Cursor::Pointer)
         .key(format!("gen-{id}"))
@@ -1495,67 +2199,87 @@ fn generator_card(state: &IdeState, info: &super::CatalogEntry) -> El {
         .help(info.description.to_string())
         .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.select_generator(&id));
     if let Some(thumb) = state.generators.thumbs.get(&info.id) {
-        card = card.child(el().size(246.0, 138.0).pixels(thumb));
+        let mut thumb_el = el().size(card_w, 148.0).pixels(thumb);
+        if selected {
+            thumb_el = thumb_el.child(
+                el().absolute(10.0, 10.0)
+                    .child(badge("Selected".to_string(), Some(theme::cyan()))),
+            );
+        }
+        card = card.child(thumb_el);
     } else {
         card = card.child(
-            el().size(246.0, 138.0)
+            el().size(card_w, 148.0)
                 .center()
                 .fill(theme::panel2())
                 .child(icon(&theme::PRISM, 26.0).color(theme::faint())),
         );
     }
-    card.child(
+    card = card.child(
         col()
-            .gap(2.0)
-            .padding(10.0)
+            .gap(3.0)
+            .padding(11.0)
             .child(
                 row()
                     .justify_between()
+                    .gap(8.0)
                     .child(txt(info.name.to_string(), theme::label(), theme::text()).truncate())
                     .child(txt(
-                        info.category.to_string(),
+                        find_palette(&info.default_palette)
+                            .map(|p| p.name.to_string())
+                            .unwrap_or_default(),
                         theme::small(),
-                        accent.color(),
+                        theme::faint(),
                     )),
             )
-            .child(txt(info.description.to_string(), theme::small(), theme::faint()).truncate()),
-    )
+            .child(
+                row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        txt(
+                            format!("{} · {}", pretty_name(&info.category), info.id),
+                            theme::small(),
+                            theme::faint(),
+                        )
+                        .grow(1.0)
+                        .truncate(),
+                    )
+                    .child(palette_dots(&info.default_palette)),
+            )
+            .child(
+                txt(info.description.to_string(), theme::small(), theme::muted())
+                    .truncate(),
+            ),
+    );
+    if selected {
+        // Gradient border approximation: gradient shell, 2px inset.
+        el().padding(2.0)
+            .radius(16.0)
+            .linear_gradient(0.8, theme::prism_stops())
+            .shadow(0.0, 16.0, theme::violet().alpha(0.35))
+            .child(card)
+    } else {
+        el().padding(2.0)
+            .radius(16.0)
+            .fill(theme::line().alpha(0.55))
+            .child(card)
+    }
 }
 
-fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
+fn generator_workspace(state: &IdeState, win_w: f32, _win_h: f32) -> El {
     let accent = state.accent;
-    let kit = theme::kit(accent);
     let gens = &state.generators;
-    // Category column
-    let mut categories = col().gap(3.0).padding(10.0);
-    categories = categories.child(caption("Catalog source"));
-    for source in [
-        super::CatalogSource::GeneratorExamples,
-        super::CatalogSource::ExampleFiles,
-    ] {
-        let active = gens.catalog.source == source;
-        categories = categories.child(
-            sidebar_row(
-                &theme::PRISM,
-                source.label().to_string(),
-                String::new(),
-                active,
-                accent,
-            )
-            .key(format!("catalog-{}", source.label()))
-            .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
-                state.set_catalog_source(source);
-            }),
-        );
-    }
-    categories = categories.child(el().h(8.0)).child(caption("Categories"));
-    let all_active = gens.category == "All";
-    categories = categories.child(
-        sidebar_row(
-            &theme::GRID,
-            "All designs".to_string(),
-            gens.catalog.entries.len().to_string(),
-            all_active,
+    let width = inspector_w(win_w);
+    let inner = width - 24.0;
+    let track_w = (inner - 26.0 - 88.0 - 56.0 - 20.0).max(90.0);
+    // Header + category pills (concept gallery layout).
+    let visible = gens.visible();
+    let mut pills = row().gap(6.0).flex_wrap();
+    pills = pills.child(
+        chip(
+            format!("All · {}", gens.catalog.entries.len()),
+            gens.category == "All",
             accent,
         )
         .on_press(|state: &mut IdeState, _tx: &mut Tx| state.set_generator_category("All")),
@@ -1563,67 +2287,119 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
     for (category, count) in gens.categories() {
         let active = gens.category == category;
         let category_clone = category.clone();
-        categories = categories.child(
-            sidebar_row(&theme::PALETTE, category, count.to_string(), active, accent).on_press(
-                move |state: &mut IdeState, _tx: &mut Tx| {
-                    state.set_generator_category(&category_clone);
-                },
-            ),
+        pills = pills.child(
+            chip(
+                format!("{} · {count}", pretty_name(&category)),
+                active,
+                accent,
+            )
+            .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                state.set_generator_category(&category_clone);
+            }),
         );
     }
-    // Grid
-    let visible = gens.visible();
-    let mut grid = col().gap(12.0).padding(14.0);
-    grid = grid.child(
-        row()
-            .items_center()
-            .gap(10.0)
-            .child(txt(
-                format!("{} designs", visible.len()),
-                theme::heading(),
-                theme::text(),
-            ))
-            .child(txt(
-                format!(
-                    "{} thumbnails cached · rendered by the engine",
-                    gens.thumbs.len()
-                ),
-                theme::small(),
-                theme::faint(),
-            ))
-            .child(el().grow(1.0))
-            .child(
-                row()
-                    .items_center()
-                    .gap(7.0)
-                    .w(260.0)
-                    .child(icon(&theme::SEARCH, 14.0).color(theme::faint()))
-                    .child(field(
-                        &gens.search,
-                        "generator-search",
-                        "Search generators",
-                        "Search name or keyword",
-                        |state: &mut IdeState| &mut state.generators.search,
-                    )),
-            ),
-    );
-    let mut current_row = row().gap(12.0).flex_wrap();
-    for info in &visible {
-        current_row = current_row.child(generator_card(state, info));
+    let mut sources = row().gap(5.0);
+    for source in [
+        super::CatalogSource::GeneratorExamples,
+        super::CatalogSource::ExampleFiles,
+    ] {
+        let active = gens.catalog.source == source;
+        sources = sources.child(
+            chip(source.label().to_string(), active, accent)
+                .key(format!("catalog-{}", source.label()))
+                .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                    state.set_catalog_source(source);
+                }),
+        );
     }
-    grid = grid.child(current_row);
-    // Detail inspector
+    let mut grid = col().gap(12.0).padding(16.0);
+    grid = grid
+        .child(
+            row()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(txt("Gallery".to_string(), theme::title(), theme::text()))
+                        .child(txt(
+                            format!(
+                                "Procedural generations · {} designs · {} palettes · rendered by the engine",
+                                gens.catalog.entries.len(),
+                                PALETTES.len()
+                            ),
+                            theme::small(),
+                            theme::faint(),
+                        )),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    row()
+                        .items_center()
+                        .gap(7.0)
+                        .w(240.0)
+                        .child(icon(&theme::SEARCH, 14.0).color(theme::faint()))
+                        .child(field(
+                            &gens.search,
+                            "generator-search",
+                            "Search generators",
+                            "Search name or keyword",
+                            |state: &mut IdeState| &mut state.generators.search,
+                        )),
+                ),
+        )
+        .child(
+            row()
+                .items_center()
+                .gap(10.0)
+                .child(caption("Catalog"))
+                .child(sources),
+        )
+        .child(pills)
+        .child(txt(
+            format!(
+                "{} designs · {} thumbnails cached",
+                visible.len(),
+                gens.thumbs.len()
+            ),
+            theme::small(),
+            theme::faint(),
+        ));
+    let mut cards = row().gap(14.0).flex_wrap();
+    for info in &visible {
+        cards = cards.child(generator_card(state, info));
+    }
+    grid = grid.child(cards);
+    // DETAILS inspector.
     let mut detail_sections: Vec<El> = Vec::new();
     if let Some(info) = gens.selected_info() {
+        detail_sections.push(
+            col()
+                .gap(3.0)
+                .child(txt(info.name.to_string(), theme::heading(), theme::text()))
+                .child(txt(
+                    format!("{} · {}", pretty_name(&info.category), info.title),
+                    theme::small(),
+                    theme::faint(),
+                ))
+                .child(txt(info.description.clone(), theme::small(), theme::muted()).wrap())
+                .child(kv("id", info.id.to_string()))
+                .child(kv("keywords", info.keywords.join(", "))),
+        );
+    }
+    let active_palette = if gens.palette.is_empty() {
+        gens.selected_info()
+            .map(|i| i.default_palette.clone())
+            .unwrap_or_default()
+    } else {
+        gens.palette.clone()
+    };
+    if let Some(palette) = find_palette(&active_palette) {
         detail_sections.push(section(
-            "Design",
-            vec![
-                kv("id", info.id.to_string()),
-                kv("category", info.category.to_string()),
-                kv("title", info.title.to_string()),
-                txt(info.description.clone(), theme::small(), theme::muted()).wrap(),
-                kv("keywords", info.keywords.join(", ")),
-            ],
+            &format!("Palette · {}", palette.name),
+            vec![palette_swatches(
+                &palette.hex.iter().map(|h| h.to_string()).collect::<Vec<_>>(),
+            )],
         ));
     }
     let mut palette_grid = row().gap(5.0).flex_wrap();
@@ -1634,24 +2410,22 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
             .iter()
             .enumerate()
             .map(|(i, hex)| {
-                let value =
-                    u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x888888);
                 (
                     i as f32 / (palette.hex.len().max(2) - 1) as f32,
-                    Color::srgb(value),
+                    hex_color(hex),
                 )
             })
             .collect();
         let palette_id = palette.id.to_string();
         palette_grid = palette_grid.child(
-            el().w(76.0)
-                .h(26.0)
+            el().w(64.0)
+                .h(24.0)
                 .radius(7.0)
                 .linear_gradient(std::f32::consts::FRAC_PI_2, &stops)
                 .border(
                     if active { 2.0 } else { 1.0 },
                     if active {
-                        accent.color()
+                        theme::cyan()
                     } else {
                         theme::line()
                     },
@@ -1665,10 +2439,39 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                 }),
         );
     }
-    detail_sections.push(section(
-        &format!("Palette · {}", gens.palette),
-        vec![palette_grid],
-    ));
+    detail_sections.push(section("All palettes", vec![palette_grid]));
+    let grade: Vec<El> = [
+        ("exposure", gens.exposure, -2.0, 2.0),
+        ("contrast", gens.contrast, 0.4, 1.8),
+        ("saturation", gens.saturation, 0.0, 2.0),
+        ("vignette", gens.vignette, 0.0, 0.8),
+        ("bloom", gens.bloom, 0.0, 0.8),
+    ]
+    .into_iter()
+    .map(|(name, value, min, max)| {
+        gradient_slider(
+            pretty_name(name),
+            format!("{value:.2}"),
+            (value - min) / (max - min),
+            is_warm(name),
+            track_w,
+            move |state: &mut IdeState, fraction, settled| {
+                let value = min + fraction * (max - min);
+                match name {
+                    "exposure" => state.generators.exposure = value,
+                    "contrast" => state.generators.contrast = value,
+                    "saturation" => state.generators.saturation = value,
+                    "vignette" => state.generators.vignette = value,
+                    _ => state.generators.bloom = value,
+                }
+                if settled {
+                    state.render_generator_now();
+                }
+            },
+        )
+    })
+    .collect();
+    detail_sections.push(section("Parameters", grade));
     let profiles = [
         "luxury",
         "cinematic",
@@ -1708,49 +2511,6 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         ));
     }
     detail_sections.push(section("Profile", vec![profile_chips]));
-    let sliders: Vec<El> = [
-        ("exposure", gens.exposure, -2.0, 2.0),
-        ("contrast", gens.contrast, 0.4, 1.8),
-        ("saturation", gens.saturation, 0.0, 2.0),
-        ("vignette", gens.vignette, 0.0, 0.8),
-        ("bloom", gens.bloom, 0.0, 0.8),
-    ]
-    .into_iter()
-    .map(|(name, value, min, max)| {
-        col()
-            .gap(2.0)
-            .child(
-                row()
-                    .justify_between()
-                    .child(txt(name.to_string(), theme::label(), theme::text()))
-                    .child(txt(
-                        format!("{value:.2}"),
-                        theme::mono_small(),
-                        accent.color(),
-                    )),
-            )
-            .child(
-                Slider::new(format!("gen-{name}"), value)
-                    .range(min..=max)
-                    .hide_label()
-                    .fill()
-                    .on_change(move |state: &mut IdeState, value, done| {
-                        match name {
-                            "exposure" => state.generators.exposure = value,
-                            "contrast" => state.generators.contrast = value,
-                            "saturation" => state.generators.saturation = value,
-                            "vignette" => state.generators.vignette = value,
-                            _ => state.generators.bloom = value,
-                        }
-                        if done {
-                            state.render_generator_now();
-                        }
-                    })
-                    .build(&kit),
-            )
-    })
-    .collect();
-    detail_sections.push(section("Grade", sliders));
     let mut quality_chips = row().gap(5.0).flex_wrap();
     for quality in [
         Quality::Preview,
@@ -1767,23 +2527,38 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         ));
     }
     detail_sections.push(section("Quality", vec![quality_chips]));
+    detail_sections.push(
+        row()
+            .gap(8.0)
+            .child(
+                primary_button(&theme::EXPORT, "Export PNG", accent)
+                    .grow(1.0)
+                    .on_press(|state: &mut IdeState, _tx: &mut Tx| {
+                        state.export_generator_now()
+                    }),
+            )
+            .child(
+                ghost_button(&theme::WAND, "Variation").on_press(
+                    |state: &mut IdeState, _tx: &mut Tx| {
+                        state.generators.seed = state
+                            .generators
+                            .seed
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407)
+                            % 1_000_000;
+                        state.render_generator_now();
+                    },
+                ),
+            ),
+    );
 
+    let selected_category = gens
+        .selected_info()
+        .map(|i| pretty_name(&i.category))
+        .unwrap_or_default();
     row()
         .grow(1.0)
         .min_w(0.0)
-        .child(
-            col()
-                .w(216.0)
-                .fill(theme::panel())
-                .border_sides([0.0, 1.0, 0.0, 0.0], theme::line())
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .child(categories),
-                ),
-        )
         .child(
             col()
                 .grow(1.0)
@@ -1794,7 +2569,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         )
         .child(
             col()
-                .w(INSPECTOR_W)
+                .w(width)
                 .fill(theme::panel())
                 .border_sides([0.0, 0.0, 0.0, 1.0], theme::line())
                 .child(
@@ -1805,7 +2580,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                             row()
                                 .items_center()
                                 .gap(8.0)
-                                .child(caption("Design preview"))
+                                .child(caption("Details"))
                                 .child(el().grow(1.0))
                                 .child(
                                     icon_button(&theme::DICE, "Random seed", false, accent)
@@ -1818,8 +2593,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                                                 % 1_000_000;
                                             state.render_generator_now();
                                         }),
-                                )
-                                .child(chip(format!("seed {}", gens.seed), false, accent)),
+                                ),
                         )
                         .child(preview_canvas(
                             &gens.preview,
@@ -1827,22 +2601,42 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
                             state.zoom,
                             state.pan,
                             "Generator preview. Drag to pan, scroll to zoom.",
+                            inner,
+                            vec![
+                                (selected_category, None, false),
+                                (
+                                    format!(
+                                        "{}x{} · {:.0}ms",
+                                        gens.preview_size.0, gens.preview_size.1, gens.render_ms
+                                    ),
+                                    Some(theme::green()),
+                                    true,
+                                ),
+                            ],
                         ))
                         .child(
                             row()
                                 .items_center()
-                                .gap(8.0)
+                                .gap(10.0)
+                                .child(txt("Seed".to_string(), theme::label(), theme::muted()).w(44.0))
                                 .child(
-                                    txt(gens.status.clone(), theme::small(), theme::faint())
-                                        .grow(1.0)
-                                        .truncate(),
+                                    el().grow(1.0)
+                                        .padding(7.0)
+                                        .px(11.0)
+                                        .radius(9.0)
+                                        .fill(theme::panel())
+                                        .border(1.0, theme::line())
+                                        .child(txt(
+                                            gens.seed.to_string(),
+                                            theme::mono_small(),
+                                            theme::text(),
+                                        )),
                                 )
-                                .child(
-                                    primary_button(&theme::EXPORT, "Export 1920x1080", accent)
-                                        .on_press(|state: &mut IdeState, _tx: &mut Tx| {
-                                            state.export_generator_now()
-                                        }),
-                                ),
+                                .child(txt(
+                                    gens.status.clone(),
+                                    theme::small(),
+                                    theme::faint(),
+                                ).truncate()),
                         ),
                 )
                 .child(
@@ -1861,8 +2655,7 @@ fn generator_workspace(state: &IdeState, _win_h: f32) -> El {
         )
 }
 
-fn status_bar(state: &IdeState) -> El {
-    let accent = state.accent;
+fn status_bar(state: &IdeState, win_w: f32) -> El {
     let errors = state
         .active_tab()
         .map(|t| t.diagnostics.iter().filter(|d| d.severity == 1).count())
@@ -1870,12 +2663,16 @@ fn status_bar(state: &IdeState) -> El {
     let caret = state
         .active_tab()
         .map(|t| {
-            let offset = t.edit.range().1;
+            let offset = t.edit.range().1.min(t.edit.text.len());
             let line = t.edit.line_of_byte(offset);
-            format!("Ln {}", line + 1)
+            let line_start = t.edit.text[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            format!("Ln {}, Col {}", line + 1, offset - line_start + 1)
         })
         .unwrap_or_default();
-    row()
+    let info = state.active_tab().and_then(|t| t.info.as_ref());
+    let mcp_on = state.mcp_label.contains("127.0.0.1");
+    let wide = win_w >= 1400.0;
+    let mut bar = row()
         .h(STATUS_H)
         .items_center()
         .gap(14.0)
@@ -1905,7 +2702,7 @@ fn status_bar(state: &IdeState) -> El {
                     if errors > 0 {
                         format!("{errors} error(s)")
                     } else {
-                        "no errors".to_string()
+                        "Ready".to_string()
                     },
                     theme::small(),
                     theme::muted(),
@@ -1915,22 +2712,86 @@ fn status_bar(state: &IdeState) -> El {
             txt(state.status.clone(), theme::small(), theme::muted())
                 .grow(1.0)
                 .truncate(),
-        )
-        .child(txt(caret, theme::mono_small(), theme::faint()))
+        );
+    if wide {
+        if let Some(info) = info {
+            bar = bar
+                .child(txt(
+                    format!("Seed {}", info.seed),
+                    theme::mono_small(),
+                    theme::faint(),
+                ))
+                .child(txt(
+                    format!("{} x {}", info.width, info.height),
+                    theme::mono_small(),
+                    theme::faint(),
+                ))
+                .child(txt(
+                    format!("{:.0} ms", info.render_ms),
+                    theme::mono_small(),
+                    theme::faint(),
+                ));
+        }
+    }
+    bar.child(txt(caret, theme::mono_small(), theme::faint()))
         .child(
-            txt(state.mcp_label.clone(), theme::mono_small(), theme::muted())
-                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.mcp_status_click()),
+            row()
+                .items_center()
+                .gap(6.0)
+                .padding(3.0)
+                .px(9.0)
+                .radius(999.0)
+                .fill(if mcp_on {
+                    theme::green().alpha(0.14)
+                } else {
+                    theme::panel2()
+                })
+                .border(
+                    1.0,
+                    if mcp_on {
+                        theme::green().alpha(0.5)
+                    } else {
+                        theme::line()
+                    },
+                )
+                .cursor(Cursor::Pointer)
+                .label("MCP status")
+                .help("Live MCP control — click for endpoint")
+                .on_press(|state: &mut IdeState, _tx: &mut Tx| state.mcp_status_click())
+                .child(dot(
+                    if mcp_on {
+                        theme::green()
+                    } else {
+                        theme::faint()
+                    },
+                    7.0,
+                ))
+                .child(txt(
+                    state.mcp_label.clone(),
+                    theme::mono_small(),
+                    if mcp_on {
+                        theme::green()
+                    } else {
+                        theme::muted()
+                    },
+                )),
         )
         .child(txt(
             format!("{} backend", state.backend.label()),
             theme::small(),
-            accent.color(),
+            theme::cyan(),
         ))
-        .child(txt(
-            "PrismScript · .pfc v4".to_string(),
-            theme::small(),
-            theme::faint(),
-        ))
+        .child(
+            row()
+                .items_center()
+                .gap(5.0)
+                .child(icon(&theme::PRISM, 13.0).color(theme::violet()))
+                .child(txt(
+                    "PrismForge".to_string(),
+                    theme::small(),
+                    theme::faint(),
+                )),
+        )
 }
 
 fn overlay_shell(
@@ -1952,8 +2813,15 @@ fn overlay_shell(
         )
 }
 
+fn gradient_shell(card: El) -> El {
+    el().padding(1.5)
+        .radius(17.0)
+        .linear_gradient(0.8, theme::prism_stops())
+        .shadow(18.0, 48.0, Color::BLACK.alpha(0.6))
+        .child(card)
+}
+
 fn command_palette(state: &IdeState, win_w: f32, win_h: f32) -> El {
-    let accent = state.accent;
     let commands = state.filtered_commands();
     let mut list = col().gap(2.0).padding(8.0);
     if commands.is_empty() {
@@ -1966,48 +2834,51 @@ fn command_palette(state: &IdeState, win_w: f32, win_h: f32) -> El {
     for (index, command) in commands.iter().enumerate() {
         let active = index == state.palette_index;
         let id = command.id;
-        list = list.child(
-            row()
-                .items_center()
-                .gap(10.0)
-                .padding(9.0)
-                .px(12.0)
-                .radius(9.0)
-                .fill(if active {
-                    accent.color().alpha(0.16)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(Color::WHITE.alpha(0.05))
-                .cursor(Cursor::Pointer)
-                .key(format!("command-{id}"))
-                .label(command.title.to_string())
-                .on_press(move |state: &mut IdeState, tx: &mut Tx| state.run_command(id, tx))
-                .child(icon(&theme::WAND, 14.0).color(if active {
-                    accent.color()
-                } else {
-                    theme::faint()
-                }))
-                .child(txt(command.title.to_string(), theme::body(), theme::text()).grow(1.0))
-                .child(txt(
-                    command.hint.to_string(),
-                    theme::mono_small(),
-                    theme::faint(),
-                )),
-        );
+        let mut row_el = row()
+            .items_center()
+            .gap(10.0)
+            .padding(9.0)
+            .px(12.0)
+            .radius(9.0)
+            .hover(Color::WHITE.alpha(0.05))
+            .cursor(Cursor::Pointer)
+            .key(format!("command-{id}"))
+            .label(command.title.to_string())
+            .on_press(move |state: &mut IdeState, tx: &mut Tx| state.run_command(id, tx))
+            .child(icon(&theme::WAND, 14.0).color(if active {
+                Color::WHITE
+            } else {
+                theme::faint()
+            }))
+            .child(txt(command.title.to_string(), theme::body(), theme::text()).grow(1.0));
+        if !command.hint.is_empty() {
+            row_el = row_el.child(
+                txt(command.hint.to_string(), theme::mono_small(), theme::muted())
+                    .padding(2.0)
+                    .px(7.0)
+                    .radius(6.0)
+                    .fill(theme::panel().alpha(0.7))
+                    .border(1.0, theme::line()),
+            );
+        }
+        if active {
+            row_el = row_el.linear_gradient(
+                std::f32::consts::FRAC_PI_2,
+                theme::primary_stops(),
+            );
+        }
+        list = list.child(row_el);
     }
     let card = col()
         .radius(16.0)
-        .fill(theme::panel2())
-        .border(1.0, theme::line())
-        .shadow(18.0, 48.0, Color::BLACK.alpha(0.6))
+        .fill(theme::glass_strong())
         .clip_rounded(16.0)
         .child(
             row()
                 .items_center()
                 .gap(10.0)
-                .padding(12.0)
-                .child(icon(&theme::SEARCH, 16.0).color(accent.color()))
+                .padding(13.0)
+                .child(icon(&theme::SEARCH, 16.0).color(theme::cyan()))
                 .child(
                     text_input(&state.palette_query, theme::heading())
                         .key("command-palette-input")
@@ -2017,14 +2888,31 @@ fn command_palette(state: &IdeState, win_w: f32, win_h: f32) -> El {
                         .color(theme::text())
                         .grow(1.0)
                         .on_edit(|state: &mut IdeState| &mut state.palette_query),
+                )
+                .child(
+                    txt("Ctrl P".to_string(), theme::mono_small(), theme::muted())
+                        .padding(2.0)
+                        .px(7.0)
+                        .radius(6.0)
+                        .fill(theme::panel())
+                        .border(1.0, theme::line()),
                 ),
         )
         .child(
             el().h(2.0)
                 .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
         )
-        .child(list);
-    overlay_shell(win_w, win_h, 620.0, 96.0, card, |state: &mut IdeState| {
+        .child(list)
+        .child(
+            txt(
+                "↑↓ navigate · Enter run · Esc close".to_string(),
+                theme::small(),
+                theme::faint(),
+            )
+            .padding(9.0)
+            .px(14.0),
+        );
+    overlay_shell(win_w, win_h, 640.0, 92.0, gradient_shell(card), |state: &mut IdeState| {
         state.palette_open = false;
     })
 }
@@ -2032,7 +2920,7 @@ fn command_palette(state: &IdeState, win_w: f32, win_h: f32) -> El {
 fn settings_overlay(state: &IdeState, win_w: f32, win_h: f32) -> El {
     let accent = state.accent;
     let mut accents = row().gap(6.0);
-    for choice in [Accent::Gold, Accent::Cyan, Accent::Pink] {
+    for choice in [Accent::Violet, Accent::Gold, Accent::Cyan, Accent::Pink] {
         accents = accents.child(
             chip(choice.label().to_string(), accent == choice, accent)
                 .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.accent = choice),
@@ -2049,9 +2937,7 @@ fn settings_overlay(state: &IdeState, win_w: f32, win_h: f32) -> El {
         .gap(14.0)
         .padding(20.0)
         .radius(16.0)
-        .fill(theme::panel2())
-        .border(1.0, theme::line())
-        .shadow(18.0, 48.0, Color::BLACK.alpha(0.6))
+        .fill(theme::glass_strong())
         .child(
             row()
                 .items_center()
@@ -2076,52 +2962,47 @@ fn settings_overlay(state: &IdeState, win_w: f32, win_h: f32) -> El {
             theme::small(),
             theme::faint(),
         ));
-    overlay_shell(win_w, win_h, 520.0, 140.0, card, |state: &mut IdeState| {
+    overlay_shell(win_w, win_h, 540.0, 140.0, gradient_shell(card), |state: &mut IdeState| {
         state.settings_open = false;
     })
 }
 
 fn completion_popup(state: &IdeState, completion: &super::Completion, win_w: f32) -> El {
-    let accent = state.accent;
     let mut list = col().gap(1.0).padding(6.0);
     for (index, item) in completion.items.iter().enumerate() {
         let active = index == completion.selected;
-        list = list.child(
-            row()
-                .items_center()
-                .gap(10.0)
-                .padding(6.0)
-                .px(10.0)
-                .radius(7.0)
-                .fill(if active {
-                    accent.color().alpha(0.18)
-                } else {
-                    Color::TRANSPARENT
-                })
-                .cursor(Cursor::Pointer)
-                .label(format!("Complete {}", item.label))
-                .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
-                    if let Some(completion) = &mut state.completion {
-                        completion.selected = index;
-                    }
-                    state.accept_completion();
-                })
-                .child(txt(item.label.clone(), theme::mono_small(), theme::text()))
-                .child(
-                    txt(item.detail.clone(), theme::small(), theme::faint())
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(txt(item.kind.to_string(), theme::small(), accent.color())),
-        );
+        let mut row_el = row()
+            .items_center()
+            .gap(10.0)
+            .padding(6.0)
+            .px(10.0)
+            .radius(7.0)
+            .cursor(Cursor::Pointer)
+            .label(format!("Complete {}", item.label))
+            .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
+                if let Some(completion) = &mut state.completion {
+                    completion.selected = index;
+                }
+                state.accept_completion();
+            })
+            .child(txt(item.label.clone(), theme::mono_small(), theme::text()))
+            .child(
+                txt(item.detail.clone(), theme::small(), theme::faint())
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .child(txt(item.kind.to_string(), theme::small(), theme::cyan()));
+        if active {
+            row_el = row_el.fill(theme::violet().alpha(0.24));
+        }
+        list = list.child(row_el);
     }
-    let left = RAIL_W + if state.sidebar_open { SIDEBAR_W } else { 0.0 } + 70.0;
-    let _ = win_w;
+    let left = RAIL_W + if state.sidebar_open { sidebar_w(win_w) } else { 0.0 } + 70.0;
     el().absolute(left, TOP_H + 120.0)
         .w(460.0)
         .radius(12.0)
-        .fill(theme::panel2())
-        .border(1.0, theme::line())
+        .fill(theme::glass_strong())
+        .border(1.0, theme::violet().alpha(0.45))
         .shadow(14.0, 40.0, Color::BLACK.alpha(0.55))
         .child(
             col()
@@ -2131,7 +3012,7 @@ fn completion_popup(state: &IdeState, completion: &super::Completion, win_w: f32
                         .gap(8.0)
                         .padding(8.0)
                         .px(12.0)
-                        .child(icon(&theme::WAND, 13.0).color(accent.color()))
+                        .child(icon(&theme::WAND, 13.0).color(theme::cyan()))
                         .child(txt(
                             "Completion — Tab to accept, Esc to dismiss".to_string(),
                             theme::small(),

@@ -938,7 +938,7 @@ impl IdeState {
             palette_query: TextEdit::new(""),
             palette_index: 0,
             settings_open: false,
-            accent: Accent::Gold,
+            accent: Accent::Violet,
             editor_font: 13.0,
             generators: GeneratorState::new(),
             export_format: ImageFormat::Png,
@@ -1601,6 +1601,14 @@ impl IdeState {
         }
     }
 
+    /// Move the caret to a byte offset (outline / minimap jumps).
+    pub fn goto_offset(&mut self, offset: usize) {
+        if let Some(tab) = self.active_tab_mut() {
+            let offset = offset.min(tab.edit.text.len());
+            tab.edit.set_selection(offset, offset);
+        }
+    }
+
     pub fn apply_quick_fix(&mut self, index: usize) {
         let Some(tab) = self.active_tab() else { return };
         let Some(diag) = tab.diagnostics.get(index) else {
@@ -2171,6 +2179,71 @@ pub fn completion_items(name: &str, source: &str, prefix: &str) -> Vec<Completio
     items
 }
 
+/// One real symbol from the active source, for the OUTLINE panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutlineSymbol {
+    pub kind: &'static str,
+    pub name: String,
+    pub offset: usize,
+}
+
+/// Extract outline symbols (scene, fn, param, layer, palette) from
+/// PrismScript source. Line-based over declarations only; nothing
+/// is invented — every row jumps to its declaration offset.
+pub fn outline_symbols(source: &str) -> Vec<OutlineSymbol> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        let mut push = |kind: &'static str, name: String| {
+            if !name.is_empty() {
+                out.push(OutlineSymbol {
+                    kind,
+                    name,
+                    offset: offset + indent,
+                });
+            }
+        };
+        if let Some(rest) = trimmed.strip_prefix("scene ") {
+            let name = rest
+                .trim()
+                .trim_start_matches('"')
+                .split('"')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            push("scene", name);
+        } else if let Some(rest) = trimmed.strip_prefix("fn ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            push("fn", name);
+        } else if let Some(rest) = trimmed.strip_prefix("param ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            push("param", name);
+        } else if let Some(rest) = trimmed.strip_prefix("layer ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            push("layer", name);
+        } else if let Some(rest) = trimmed.strip_prefix("palette ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            push("palette", name);
+        }
+        offset += line.len() + 1;
+    }
+    out
+}
+
 /// PrismScript syntax highlighting as Rune spans. Token-based over
 /// the shared lexer vocabulary: keywords, types, builtins, numbers,
 /// strings, hex colours (painted in their own colour), comments.
@@ -2646,6 +2719,27 @@ mod tests {
             default: "1.6".into(),
         };
         assert_eq!(float.override_value().as_deref(), Some("1.600000"));
+    }
+
+    #[test]
+    fn outline_symbols_are_real_declarations() {
+        let src = "param strength: float = 1.6;\nfn marble(p: vec2) -> float {\n}\nscene \"Warped Marble\" {\n    palette gold { #160D03 }\n    layer veins {\n    }\n}\n";
+        let symbols = outline_symbols(src);
+        let names: Vec<(&str, &str)> = symbols
+            .iter()
+            .map(|s| (s.kind, s.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("param", "strength"),
+                ("fn", "marble"),
+                ("scene", "Warped Marble"),
+                ("palette", "gold"),
+                ("layer", "veins"),
+            ]
+        );
+        assert!(symbols.iter().all(|s| s.offset < src.len()));
     }
 
     #[test]

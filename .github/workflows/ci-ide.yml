@@ -80,6 +80,12 @@ jobs:
             ./target/release/prismforge-ide --snap "headless/$scene.png" \
               --scene "$scene" --size 1600x1000 --scale 1 --settle
           done
+          for size in 1280x800 1920x1080; do
+            for scene in script generators animation; do
+              ./target/release/prismforge-ide --snap "headless/$scene-$size.png" \
+                --scene "$scene" --size "$size" --scale 1 --settle
+            done
+          done
           ./target/release/prismforge-ide --tree headless/script-tree.json \
             --scene script --size 1600x1000
           ls -lh headless/
