@@ -208,7 +208,7 @@ priv fn apply_scene(mut s: RootState, scene: str) {
     } else if scene == "problems" {
         // Rune scene_problems: a deliberately broken scene so the
         // problems panel has real diagnostics from the engine.
-        let broken = "scene \"Broken\" {\n    resolution 1280 x 720;\n    layer main {\n        let n = fbm(uv * 3.0, octaves: 5);\n        color = gradient(missing_palette, n) + unknown_fn(uv);\n    }\n}\n"
+        let broken = "scene \"Broken\" {\n    resolution 1280 x 720;\n    layer broken_1 {\n        color = gradient(missing_palette_1, fbm(uv * 3.0, octaves: 5)) + unknown_fn_1(uv);\n    }\n    layer broken_2 {\n        color = gradient(missing_palette_2, fbm(uv * 4.0, octaves: 5)) + unknown_fn_2(uv);\n    }\n    layer broken_3 {\n        color = gradient(missing_palette_3, fbm(uv * 5.0, octaves: 5)) + unknown_fn_3(uv);\n    }\n    layer broken_4 {\n        color = gradient(missing_palette_4, fbm(uv * 6.0, octaves: 5)) + unknown_fn_4(uv);\n    }\n    layer broken_5 {\n        color = gradient(missing_palette_5, fbm(uv * 7.0, octaves: 5)) + unknown_fn_5(uv);\n    }\n    layer broken_6 {\n        color = gradient(missing_palette_6, fbm(uv * 8.0, octaves: 5)) + unknown_fn_6(uv);\n    }\n    layer broken_7 {\n        color = gradient(missing_palette_7, fbm(uv * 9.0, octaves: 5)) + unknown_fn_7(uv);\n    }\n    layer broken_8 {\n        color = gradient(missing_palette_8, fbm(uv * 10.0, octaves: 5)) + unknown_fn_8(uv);\n    }\n}\n"
         let id = s.ide.next_tab_id
         if make_tab(id, "broken.pf", .None, broken) is .Some(tab) {
             let cmds = ui.Cmds.new<RootMsg>()
@@ -626,15 +626,15 @@ priv fn preview_vm(s: RootState) -> ide_blood.preview.PreviewState {
 }
 
 priv fn gallery_category(name: str) -> ide_blood.gallery.Category {
-    if name == "Abstract" { .Abstract }
-    else if name == "Architecture" { .Architecture }
-    else if name == "Cosmic" { .Cosmic }
-    else if name == "Geometric" { .Geometric }
-    else if name == "Luxury" { .Luxury }
-    else if name == "Nature" { .Nature }
-    else if name == "Optical" { .Optical }
-    else if name == "Particles" { .Particles }
-    else if name == "Technology" { .Technology }
+    if name == "Abstract" || name == "abstract" { .Abstract }
+    else if name == "Architecture" || name == "architecture" { .Architecture }
+    else if name == "Cosmic" || name == "cosmic" { .Cosmic }
+    else if name == "Geometric" || name == "geometric" { .Geometric }
+    else if name == "Luxury" || name == "luxury" { .Luxury }
+    else if name == "Nature" || name == "nature" { .Nature }
+    else if name == "Optical" || name == "optical" { .Optical }
+    else if name == "Particles" || name == "particles" { .Particles }
+    else if name == "Technology" || name == "technology" { .Technology }
     else { .All }
 }
 

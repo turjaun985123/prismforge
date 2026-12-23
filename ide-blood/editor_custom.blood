@@ -990,7 +990,7 @@ priv fn custom_paint_squiggles(segs: Vec<CustomSeg>, mut c: ui.canvas.Ctx) {
         c.line(
             ui.canvas.Pt.new(seg.x0, seg.y0),
             ui.canvas.Pt.new(seg.x1, seg.y1),
-            ui.canvas.StrokeStyle { width: 1.4, ink: ink },
+            ui.canvas.StrokeStyle { width: 2.2, ink: ink },
         )
     }
 }
