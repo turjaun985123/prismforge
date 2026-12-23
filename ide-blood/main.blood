@@ -2469,12 +2469,12 @@ priv fn load_recent(mut s: RootState) needs { std.sys.Env, std.sys.Fs } {
             std.sys.Fs.read_text(path)?
         } catch {
             // Missing recent file is the normal first run.
-            std.sys.IoError { .. } => "",
-            std.Malformed { .. } => "",
+            std.sys.IoError { .. } => "no recent files yet",
+            std.Malformed { .. } => "recent file unreadable",
         }
         let recent: Vec<str> = []
         for line in split_lines(text) {
-            if line != "" && recent.len() < ide_blood.state.RECENT_CAP {
+            if line != "" && starts_with(line, "/") && recent.len() < ide_blood.state.RECENT_CAP {
                 recent.push(line.clone())
             }
         }
@@ -2535,12 +2535,11 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                 let text = try {
                     std.sys.Fs.read_text(path.clone())?
                 } catch {
-                    // Reported by the `text == ""` log below.
-                    std.sys.IoError { .. } => "",
-                    std.Malformed { .. } => "",
+                    std.sys.IoError { .. } => "open failed: io error",
+                    std.Malformed { .. } => "open failed: not valid text",
                 }
-                if text == "" {
-                    send_log(mut runner, mut s, "could not open ${path}")
+                if starts_with(text, "open failed:") {
+                    send_log(mut runner, mut s, "could not open ${path}: ${text}")
                 } else {
                     let id = s.ide.next_tab_id
                     if make_tab(id, basename(path), .Some(path.clone()), text.clone(), text) is .Some(tab) {
