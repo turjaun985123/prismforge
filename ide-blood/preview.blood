@@ -2,16 +2,22 @@
 //
 // Pure view, per 14-blood-ide-architecture.md §2: reads `PreviewState`,
 // emits nodes and `PreviewMsg`s, never mutates, never does I/O. The
-// integrator owns state/update and lifts messages into the app `Msg`:
+// integrator owns state/update and lifts messages into the app `Msg`
+// with `v.scope`, the gallery/palette shape:
 //
 // ```blood
-// ide_blood.preview.draw(s.preview.clone(), inspector_w, mut v, |move m| .Preview(move m))
+// v.scope("preview", |move m: PreviewMsg| -> RootMsg { .Preview(move m) },
+//     |mut pv| ide_blood.preview.draw(vm.clone(), inspector_w, mut pv))
 // ```
 //
-// `lift` is a move-taking closure (`|move PreviewMsg| -> Msg`, audit
-// P0-5): `PreviewMsg.SeedEdited(str)` carries a heap payload, so a
-// borrow mapper (`fn(PreviewMsg) -> Msg`) cannot store it. Call sites
-// spell `lift(move .Variant(...))`. Preview pixels are NOT here:
+// No generic `lift` parameter: the per-row scope that captured it
+// tainted `draw`'s summary with the lift and view-model arguments,
+// so the caller's scope refused the borrowed clone
+// (`view_escapes`, CI 51326959157) however it was spelled.
+// Concrete `PreviewMsg` throughout — including the heap-carrying
+// `SeedEdited(str)`, constructed in the field callback — is the
+// shape `gallery.draw`/`palette_view` already prove. Preview
+// pixels are NOT here:
 // state holds only the `ui.ImageId` + size; upload/replace happens in the
 // main loop between turns (arch §4/§8.1 — still the open spike).
 //
@@ -201,12 +207,9 @@ priv fn preview_caption<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
 }
 
 /// Inspector card chrome: bg.panel, hairline border, radius.lg, 12pt
-/// padding. Style only, no body closure: Blood closures are
-/// second-class, so a body literal capturing the `lift` closure param
-/// cannot be passed through a user fn (unsupported closure at the
-/// preview/params/palette/profile card call sites). Those cards inline
-/// `v.col(.., style: preview_card_style(..)) { mut v => caption; body }`
-/// so `lift` is captured only by `ui.View` closures, as in panels.blood.
+/// padding. Style only, no body closure: the message-emitting cards
+/// inline `v.col(.., style: preview_card_style(..)) { mut v => ... }`
+/// directly, as in panels.blood.
 priv fn preview_card_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(preview_col(PREVIEW_BG_PANEL)), radius: 11.0, corners: .Rounded
@@ -216,7 +219,7 @@ priv fn preview_card_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
 }
 
 /// Inspector card for bodies that capture no closure (scene card only;
-/// see `preview_card_style` for why the lift-taking cards inline this).
+/// the message-emitting cards inline their `v.col` instead).
 priv fn preview_inspector_card<Msg>(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
     let st = preview_card_style(mut v)
     v.col(key, ui.Box { gap: 10.0, style: st }) { mut v =>
@@ -271,9 +274,7 @@ priv fn kv<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str) {
 
 /// Live preview: header row (live dot + LIVE PREVIEW + size/rendering),
 /// 16:9 frame with badges, resolution chips + Fit, backend segment.
-priv fn preview_card<Msg: std.Clone>(
-    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
-) {
+priv fn preview_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
     let frame_w = inner
     let frame_h = frame_w * 9.0 / 16.0
     let card_st = preview_card_style(mut v)
@@ -329,12 +330,12 @@ priv fn preview_card<Msg: std.Clone>(
             v.text("error_text", s.error, st)
         }
         v.row("res_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            ui.kit.segments(mut v, "resolutions", ["480x270", "640x360", "960x540"], s.res_index, inner - 64.0, .Dark, |i| lift(move .ResPicked(i)))
-            preview_chip(mut v, "fit", "Fit", false, 52.0, lift(move .FitPreview))
+            ui.kit.segments(mut v, "resolutions", ["480x270", "640x360", "960x540"], s.res_index, inner - 64.0, .Dark, |i| .ResPicked(i))
+            preview_chip(mut v, "fit", "Fit", false, 52.0, .FitPreview)
         }
         v.row("backend_row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             preview_caption(mut v, "backend_caption", "BACKEND")
-            ui.kit.segments(mut v, "backends", ["CPU", "GPU", "JIT", "Auto"], backend_index(s.backend), inner - 72.0, .Dark, |i| lift(move .BackendPicked(i)))
+            ui.kit.segments(mut v, "backends", ["CPU", "GPU", "JIT", "Auto"], backend_index(s.backend), inner - 72.0, .Dark, |i| .BackendPicked(i))
         }
     }
 }
@@ -380,9 +381,7 @@ priv fn param_row(
 }
 
 /// Parameter sliders / toggles / fixed values, then the seed row.
-priv fn params_card<Msg: std.Clone>(
-    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
-) {
+priv fn params_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
     let card_st = preview_card_style(mut v)
     v.col("params_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
         preview_caption(mut v, "title", "PARAMETERS")
@@ -391,11 +390,14 @@ priv fn params_card<Msg: std.Clone>(
             v.text("params_empty", "Declare a param with a range to get live sliders here.", st)
         }
         for i in 0..s.params.len() {
-            // Index is baked into the concrete `PreviewMsg` inside the
-            // scope; `wrap` captures only `lift`, never `i`.
-            v.scope("param_scope_${i}",
-                |move m: PreviewMsg| -> Msg { lift(move m) },
-                |mut rv| param_row(i, s.params[i].clone(), inner, mut rv))
+            // No per-row scope: rows already emit concrete
+            // `PreviewMsg`, and the old scope's wrap capturing the
+            // generic `lift` tainted this view with the lift and
+            // view-model arguments, so the caller's `v.scope`
+            // refused the borrowed clone (`view_escapes`, CI
+            // 51326959157). Scope inserts no layout node, so the
+            // rows render identically without it.
+            param_row(i, s.params[i].clone(), inner, mut v)
         }
         // Seed: mono field + reroll. Update parses `SeedEdited` text;
         // invalid text is its call (keep last seed, show status).
@@ -408,17 +410,15 @@ priv fn params_card<Msg: std.Clone>(
                 color: .Some(preview_col(PREVIEW_TEXT_PRIMARY))
                 font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)
             })
-            v.field("seed_field", "Seed", s.seed_text, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: field_st }, |move text| lift(move .SeedEdited(move text)))
-            preview_chip(mut v, "seed_random", "Random", false, 72.0, lift(move .SeedRandom))
+            v.field("seed_field", "Seed", s.seed_text, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: field_st }, |move text| .SeedEdited(move text))
+            preview_chip(mut v, "seed_random", "Random", false, 72.0, .SeedRandom)
         }
     }
 }
 
 /// Palette picker: chip grid (3 per row, no flex-wrap in pkg/ui) plus
 /// the selected palette's swatches with hex labels (07 §1.6/§7).
-priv fn palette_card<Msg: std.Clone>(
-    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
-) {
+priv fn palette_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
     let selected_name = if s.palette_index < s.palettes.len() { s.palettes[s.palette_index].name.clone() } else { "" }
     let card_st = preview_card_style(mut v)
     v.col("palette_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
@@ -434,7 +434,7 @@ priv fn palette_card<Msg: std.Clone>(
                 for c in 0..3u64 {
                     let i = r * 3 + c
                     if i < s.palettes.len() {
-                        preview_chip(mut v, "palette_${i}", s.palettes[i].name, i == s.palette_index, chip_w, lift(move .PalettePicked(i)))
+                        preview_chip(mut v, "palette_${i}", s.palettes[i].name, i == s.palette_index, chip_w, .PalettePicked(i))
                     }
                 }
             }
@@ -462,9 +462,7 @@ priv fn palette_card<Msg: std.Clone>(
 }
 
 /// Profile chips (generator grade profiles; "none" first), 3 per row.
-priv fn profile_card<Msg: std.Clone>(
-    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
-) {
+priv fn profile_card(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
     let card_st = preview_card_style(mut v)
     v.col("profile_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
         preview_caption(mut v, "title", "PROFILE")
@@ -474,7 +472,7 @@ priv fn profile_card<Msg: std.Clone>(
                 for c in 0..3u64 {
                     let i = r * 3 + c
                     if i < 19 {
-                        preview_chip(mut v, "profile_${i}", PROFILES[i], i == s.profile_index, chip_w, lift(move .ProfilePicked(i)))
+                        preview_chip(mut v, "profile_${i}", PROFILES[i], i == s.profile_index, chip_w, .ProfilePicked(i))
                     }
                 }
             }
@@ -485,9 +483,7 @@ priv fn profile_card<Msg: std.Clone>(
 /// Export row: prism-gradient Export PNG (primary, ~72%) + Save .pf
 /// secondary (07 §6.1). Disabled look when there is no frame to export;
 /// the message still fires so update can explain why in the status bar.
-priv fn export_row<Msg: std.Clone>(
-    s: PreviewState, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
-) {
+priv fn export_row(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
     v.row("export_row", ui.Box { gap: 8.0 }) { mut v =>
         let export_st = v.style(ui.Style {
             gradient: .Some(preview_prism_gradient())
@@ -496,7 +492,7 @@ priv fn export_row<Msg: std.Clone>(
             font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
             opacity: if s.has_image { 1.0 } else { 0.45 }
         })
-        v.button_box("export_png", "Export PNG", .Fixed(inner * 0.72 - 4.0), .Fixed(36.0), export_st, lift(move .ExportPng))
+        v.button_box("export_png", "Export PNG", .Fixed(inner * 0.72 - 4.0), .Fixed(36.0), export_st, .ExportPng)
         let save_st = v.style(ui.Style {
             bg: .Some(preview_col(PREVIEW_BG_RAISED)), hover_bg: .Some(preview_col(PREVIEW_BG_SELECTED))
             border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
@@ -504,7 +500,7 @@ priv fn export_row<Msg: std.Clone>(
             color: .Some(preview_col(PREVIEW_TEXT_PRIMARY))
             font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
         })
-        v.button_box("save_pf", "Save .pf", .Fill, .Fixed(36.0), save_st, lift(move .SavePf))
+        v.button_box("save_pf", "Save .pf", .Fill, .Fixed(36.0), save_st, .SavePf)
     }
 }
 
@@ -526,19 +522,17 @@ priv fn scene_card<Msg>(s: PreviewState, mut v: ui.View<Msg>) {
 /// integrator owns the splitter). Preview card stays fixed on top; the
 /// parameter/palette/profile/export/scene stack scrolls under it, as in
 /// the shipped Rune inspector.
-pub fn draw<Msg: std.Clone>(
-    s: PreviewState, width: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
-) {
+pub fn draw(s: PreviewState, width: f32, mut v: ui.View<PreviewMsg>) {
     let inner = width - 24.0
     let root_st = v.style(ui.Style { bg: .Some(preview_col(PREVIEW_BG_APP)), pad: ui.Insets.all(12.0) })
     v.col("inspector", ui.Box { w: .Fixed(width), h: .Fill, gap: 12.0, style: root_st }) { mut v =>
-        preview_card(s.clone(), inner, mut v, lift)
+        preview_card(s.clone(), inner, mut v)
         v.scroll("inspector_scroll", ui.Box { h: .Fill }) { mut v =>
             v.col("sections", ui.Box { gap: 12.0 }) { mut v =>
-                params_card(s.clone(), inner, mut v, lift)
-                palette_card(s.clone(), inner, mut v, lift)
-                profile_card(s.clone(), inner, mut v, lift)
-                export_row(s.clone(), inner, mut v, lift)
+                params_card(s.clone(), inner, mut v)
+                palette_card(s.clone(), inner, mut v)
+                profile_card(s.clone(), inner, mut v)
+                export_row(s.clone(), inner, mut v)
                 scene_card(s, mut v)
             }
         }

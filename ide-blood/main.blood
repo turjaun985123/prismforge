@@ -523,17 +523,6 @@ priv fn status_bar(s: RootState, mut v: ui.View<RootMsg>) {
 // Root draw
 // ---------------------------------------------------------------------------
 
-/// Identity lift for the preview scope: a named fn, not a closure
-/// temporary inside the scope body. `preview.draw` scopes its param
-/// rows with a wrap capturing its generic `lift`, so its summary
-/// taints the child view with the lift (and view-model) arguments;
-/// a temporary there is borrowed past the scope body
-/// (`view_escapes` at `v.scope`, CI 51321309841). A bare fn name is
-/// the shape `ui.run(..., draw, on)` already proves.
-priv fn preview_identity(move m: ide_blood.preview.PreviewMsg) -> ide_blood.preview.PreviewMsg {
-    move m
-}
-
 priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
     let root = v.style(ui.Style { bg: .Some(ide_blood.theme.bg_app()) })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
@@ -565,24 +554,19 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
                     }
                     ide_blood.panels.bottom_panel(mut v, panels_vm(s), |move e| .Panels(move e))
                 }
-                // Scope like gallery/palette, not a lift literal:
-                // preview.draw scopes its param rows with a wrap
-                // capturing its generic `lift`, so its summary is
-                // "v borrows lift/view-model". The scope alone
-                // moved the escape from the root col to this
-                // v.scope (CI 51321309841): the view-model and
-                // identity lift were still temporaries inside the
-                // scope body, borrowed past it. Gallery's proven
-                // shape let-binds its entries before the scope, so
-                // the owner outlives the scope call in this block;
-                // do the same for the view-model, and pass the
-                // named `preview_identity` fn instead of a closure
-                // temporary. Scope inserts no layout node
-                // (pkg/ui View.scope).
+                // Scope like gallery/palette: `preview.draw` is
+                // concrete-`PreviewMsg` with no generic `lift`
+                // (its old per-row scope capturing that lift
+                // tainted the summary with the lift/view-model
+                // arguments, so this scope refused the borrowed
+                // clone — `view_escapes`, CI 51326959157). This is
+                // now the exact palette shape: let-bound owner,
+                // cloned temporary inside the scope body. Scope
+                // inserts no layout node (pkg/ui View.scope).
                 let vm = preview_vm(s)
                 v.scope("preview",
                     |move m: ide_blood.preview.PreviewMsg| -> RootMsg { .Preview(move m) },
-                    |mut pv| ide_blood.preview.draw(vm.clone(), s.ide.chrome.inspector_w, mut pv, preview_identity))
+                    |mut pv| ide_blood.preview.draw(vm.clone(), s.ide.chrome.inspector_w, mut pv))
             }
         }
         confirm_bar(s, mut v)
