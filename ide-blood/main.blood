@@ -2344,7 +2344,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                     return
                 }
                 let info = parse_info(meta)
-                let info = match move info {
+                let info: Option<ide_blood.state.ProgramInfo> = match move info {
                     .Some(merged) => {
                     // IR/HIR/optimize/bytecode from inspect_ir +
                     // bytecode_info (optional actions: empty when
