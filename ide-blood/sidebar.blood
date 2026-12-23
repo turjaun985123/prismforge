@@ -451,10 +451,56 @@ pub fn draw_sidebar<Msg>(
     sidebar_root(s, mut v, move st, move panel, move divider, send)
 }
 
+/// Header row: mode caption + New/Open/Save. Own function so
+/// `s`/`st`/`send` are parameters here, captured by one closure
+/// only — forwarding them through the root row>col>scroll>col
+/// closure nest to the body helpers escaped via `v`
+/// (view_escapes at the `examples_body` call).
+priv fn sidebar_head<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
+    send: |move SidebarMsg| -> Msg,
+) {
+    v.row("sidebar_head", ui.Box {
+        w: .Fill, h: .Hug, gap: 6.0, align: .Center
+        style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    }) { mut v =>
+        v.text("mode", if s.mode == .Explorer { "EXPLORER" } else { "EXAMPLES" }, st.caption)
+        v.space()
+        v.button_styled("new_scene", "New", st.action, send(move .NewScene))
+        v.button_styled("open_file", "Open", st.action, send(move .OpenFileDialog))
+        v.button_styled("save", "Save", st.action, send(move .Save))
+    }
+}
+
+/// Scroll list: explorer tree or examples, then outline and
+/// libraries. Own function for the same reason as
+/// `sidebar_head`: the body helpers are handed `mut v` two
+/// closures deep (scroll>col), not four.
+priv fn sidebar_list<Msg>(
+    s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
+    send: |move SidebarMsg| -> Msg,
+) {
+    v.scroll("sidebar_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("sidebar_list", ui.Box {
+            w: .Fill, h: .Hug, gap: 3.0
+            style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
+        }) { mut v =>
+            if s.mode == .Explorer {
+                explorer_body(s, mut v, st.clone(), send)
+            } else {
+                examples_body(s, mut v, st.clone(), send)
+            }
+            outline_section(s, mut v, st.clone(), send)
+            libraries_section(s, mut v, st.clone(), send)
+        }
+    }
+}
+
 /// Sidebar root row. Styles arrive as `move` parameters so the
 /// row closure borrows owned parameters, not `draw_sidebar`
-/// locals — a borrowed local would escape via `v` when handed
-/// to the body helpers below (view_escapes).
+/// locals. Header and list are separate functions (above) so
+/// no borrowed parameter is forwarded to a helper through
+/// more than two nested container closures.
 priv fn sidebar_root<Msg>(
     s: SidebarState, mut v: ui.View<Msg>, move st: SidebarStyles,
     move panel: ui.StyleId, move divider: ui.StyleId,
@@ -462,30 +508,8 @@ priv fn sidebar_root<Msg>(
 ) {
     v.row("sidebar", ui.Box { w: .Fixed(s.width), h: .Fill, gap: 0.0 }) { mut v =>
         v.col("sidebar_body", ui.Box { style: panel, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-            v.row("sidebar_head", ui.Box {
-                w: .Fill, h: .Hug, gap: 6.0, align: .Center
-                style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
-            }) { mut v =>
-                v.text("mode", if s.mode == .Explorer { "EXPLORER" } else { "EXAMPLES" }, st.caption)
-                v.space()
-                v.button_styled("new_scene", "New", st.action, send(move .NewScene))
-                v.button_styled("open_file", "Open", st.action, send(move .OpenFileDialog))
-                v.button_styled("save", "Save", st.action, send(move .Save))
-            }
-            v.scroll("sidebar_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.col("sidebar_list", ui.Box {
-                    w: .Fill, h: .Hug, gap: 3.0
-                    style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
-                }) { mut v =>
-                    if s.mode == .Explorer {
-                        explorer_body(s, mut v, st.clone(), send)
-                    } else {
-                        examples_body(s, mut v, st.clone(), send)
-                    }
-                    outline_section(s, mut v, st.clone(), send)
-                    libraries_section(s, mut v, st.clone(), send)
-                }
-            }
+            sidebar_head(s, mut v, st.clone(), send)
+            sidebar_list(s, mut v, st.clone(), send)
         }
         v.rect("sidebar_divider", ui.Box { style: divider, w: .Fixed(1.0), h: .Fill })
     }

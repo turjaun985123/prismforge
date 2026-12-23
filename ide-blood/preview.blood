@@ -339,15 +339,20 @@ priv fn preview_card<Msg: std.Clone>(
     }
 }
 
-/// One parameter row (slider / toggle / fixed value). Index arrives
-/// as a `move` parameter so the slider callback closure owns it — a
-/// borrowed `i` escapes via `v` (view_escapes at the slider call).
+/// One parameter row (slider / toggle / fixed value). The slider
+/// callback captures a `let`-bound copy of the index, never the
+/// parameter itself: capturing a `move` parameter (even via
+/// `i.clone()` inside the body) borrows that slot, and `v` then
+/// holds a view of `i` past its lender (view_escapes). A `let` copy
+/// of a read parameter is captured by value — the idiom in Blood's
+/// own kit tests (`let base = s.base`, then capture `base`).
 /// Slider row geometry per 07 §4: label 88, slider centre, value
 /// chip 52.
 priv fn param_row<Msg: std.Clone>(
-    move i: u64, p: Param, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
+    i: u64, p: Param, inner: f32, mut v: ui.View<Msg>, lift: |move PreviewMsg| -> Msg,
 ) {
     if p.kind == .Slider {
+        let idx = i
         v.row("param_${i}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             let ls = label_st(mut v, 12.5, PREVIEW_TEXT_SECONDARY)
             v.text_box("label", p.label, .Fixed(88.0), .Hug, ls)
@@ -355,7 +360,7 @@ priv fn param_row<Msg: std.Clone>(
                 min: p.min, max: p.max, step: p.step
                 width: inner - 88.0 - 52.0 - 16.0
             }
-            ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(i.clone(), value)))
+            ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(idx, value)))
             let chip_st = v.style(ui.Style {
                 bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 6.0, corners: .Rounded
                 border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
@@ -385,7 +390,7 @@ priv fn params_card<Msg: std.Clone>(
             v.text("params_empty", "Declare a param with a range to get live sliders here.", st)
         }
         for i in 0..s.params.len() {
-            param_row(move i, s.params[i].clone(), inner, mut v, lift)
+            param_row(i, s.params[i].clone(), inner, mut v, lift)
         }
         // Seed: mono field + reroll. Update parses `SeedEdited` text;
         // invalid text is its call (keep last seed, show status).
