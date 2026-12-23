@@ -2814,7 +2814,7 @@ priv fn smoke_tool(mut c: McpClient, name: str, args: std.json.Value) -> std.jso
     }
 }
 
-priv fn smoke_inner(program: str) -> str fails { SmokeFail } needs { std.sys.Process } {
+priv fn smoke_inner(program: str) -> str needs { std.sys.Process } fails { SmokeFail } {
     let client = try {
         McpClient.spawn(McpSpawn { program: program.clone() })?
     } catch {
