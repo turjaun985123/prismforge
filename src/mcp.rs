@@ -303,7 +303,7 @@ impl Default for McpGrade {
 }
 
 impl McpGrade {
-    fn to_json(&self) -> Value {
+    fn to_json(self) -> Value {
         json!({
             "exposure": self.exposure,
             "contrast": self.contrast,
@@ -967,7 +967,10 @@ fn render_program(
 /// Grade pass settings for a snapshot: a set profile fills the
 /// art-director params first, a set grade then overrides every
 /// field (tone/quality/samples included). `None` = no grade pass.
-fn grade_settings(snap: &Snapshot, fb: &Framebuffer) -> std::result::Result<Option<RenderSettings>, String> {
+fn grade_settings(
+    snap: &Snapshot,
+    fb: &Framebuffer,
+) -> std::result::Result<Option<RenderSettings>, String> {
     if snap.profile.is_none() && snap.grade.is_none() {
         return Ok(None);
     }
@@ -1029,25 +1032,23 @@ fn render_snapshot(
     let params = program.params.clone();
     let render_started = Instant::now();
     let samples = snap.grade.map(|g| g.samples).unwrap_or(1);
-    let (mut fb, backend_used) = if samples > 1
-        && frame == 0
-        && matches!(snap.backend, Backend::Cpu | Backend::Auto)
-    {
-        let seed = snap.seed.unwrap_or(program.seed);
-        (
-            script::render_supersampled(
-                &program,
-                width,
-                height,
-                samples,
-                derive_seed(seed, "geometry"),
-                derive_seed(seed, "material"),
-            ),
-            format!("cpu (supersampled {samples}x)"),
-        )
-    } else {
-        render_program(&program, snap.backend, width, height, frame)?
-    };
+    let (mut fb, backend_used) =
+        if samples > 1 && frame == 0 && matches!(snap.backend, Backend::Cpu | Backend::Auto) {
+            let seed = snap.seed.unwrap_or(program.seed);
+            (
+                script::render_supersampled(
+                    &program,
+                    width,
+                    height,
+                    samples,
+                    derive_seed(seed, "geometry"),
+                    derive_seed(seed, "material"),
+                ),
+                format!("cpu (supersampled {samples}x)"),
+            )
+        } else {
+            render_program(&program, snap.backend, width, height, frame)?
+        };
     apply_grade_pass(snap, &mut fb)?;
     Ok(Rendered {
         fb,
@@ -2182,7 +2183,9 @@ fn section_name(id: u32) -> &'static str {
 }
 
 fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
-    bytes.get(at..at + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+    bytes
+        .get(at..at + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
 
 fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
@@ -2490,9 +2493,7 @@ impl ControlHandle {
         }
         let mut opcodes: Vec<Value> = opcode_counts
             .iter()
-            .map(|(opcode, (name, count))| {
-                json!({"opcode": opcode, "name": name, "count": count})
-            })
+            .map(|(opcode, (name, count))| json!({"opcode": opcode, "name": name, "count": count}))
             .collect();
         opcodes.sort_by(|a, b| {
             b["count"]
@@ -2570,8 +2571,10 @@ impl ControlHandle {
             for section in &sections {
                 text.push_str(&format!(
                     "  {:>2} {:<15} offset {:>6}  {} B\n",
-                    section["id"], section["name"].as_str().unwrap_or(""),
-                    section["offset"], section["bytes"]
+                    section["id"],
+                    section["name"].as_str().unwrap_or(""),
+                    section["offset"],
+                    section["bytes"]
                 ));
             }
         } else {
@@ -2997,14 +3000,25 @@ impl ControlHandle {
                     return Ok(structured(json!({ "grade": null })));
                 }
                 let mut grade = self.lock().grade.unwrap_or_default();
-                let clamp = |name: &str, lo: f32, hi: f32| -> std::result::Result<Option<f32>, String> {
-                    Ok(opt_f64(args, name)?.map(|v| (v as f32).clamp(lo, hi)))
-                };
-                if let Some(v) = clamp("exposure", -2.0, 2.0)? { grade.exposure = v; }
-                if let Some(v) = clamp("contrast", 0.4, 1.8)? { grade.contrast = v; }
-                if let Some(v) = clamp("saturation", 0.0, 2.0)? { grade.saturation = v; }
-                if let Some(v) = clamp("vignette", 0.0, 0.8)? { grade.vignette = v; }
-                if let Some(v) = clamp("bloom", 0.0, 0.8)? { grade.bloom = v; }
+                let clamp =
+                    |name: &str, lo: f32, hi: f32| -> std::result::Result<Option<f32>, String> {
+                        Ok(opt_f64(args, name)?.map(|v| (v as f32).clamp(lo, hi)))
+                    };
+                if let Some(v) = clamp("exposure", -2.0, 2.0)? {
+                    grade.exposure = v;
+                }
+                if let Some(v) = clamp("contrast", 0.4, 1.8)? {
+                    grade.contrast = v;
+                }
+                if let Some(v) = clamp("saturation", 0.0, 2.0)? {
+                    grade.saturation = v;
+                }
+                if let Some(v) = clamp("vignette", 0.0, 0.8)? {
+                    grade.vignette = v;
+                }
+                if let Some(v) = clamp("bloom", 0.0, 0.8)? {
+                    grade.bloom = v;
+                }
                 if let Some(tone) = opt_str(args, "tone")? {
                     grade.tone = ToneMapping::from_str(&tone)
                         .map_err(|e| format!("tone '{tone}': {e:#}"))?;
@@ -4099,11 +4113,14 @@ mod tests {
             .map(|section| 8 + section["bytes"].as_u64().unwrap_or(0))
             .sum();
         assert_eq!(tiled, payload, "{data}");
-        for (id, name) in [(1, "meta"), (2, "constants"), (3, "strings"), (10, "layers")] {
+        for (id, name) in [
+            (1, "meta"),
+            (2, "constants"),
+            (3, "strings"),
+            (10, "layers"),
+        ] {
             assert!(
-                sections
-                    .iter()
-                    .any(|s| s["id"] == id && s["name"] == name),
+                sections.iter().any(|s| s["id"] == id && s["name"] == name),
                 "missing section {id} {name}: {data}"
             );
         }
@@ -4111,15 +4128,11 @@ mod tests {
         assert!(constants["count"].as_u64().unwrap_or(0) > 0, "{data}");
         assert_eq!(
             constants["count"].as_u64().unwrap_or(0),
-            constants["floats"].as_u64().unwrap_or(0)
-                + constants["colors"].as_u64().unwrap_or(0),
+            constants["floats"].as_u64().unwrap_or(0) + constants["colors"].as_u64().unwrap_or(0),
             "{data}"
         );
         assert_eq!(constants["truncated"], false, "{data}");
-        assert!(
-            data["strings"]["count"].as_u64().unwrap_or(0) > 0,
-            "{data}"
-        );
+        assert!(data["strings"]["count"].as_u64().unwrap_or(0) > 0, "{data}");
         // Opcode histogram accounts for every instruction.
         let instructions = data["instructions"].as_u64().expect("instructions");
         let counted: u64 = data["opcodes"]
@@ -4169,7 +4182,10 @@ mod tests {
         assert!(data["bytes"].as_u64().unwrap_or(0) > 0, "{data}");
         assert!(data["header"].is_null(), "{data}");
         assert_eq!(data["sections"].as_array().map(Vec::len), Some(0));
-        assert!(data["constants"].is_null() && data["strings"].is_null(), "{data}");
+        assert!(
+            data["constants"].is_null() && data["strings"].is_null(),
+            "{data}"
+        );
         // Histogram/disassembly are still real for v3.
         assert!(
             data["opcodes"].as_array().is_some_and(|o| !o.is_empty()),

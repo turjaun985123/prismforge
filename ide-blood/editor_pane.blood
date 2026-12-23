@@ -230,7 +230,8 @@ priv fn editor_area<Msg>(
             // EditorPaneMsg.Custom + custom_apply).
             custom_editor_view(s, send, mut v)
             minimap(s, send, mut v)
-        } else match doc {
+        } else {
+            match doc {
             .Some(document) => {
                 match owner {
                     .Some(pane) => {
@@ -251,6 +252,7 @@ priv fn editor_area<Msg>(
                     v.text("empty-title", "No file open", empty_st)
                     v.text("empty-hint", "Open a .pf file or create a new tab.", empty_st)
                 }
+            }
             }
         }
     }

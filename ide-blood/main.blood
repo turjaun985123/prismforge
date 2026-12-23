@@ -2715,7 +2715,8 @@ priv fn stop_http(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
 /// still running.
 priv fn http_respond(mut eng: Engine, id: u64, body: str) needs { std.sys.Net } {
     let taken = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(mut eng.http, .None)
-    if move taken is .Some(mut server) {
+    if move taken is .Some(server) {
+        let mut server = move server
         server.respond(id, body)
         let old = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(
             mut eng.http, .Some(move server))
@@ -2727,7 +2728,8 @@ priv fn http_respond(mut eng: Engine, id: u64, body: str) needs { std.sys.Net } 
 
 priv fn http_fail(mut eng: Engine, id: u64, message: str) needs { std.sys.Net } {
     let taken = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(mut eng.http, .None)
-    if move taken is .Some(mut server) {
+    if move taken is .Some(server) {
+        let mut server = move server
         server.fail_request(id, message)
         let old = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(
             mut eng.http, .Some(move server))
@@ -2742,7 +2744,8 @@ priv fn http_fail(mut eng: Engine, id: u64, message: str) needs { std.sys.Net } 
 /// in flight on that pipe).
 priv fn pump_http(mut eng: Engine) needs { std.sys.Net } {
     let taken = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(mut eng.http, .None)
-    if move taken is .Some(mut server) {
+    if move taken is .Some(server) {
+        let mut server = move server
         let event = server.poll()
         let old = std.mem.replace<Option<ide_blood.http_mcp.HttpMcpServer>>(
             mut eng.http, .Some(move server))
@@ -3293,7 +3296,8 @@ priv fn pump_dialog(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner
     }
     // Poll a running native helper.
     let taken = std.mem.replace<Option<ide_blood.dialog.DialogJob>>(mut eng.dialog, .None)
-    if move taken is .Some(mut job) {
+    if move taken is .Some(job) {
+        let mut job = move job
         if job.ready() {
             let mode = job.mode
             match job.finish() {

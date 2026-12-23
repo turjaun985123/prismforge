@@ -124,6 +124,27 @@ jobs:
           grep -q 'v2.2.0' site/index.html
           grep -q 'v2.2.0' site/docs.html
           grep -q 'v2.2.0' site/playground.html
+      - name: Responsive proof (mobile + desktop screenshots, overflow, touch targets)
+        run: |
+          npm install --prefix /tmp/responsive-check --no-save --no-package-lock playwright-core
+          CHROME_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$CHROME_PATH" ]; then
+            echo "::error::no Chrome/Chromium on the runner for the responsive proof"
+            exit 1
+          fi
+          echo "browser: $CHROME_PATH ($("$CHROME_PATH" --version))"
+          PLAYWRIGHT_CORE_DIR=/tmp/responsive-check \
+          CHROME_PATH="$CHROME_PATH" \
+          SCREENSHOT_DIR=responsive-screenshots \
+            node site/responsive-check.mjs
+          ls -lh responsive-screenshots
+      - name: Upload responsive screenshots for inspection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: responsive-screenshots
+          path: responsive-screenshots
+          if-no-files-found: warn
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

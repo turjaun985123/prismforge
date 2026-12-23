@@ -521,7 +521,8 @@ priv fn queue_response(mut s: HttpMcpServer, id: u64, status: u64, body: str)
     needs { std.sys.Net }
 {
     let taken = std.mem.replace<Option<Conn>>(mut s.conn, .None)
-    if taken is .Some(mut c) {
+    if taken is .Some(c) {
+        let mut c = move c
         if c.id == id && c.phase is .Awaiting {
             c.tx.clear()
             c.tx.push_str(render_response(status, body))
@@ -601,7 +602,8 @@ pub fn HttpMcpServer.poll(mut s: HttpMcpServer) -> Option<HttpEvent>
         if old is .Some(old_c) { close_conn(move old_c) }
     }
     let taken = std.mem.replace<Option<Conn>>(mut s.conn, .None)
-    let .Some(mut c) = taken else { return .None }
+    let .Some(c) = taken else { return .None }
+    let mut c = move c
     let event: Option<HttpEvent> = .None
     let drop_conn = false
 

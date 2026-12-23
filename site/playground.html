@@ -2,10 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PrismForge Playground — PrismScript in your browser</title>
 <meta name="description" content="Write PrismScript and render it live with the real PrismForge compiler, compiled to WebAssembly.">
 <link rel="stylesheet" href="style.css">
+<noscript><style>@media(max-width:1100px){.nav-links{display:flex}.menu-btn{display:none}}@media(max-width:900px){.toc-links{display:flex}.toc-toggle{display:none}}</style></noscript>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 60 54H4Z' fill='none' stroke='%23ffce62' stroke-width='4'/%3E%3Cpath d='M32 4 44 54M32 4 20 54' stroke='%2300daff' stroke-width='3'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -14,6 +15,11 @@
     <svg width="34" height="34" viewBox="0 0 64 64"><path d="M32 4 60 54H4Z" fill="none" stroke="#ffce62" stroke-width="4"/><path d="M32 4 44 54M32 4 20 54" stroke="#00daff" stroke-width="3"/></svg>
     <b>PrismForge</b>
   </a>
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open menu">
+    <svg class="icon-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    <svg class="icon-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>
+  <div class="nav-links" id="nav-links">
   <a href="index.html#features">Features</a>
   <a href="index.html#gallery">Generators</a>
   <a href="docs.html">Guide</a>
@@ -21,6 +27,7 @@
   <span class="spacer"></span>
   <a href="https://github.com/turjaun985123/prismforge">GitHub</a>
   <a class="btn primary" href="https://github.com/turjaun985123/prismforge/releases/latest">Download v2.2.0</a>
+  </div>
 </nav></header>
 <main>
   <section>
@@ -31,7 +38,7 @@
        Parameters declared
        with <code>param</code> become sliders.</p>
     <div class="play">
-      <div>
+      <div class="play-editor">
         <div class="toolbar">
           <label for="preset">Example</label>
           <select id="preset">
@@ -57,14 +64,14 @@
         <div id="params"></div>
         <div id="diagnostics"></div>
       </div>
-      <div>
+      <div class="play-preview">
         <canvas id="preview" width="960" height="540"></canvas>
         <div class="toolbar">
           <span id="status">Loading…</span>
           <span style="flex:1"></span>
           <button class="btn" id="download">Download PNG</button>
         </div>
-        <p style="color:var(--muted);font-size:.94rem">
+        <p class="preview-note" style="color:var(--muted);font-size:.94rem">
           Same compiler as the CLI. New here? Follow the <a href="docs.html" style="color:var(--gold)">guide</a> —
           every lesson opens prefilled in this playground.
         </p>
@@ -74,5 +81,6 @@
 </main>
 <footer>PrismForge v2.2.0 · MIT · Rendered locally in your browser — nothing leaves your machine.</footer>
 <script src="playground.js"></script>
+<script src="nav.js"></script>
 </body>
 </html>
