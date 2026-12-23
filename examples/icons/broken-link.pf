@@ -56,13 +56,13 @@ fn shard_d(p: vec2) -> float {
         p,
         vec2(-0.06, 0.10),
         vec2(0.05, 0.16),
-        vec2(0.02, 0.02),
+        vec2(0.02, 0.02)
     );
     d = min(d, sd_triangle(
         p,
         vec2(0.10, -0.08),
         vec2(-0.02, -0.15),
-        vec2(0.0, -0.02),
+        vec2(0.0, -0.02)
     ));
     d = min(d, sd_segment(p, vec2(-0.14, -0.02), vec2(-0.07, 0.03), 0.016));
     d = min(d, sd_segment(p, vec2(0.08, -0.05), vec2(0.15, 0.01), 0.016));
@@ -104,89 +104,89 @@ scene "broken-link" {
         var col = ink;
         var a = 0.0;
         if style == 0 {
-            let m_up = fill(upper_d(p, stroke_w * 0.62), aa);
-            let m_lo = fill(lower_d(p, stroke_w * 0.62), aa);
-            let m_sh = fill(shard_d(p), aa);
-            a = max(max(m_up, m_lo), m_sh);
-            col = mix(mix(ink, ink2, m_lo), shard_ink, m_sh);
+            let m_up0 = fill(upper_d(p, stroke_w * 0.62), aa);
+            let m_lo0 = fill(lower_d(p, stroke_w * 0.62), aa);
+            let m_sh0 = fill(shard_d(p), aa);
+            a = max(max(m_up0, m_lo0), m_sh0);
+            col = mix(mix(ink, ink2, m_lo0), shard_ink, m_sh0);
         } else if style == 1 {
-            let m_up = fill(upper_d(p, stroke_w), aa);
-            col = mix(col, ink, m_up);
-            a = max(a, m_up);
-            let m_lo = fill(lower_d(p, stroke_w), aa);
-            col = mix(col, ink2, m_lo);
-            a = max(a, m_lo);
-            let m_sh = fill(shard_d(p), aa);
-            col = mix(col, shard_ink, m_sh);
-            a = max(a, m_sh);
+            let m_up1 = fill(upper_d(p, stroke_w), aa);
+            col = mix(col, ink, m_up1);
+            a = max(a, m_up1);
+            let m_lo1 = fill(lower_d(p, stroke_w), aa);
+            col = mix(col, ink2, m_lo1);
+            a = max(a, m_lo1);
+            let m_sh1 = fill(shard_d(p), aa);
+            col = mix(col, shard_ink, m_sh1);
+            a = max(a, m_sh1);
         } else if style == 2 {
             let t = clamp((p.y + 0.75) / 1.5, 0.0, 1.0);
             let up_body = mix(
                 mix(ink, #000000, 0.38),
                 mix(ink, #FFFFFF, 0.42),
-                pow(t, 1.25),
+                pow(t, 1.25)
             );
             let lo_body = mix(
                 mix(ink2, #000000, 0.38),
                 mix(ink2, #FFFFFF, 0.42),
-                pow(t, 1.25),
+                pow(t, 1.25)
             );
             let hl = fill(
                 sd_circle(vec2((p.x + 0.42) * 1.5, (p.y - 0.48) * 2.4), 0.28),
-                0.18,
+                0.18
             );
-            let m_up = fill(upper_d(p, stroke_w), aa);
-            col = mix(col, mix(up_body, #FFFFFF, hl * 0.45), m_up);
-            a = max(a, m_up);
-            let m_lo = fill(lower_d(p, stroke_w), aa);
-            col = mix(col, lo_body, m_lo);
-            a = max(a, m_lo);
+            let m_up2 = fill(upper_d(p, stroke_w), aa);
+            col = mix(col, mix(up_body, #FFFFFF, hl * 0.45), m_up2);
+            a = max(a, m_up2);
+            let m_lo2 = fill(lower_d(p, stroke_w), aa);
+            col = mix(col, lo_body, m_lo2);
+            a = max(a, m_lo2);
             let rim = fill(
                 abs(min(upper_d(p, stroke_w), lower_d(p, stroke_w)) + 0.012)
                     - 0.012,
-                aa,
+                aa
             );
             col = mix(col, mix(ink, #000000, 0.45), rim * 0.45);
-            let m_sh = fill(shard_d(p), aa);
-            col = mix(col, mix(shard_ink, #FFFFFF, 0.20), m_sh);
-            a = max(a, m_sh);
+            let m_sh2 = fill(shard_d(p), aa);
+            col = mix(col, mix(shard_ink, #FFFFFF, 0.20), m_sh2);
+            a = max(a, m_sh2);
         } else if style == 3 {
             let wob = 0.75 + 0.55 * noise(p * 5.0, 1901.0);
             let wobble = (noise(p * 4.0, 3002.0) - 0.5) * 0.03;
-            let m_up = fill(
+            let m_up3 = fill(
                 upper_d(p, stroke_w * 0.95 * wob) + wobble,
-                aa * 1.6,
+                aa * 1.6
             );
-            let m_lo = fill(
+            let m_lo3 = fill(
                 lower_d(p, stroke_w * 0.95 * wob) + wobble,
-                aa * 1.6,
+                aa * 1.6
             );
-            let m_sh = fill(shard_d(p), aa * 1.6);
+            let m_sh3 = fill(shard_d(p), aa * 1.6);
             let dry = 0.45
                 + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 5204.0));
-            a = max(max(m_up, m_lo), m_sh) * dry;
+            a = max(max(m_up3, m_lo3), m_sh3) * dry;
             col = mix(
                 mix(
                     mix(ink, mix(ink, #000000, 0.25), noise(p * 9.0, 6205.0) * 0.6),
                     ink2,
-                    m_lo,
+                    m_lo3
                 ),
                 shard_ink,
-                m_sh,
+                m_sh3
             );
         } else {
             let d = min(
                 upper_d(p, stroke_w * 0.55),
-                lower_d(p, stroke_w * 0.55),
+                lower_d(p, stroke_w * 0.55)
             );
             let core = fill(d, aa);
             let glow_a = exp(-max(d, 0.0) / 0.055);
             a = max(core, glow_a * 0.72);
-            let m_lo = fill(lower_d(p, stroke_w * 0.55), aa);
+            let m_lo4 = fill(lower_d(p, stroke_w * 0.55), aa);
             col = mix(
-                mix(mix(ink, #FFFFFF, 0.25), mix(ink2, #FFFFFF, 0.25), m_lo),
+                mix(mix(ink, #FFFFFF, 0.25), mix(ink2, #FFFFFF, 0.25), m_lo4),
                 #FFFFFF,
-                core * 0.70,
+                core * 0.70
             );
             let sd = shard_d(p) - 0.008;
             let s_core = fill(sd, aa);
@@ -195,7 +195,7 @@ scene "broken-link" {
             col = mix(
                 col,
                 mix(mix(shard_ink, #FFFFFF, 0.15), #FFFFFF, s_core * 0.75),
-                s_a,
+                s_a
             );
             a = max(a, s_a);
         }

@@ -108,7 +108,7 @@ scene "glitch" {
     layer scan_static {
         let scan = pow(
             0.5 + 0.5 * sin(uv.y * scan_density * 6.2831853),
-            3.0,
+            3.0
         );
         let cell = vec2(floor(uv.x * 256.0), floor(uv.y * 256.0));
         let h = hash2(cell, 7404.0 + seed_val);

@@ -114,9 +114,9 @@ scene "Icon Route" {
             cov = max(cov, mfill(start_body));
             col = mix(col, #E4572E, mfill(end_body));
             cov = max(cov, mfill(end_body));
-            let outlines = max(mline(start_body, hw), mline(end_body, hw));
-            col = mix(col, ink, outlines);
-            cov = max(cov, outlines);
+            let outlines_colour = max(mline(start_body, hw), mline(end_body, hw));
+            col = mix(col, ink, outlines_colour);
+            cov = max(cov, outlines_colour);
             col = mix(col, #FFFFFF, mfill(start_hole));
             cov = max(cov, mfill(start_hole));
             col = mix(col, #FFFFFF, mfill(end_hole));

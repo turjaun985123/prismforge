@@ -36,13 +36,13 @@ fn container_d(p: vec2) -> float {
     let shoulders = sd_rounded_box(
         p - vec2(0.0, 0.20),
         vec2(0.52, 0.42),
-        0.10,
+        0.10
     );
     let taper = sd_triangle(
         p,
         vec2(-0.52, 0.12),
         vec2(0.52, 0.12),
-        vec2(0.0, -0.74),
+        vec2(0.0, -0.74)
     );
     return sdf_smooth_union(shoulders, taper, 0.09);
 }
@@ -95,24 +95,24 @@ scene "shield" {
         var col = ink;
         var a = 0.0;
         if style == 0 {
-            let ring = fill(abs(cd) - stroke_w, aa);
-            let glyph = fill(glyph_d(p, stroke_w), aa);
-            a = max(max(ring, glyph), inner);
+            let ring0 = fill(abs(cd) - stroke_w, aa);
+            let glyph0 = fill(glyph_d(p, stroke_w), aa);
+            a = max(max(ring0, glyph0), inner);
             col = ink;
         } else if style == 1 {
-            let glyph = fill(glyph_d(p, stroke_w * 1.85), aa);
+            let glyph1 = fill(glyph_d(p, stroke_w * 1.85), aa);
             a = fill(cd, aa);
-            col = mix(ink, glyph_ink, max(glyph, inner * 0.45));
+            col = mix(ink, glyph_ink, max(glyph1, inner * 0.45));
         } else if style == 2 {
             let t = clamp((p.y + 0.75) / 1.5, 0.0, 1.0);
             var body = mix(
                 mix(ink, #000000, 0.38),
                 mix(ink, #FFFFFF, 0.42),
-                pow(t, 1.25),
+                pow(t, 1.25)
             );
             let hl = fill(
                 sd_circle(vec2((p.x + 0.24) * 1.4, (p.y - 0.42) * 2.3), 0.32),
-                0.20,
+                0.20
             );
             body = mix(body, #FFFFFF, hl * 0.50);
             let rim = fill(abs(cd + 0.012) - 0.012, aa);
@@ -120,27 +120,27 @@ scene "shield" {
             body = mix(body, glyph_ink, inner * 0.35);
             let glyph_shadow = fill(
                 glyph_d(p - vec2(0.0, -0.018), stroke_w * 1.85),
-                aa,
+                aa
             );
             body = mix(body, mix(ink, #000000, 0.50), glyph_shadow * 0.35);
-            let glyph = fill(glyph_d(p, stroke_w * 1.85), aa);
-            col = mix(body, glyph_ink, glyph);
+            let glyph2 = fill(glyph_d(p, stroke_w * 1.85), aa);
+            col = mix(body, glyph_ink, glyph2);
             a = fill(cd, aa);
         } else if style == 3 {
             let wob = 0.75 + 0.55 * noise(p * 5.0, 1501.0);
-            let ring = fill(
+            let ring3 = fill(
                 abs(cd + (noise(p * 4.0, 2602.0) - 0.5) * 0.03)
                     - stroke_w * 1.25 * wob,
-                aa * 1.6,
+                aa * 1.6
             );
-            let glyph = fill(
+            let glyph3 = fill(
                 glyph_center_d(p)
                     - stroke_w * 1.7 * (0.7 + 0.6 * noise(p * 6.0, 3703.0)),
-                aa * 1.6,
+                aa * 1.6
             );
             let dry = 0.45
                 + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 4804.0));
-            a = max(ring, glyph) * dry;
+            a = max(ring3, glyph3) * dry;
             col = mix(ink, mix(ink, #000000, 0.25), noise(p * 9.0, 5905.0) * 0.6);
         } else {
             let d = min(abs(cd), glyph_center_d(p)) - stroke_w * 0.62;

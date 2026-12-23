@@ -69,7 +69,7 @@ scene "Water Ribbon" {
         var col = mix(
             hsv(hue, 0.72, 0.95),
             hsv(hue + 0.03, 0.88, 0.34),
-            t,
+            t
         );
         // Caustics: bright filaments where a warped sine crosses zero.
         let warp = fbm(vec2(p.x * 3.0, p.y * 6.0), 4.0, seed_salt + 9.0);
@@ -85,7 +85,7 @@ scene "Water Ribbon" {
         let bh = hash2(cell, seed_salt + 41.0);
         let ctr = vec2(
             hash2(cell, seed_salt + 42.0),
-            hash2(cell, seed_salt + 43.0),
+            hash2(cell, seed_salt + 43.0)
         );
         let local = vec2(p.x * 34.0 - cell.x, p.y * 34.0 - cell.y) - ctr;
         let bd = length(local) / 34.0;

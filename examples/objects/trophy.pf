@@ -244,8 +244,8 @@ fn shade(u: float, v: float) -> vec4 {
             let gp = eye + dir * tg;
             let falloff = exp(-dot(gp.xz, gp.xz) / (shadow_radius() * shadow_radius()));
             if falloff > 0.003 {
-                let shadow = soft_shadow(gp + vec3(0.0, 0.01, 0.0), key_dir);
-                shadow_alpha = (1.0 - shadow) * 0.38 * falloff;
+                let ground_shadow = soft_shadow(gp + vec3(0.0, 0.01, 0.0), key_dir);
+                shadow_alpha = (1.0 - ground_shadow) * 0.38 * falloff;
             }
         }
         if bg > 0.5 {

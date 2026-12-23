@@ -555,18 +555,25 @@ priv fn draw(s: RootState, mut v: ui.View<RootMsg>) {
                     ide_blood.panels.bottom_panel(mut v, panels_vm(s), |move e| .Panels(move e))
                 }
                 // Scope like gallery/palette: `preview.draw` is
-                // concrete-`PreviewMsg` with no generic `lift`
-                // (its old per-row scope capturing that lift
-                // tainted the summary with the lift/view-model
-                // arguments, so this scope refused the borrowed
-                // clone — `view_escapes`, CI 51326959157). This is
-                // now the exact palette shape: let-bound owner,
-                // cloned temporary inside the scope body. Scope
-                // inserts no layout node (pkg/ui View.scope).
+                // concrete-`PreviewMsg` with no generic `lift`.
+                // Still `view_escapes` at this scope after that
+                // refactor (CI 51327308689), so the remaining
+                // borrowed temporaries are gone too: `draw` now
+                // takes the view-model by `move` (owned, consumed
+                // by the callee — no borrowed clone for the scope
+                // body to refuse) and `inspector_w` is a let-bound
+                // f32 copy, not a field borrow of `s` captured by
+                // the scope closure. Gallery/palette pass cloned
+                // temporaries because their draw summaries are
+                // clean; preview's helpers are now likewise all
+                // concrete-`PreviewMsg` (no `<Msg>` helper, no
+                // closure-parameter card helper). Scope inserts
+                // no layout node (pkg/ui View.scope).
                 let vm = preview_vm(s)
+                let inspector_w = s.ide.chrome.inspector_w
                 v.scope("preview",
                     |move m: ide_blood.preview.PreviewMsg| -> RootMsg { .Preview(move m) },
-                    |mut pv| ide_blood.preview.draw(vm.clone(), s.ide.chrome.inspector_w, mut pv))
+                    |mut pv| ide_blood.preview.draw(move vm, inspector_w, mut pv))
             }
         }
         confirm_bar(s, mut v)

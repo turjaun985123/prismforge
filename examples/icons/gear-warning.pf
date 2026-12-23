@@ -109,11 +109,11 @@ scene "gear-warning" {
             var body = mix(
                 mix(ink, #000000, 0.38),
                 mix(ink, #FFFFFF, 0.42),
-                pow(t, 1.25),
+                pow(t, 1.25)
             );
             let hl = fill(
                 sd_circle(vec2((p.x + 0.32) * 1.4, (p.y - 0.42) * 2.3), 0.30),
-                0.20,
+                0.20
             );
             body = mix(body, #FFFFFF, hl * 0.45);
             let rim = fill(abs(gd + 0.012) - 0.012, aa);
@@ -127,7 +127,7 @@ scene "gear-warning" {
             a = fill(
                 abs(gd + (noise(p * 4.0, 2702.0) - 0.5) * 0.03)
                     - stroke_w * 1.25 * wob,
-                aa * 1.6,
+                aa * 1.6
             ) * dry;
             col = mix(ink, mix(ink, #000000, 0.25), noise(p * 9.0, 6005.0) * 0.6);
         } else {
@@ -151,60 +151,60 @@ scene "gear-warning" {
         var col = warn;
         var a = 0.0;
         if style == 0 {
-            let disc = fill(bd, aa);
-            let ring = fill(abs(bd) - stroke_w, aa);
-            let glyph = fill(badge_glyph_d(p, stroke_w * 0.9), aa);
-            a = max(disc, max(ring, glyph));
-            col = mix(backing, warn, max(ring, glyph));
+            let disc0 = fill(bd, aa);
+            let ring0 = fill(abs(bd) - stroke_w, aa);
+            let glyph0 = fill(badge_glyph_d(p, stroke_w * 0.9), aa);
+            a = max(disc0, max(ring0, glyph0));
+            col = mix(backing, warn, max(ring0, glyph0));
         } else if style == 1 {
-            let border = fill(
+            let border1 = fill(
                 abs(sd_circle(p - vec2(0.40, -0.40), 0.315)) - 0.018,
-                aa,
+                aa
             );
-            let glyph = fill(badge_glyph_d(p, stroke_w * 1.5), aa);
-            a = max(fill(bd, aa), border);
-            col = mix(mix(warn, #FFFFFF, border), glyph_ink, glyph);
+            let glyph1 = fill(badge_glyph_d(p, stroke_w * 1.5), aa);
+            a = max(fill(bd, aa), border1);
+            col = mix(mix(warn, #FFFFFF, border1), glyph_ink, glyph1);
         } else if style == 2 {
-            let border = fill(
+            let border2 = fill(
                 abs(sd_circle(p - vec2(0.40, -0.40), 0.315)) - 0.018,
-                aa,
+                aa
             );
             let t = clamp((p.y + 0.72) / 0.65, 0.0, 1.0);
             var body = mix(
                 mix(warn, #000000, 0.30),
                 mix(warn, #FFFFFF, 0.45),
-                pow(t, 1.25),
+                pow(t, 1.25)
             );
             let hl = fill(
                 sd_circle(vec2((p.x - 0.28) * 1.6, (p.y + 0.22) * 2.4), 0.20),
-                0.16,
+                0.16
             );
             body = mix(body, #FFFFFF, hl * 0.50);
             let glyph_shadow = fill(
                 badge_glyph_d(p - vec2(0.0, -0.015), stroke_w * 1.5),
-                aa,
+                aa
             );
             body = mix(body, mix(warn, #000000, 0.45), glyph_shadow * 0.35);
-            let glyph = fill(badge_glyph_d(p, stroke_w * 1.5), aa);
-            a = max(fill(bd, aa), border);
-            col = mix(mix(body, #FFFFFF, border), glyph_ink, glyph);
+            let glyph2 = fill(badge_glyph_d(p, stroke_w * 1.5), aa);
+            a = max(fill(bd, aa), border2);
+            col = mix(mix(body, #FFFFFF, border2), glyph_ink, glyph2);
         } else if style == 3 {
-            let disc = fill(bd, aa);
+            let disc3 = fill(bd, aa);
             let wob = 0.75 + 0.55 * noise(p * 6.0, 1701.0);
-            let ring = fill(
+            let ring3 = fill(
                 abs(bd + (noise(p * 5.0, 2802.0) - 0.5) * 0.025)
                     - stroke_w * 1.2 * wob,
-                aa * 1.6,
+                aa * 1.6
             );
-            let glyph = fill(
+            let glyph3 = fill(
                 badge_glyph_center_d(p)
                     - stroke_w * 1.5 * (0.7 + 0.6 * noise(p * 7.0, 3803.0)),
-                aa * 1.6,
+                aa * 1.6
             );
             let dry = 0.45
                 + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 5004.0));
-            a = max(disc, max(ring, glyph) * dry);
-            col = mix(backing, warn, max(ring, glyph) * dry);
+            a = max(disc3, max(ring3, glyph3) * dry);
+            col = mix(backing, warn, max(ring3, glyph3) * dry);
         } else {
             let d = min(abs(bd), badge_glyph_center_d(p)) - stroke_w * 0.58;
             let core = fill(d, aa);

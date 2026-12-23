@@ -92,9 +92,9 @@ scene "Icon Target" {
             } else {
                 cov = max(cov, mfill(r - 0.205));
             }
-            let centre = mfill(r - 0.11);
-            col = mix(col, band, centre);
-            cov = max(cov, centre);
+            let centre_filled = mfill(r - 0.11);
+            col = mix(col, band, centre_filled);
+            cov = max(cov, centre_filled);
         }
 
         // --- Arrow: shaft from top-right into the centre, triangular

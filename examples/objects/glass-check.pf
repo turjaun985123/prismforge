@@ -71,7 +71,7 @@ scene "Glass Checkmark" {
         var col = mix(
             hsv(hue, 0.52, 0.94),
             hsv(hue + 0.04, 0.82, 0.52),
-            clamp(uv.y * 0.72 + uv.x * 0.28, 0.0, 1.0),
+            clamp(uv.y * 0.72 + uv.x * 0.28, 0.0, 1.0)
         );
         let rim = pow(1.0 - depth, 2.5);
         col = mix(col, hsv(hue - 0.03, 0.30, 1.0), rim * 0.72);

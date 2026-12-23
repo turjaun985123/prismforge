@@ -45,32 +45,32 @@ fn corridor(p: vec2) -> vec4 {
         glow_e += slit * 0.7;
         // Two hashed status-light columns flanking the door.
         let row = floor((q.y + 0.08) * 60.0);
-        let side = step(0.055, abs(q.x)) * step(abs(q.x), 0.085);
+        let door_side = step(0.055, abs(q.x)) * step(abs(q.x), 0.085);
         let dot_y = frac1((q.y + 0.08) * 60.0) - 0.5;
         let dot_x = (abs(q.x) - 0.070) * 60.0;
         let dot_d = dot_x * dot_x + dot_y * dot_y;
         let on = step(0.35, hash2(vec2(row, step(0.0, q.x)),
             seed_salt + 61.0));
-        let led = exp(-dot_d * 22.0) * side * on;
-        col = col + hsv(0.36, 0.85, 1.0) * led;
-        glow_e += led;
+        let door_led = exp(-dot_d * 22.0) * door_side * on;
+        col = col + hsv(0.36, 0.85, 1.0) * door_led;
+        glow_e += door_led;
         // Frame edge where the back wall meets the aisle.
         let frame = stroke(sd_box(q, vec2(aspect * 0.08, 0.0864)), 0.0025);
         col = col + hsv(hue, 0.60, 1.0) * frame * 0.35;
         glow_e += frame * 0.3;
     } else if abs(nx) >= abs(ny) {
         // Side wall: rack faces. wall_v is height on the wall,
-        // depth runs 1 (near) to ~6 (far wall).
+        // wall_depth runs 1 (near) to ~6 (far wall).
         let wall_v = ny / abs(nx);
-        let depth = 1.0 / abs(nx);
-        let col_pos = depth * 2.2;
+        let wall_depth = 1.0 / abs(nx);
+        let col_pos = wall_depth * 2.2;
         let col_id = floor(col_pos);
         let cf = frac1(col_pos);
         let row_pos = (wall_v * 0.5 + 0.5) * 6.0;
         let row_id = floor(row_pos);
         let rf = frac1(row_pos);
-        let side = step(0.0, nx);
-        let panel_h = hash2(vec2(col_id * 3.0 + side, row_id),
+        let wall_side = step(0.0, nx);
+        let panel_h = hash2(vec2(col_id * 3.0 + wall_side, row_id),
             seed_salt + 62.0);
         var panel = mix(#101826, #1E3049, panel_h);
         // Vent slits on the left part of each unit.
@@ -89,34 +89,34 @@ fn corridor(p: vec2) -> vec4 {
         let led_d = dot(led_local, led_local);
         let led_h = hash2(
             vec2(col_id * 21.0 + row_id * 3.0 + lx_id,
-                ly_id + side * 7.0),
+                ly_id + wall_side * 7.0),
             seed_salt + 63.0);
         let led_on = step(0.38, led_h) * step(0.55, cf) * inset;
-        let led = exp(-led_d * 16.0) * led_on;
+        let rack_led = exp(-led_d * 16.0) * led_on;
         let led_col = mix(
             mix(hsv(0.36, 0.85, 1.0), hsv(0.10, 0.88, 1.0),
                 step(0.72, led_h)),
             hsv(hue, 0.80, 1.0),
-            step(0.90, led_h),
+            step(0.90, led_h)
         );
-        col = col + led_col * led * 0.9;
-        glow_e += led * 0.85;
+        col = col + led_col * rack_led * 0.9;
+        glow_e += rack_led * 0.85;
         // Rack edge highlight at each column boundary.
         let edge = exp(-cf * cf * 260.0) * 0.20;
         col = col + hsv(hue, 0.55, 1.0) * edge;
         // Lighting: left wall darker, floor of the wall darker,
-        // and depth fog toward the far end.
-        col = col * (0.80 + 0.20 * side);
+        // and wall_depth fog toward the far end.
+        col = col * (0.80 + 0.20 * wall_side);
         col = col * (1.0 - 0.30 * smoothstep(0.2, 1.0, wall_v));
-        col = mix(bg, col, exp(-(depth - 1.0) * 0.20));
-        glow_e *= exp(-(depth - 1.0) * 0.20);
+        col = mix(bg, col, exp(-(wall_depth - 1.0) * 0.20));
+        glow_e *= exp(-(wall_depth - 1.0) * 0.20);
     } else if ny < 0.0 {
         // Ceiling: dark slab, two segmented light strips.
         let ceil_v = nx / abs(ny);
-        let depth = 1.0 / abs(ny);
-        col = mix(#0B1220, #060A12, clamp(depth * 0.22, 0.0, 1.0));
+        let ceil_depth = 1.0 / abs(ny);
+        col = mix(#0B1220, #060A12, clamp(ceil_depth * 0.22, 0.0, 1.0));
         let strip = smoothstep(0.10, 0.035, abs(abs(ceil_v) - 0.38));
-        let seg_f = frac1(depth * 1.2);
+        let seg_f = frac1(ceil_depth * 1.2);
         let seg = smoothstep(0.0, 0.08, seg_f)
             * (1.0 - smoothstep(0.80, 0.95, seg_f));
         let lamp = strip * seg;
@@ -127,18 +127,18 @@ fn corridor(p: vec2) -> vec4 {
         col = col * (1.0 - beam);
     } else {
         // Floor: dark reflective aisle with a centre guide line.
-        let ceil_v = nx / abs(ny);
-        let depth = 1.0 / abs(ny);
-        let aisle = smoothstep(0.55, 0.30, abs(ceil_v));
+        let floor_v = nx / abs(ny);
+        let floor_depth = 1.0 / abs(ny);
+        let aisle = smoothstep(0.55, 0.30, abs(floor_v));
         col = mix(#070C14, #12203A, aisle * 0.8);
-        let refl = fbm(vec2(ceil_v * 6.0, depth * 0.8), 3.0,
+        let refl = fbm(vec2(floor_v * 6.0, floor_depth * 0.8), 3.0,
             seed_salt + 64.0);
         col = col + hsv(hue, 0.70, 0.60)
             * pow(refl, 3.0) * 0.35 * aisle;
-        let guide = exp(-ceil_v * ceil_v * 900.0) * 0.35;
+        let guide = exp(-floor_v * floor_v * 900.0) * 0.35;
         col = col + hsv(hue, 0.75, 1.0) * guide;
         glow_e += guide * 0.5;
-        col = mix(bg, col, exp(-(depth - 1.0) * 0.16));
+        col = mix(bg, col, exp(-(floor_depth - 1.0) * 0.16));
     }
 
     return vec4(col.r, col.g, col.b, glow_e);

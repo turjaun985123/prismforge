@@ -48,7 +48,7 @@ scene "Earth Horizon" {
         let h = hash2(cell, seed_salt + 71.0);
         let ctr = vec2(
             hash2(cell, seed_salt + 72.0),
-            hash2(cell, seed_salt + 73.0),
+            hash2(cell, seed_salt + 73.0)
         );
         let local = vec2(p.x * 150.0 - cell.x, p.y * 150.0 - cell.y) - ctr;
         let star = step(0.90, h) * exp(-dot(local, local) * 90.0)
@@ -104,7 +104,7 @@ scene "Earth Horizon" {
         let ch = hash2(cell, seed_salt + 78.0);
         let ctr = vec2(
             hash2(cell, seed_salt + 79.0),
-            hash2(cell, seed_salt + 80.0),
+            hash2(cell, seed_salt + 80.0)
         );
         let local = vec2(p.x * 190.0 - cell.x, p.y * 190.0 - cell.y) - ctr;
         let city = step(0.86, ch) * exp(-dot(local, local) * 120.0)

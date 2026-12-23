@@ -126,11 +126,15 @@ fn coin(q: vec3, center: vec3, tilt: float, glass: float) -> Hit {
     // Local frame: disc in XZ plane, faces along +/-Y, star on
     // the +Y face. tilt rotates the coin up toward the camera.
     let p = rot_x(q - center, tilt);
-    var disc = hit(cylinder3(p, 0.07, 0.62), 0.0, 0.2, 1.0);
-    var rim = hit(torus3(p - vec3(0.0, 0.055, 0.0), 0.54, 0.032), 1.0, 0.14, 1.0);
+    // Distances computed once; glass only swaps the material, so
+    // the disc/rim SDFs are not emitted twice (register limit).
+    let disc_d = cylinder3(p, 0.07, 0.62);
+    let rim_d = torus3(p - vec3(0.0, 0.055, 0.0), 0.54, 0.032);
+    var disc = hit(disc_d, 0.0, 0.2, 1.0);
+    var rim = hit(rim_d, 1.0, 0.14, 1.0);
     if glass > 0.5 {
-        disc = hit_alpha(cylinder3(p, 0.07, 0.62), 2.0, 0.06, 0.0, 0.34);
-        rim = hit_alpha(torus3(p - vec3(0.0, 0.055, 0.0), 0.54, 0.032), 2.0, 0.06, 0.0, 0.5);
+        disc = hit_alpha(disc_d, 2.0, 0.06, 0.0, 0.34);
+        rim = hit_alpha(rim_d, 2.0, 0.06, 0.0, 0.5);
     }
     let star_d = max(star2(vec2(p.x, p.z), 0.36), abs(p.y - 0.085) - 0.028);
     let star = hit(star_d, 1.0, 0.16, 1.0);
@@ -142,10 +146,19 @@ fn map_scene(p: vec3) -> Hit {
     // Gold stack on the right (star on the top coin only is
     // approximated by giving every coin the star; buried stars
     // are hidden inside the stack).
-    var body = coin(q, vec3(0.62, 0.07, -0.15), 0.0, 0.0);
-    body = union_hit(body, coin(q, vec3(0.66, 0.215, -0.12), 0.0, 0.0));
-    body = union_hit(body, coin(q, vec3(0.6, 0.36, -0.18), 0.0, 0.0));
-    body = union_hit(body, coin(q, vec3(0.64, 0.505, -0.14), 0.0, 0.0));
+    // Looped over the stack centres (chrome-orbs idiom) so coin()
+    // is emitted once for the stack, not unrolled per coin: the
+    // unrolled version exceeded the 8192 register limit.
+    var body = hit(100.0, 0.0, 0.5, 0.0);
+    let centers = [
+        vec3(0.62, 0.07, -0.15),
+        vec3(0.66, 0.215, -0.12),
+        vec3(0.6, 0.36, -0.18),
+        vec3(0.64, 0.505, -0.14)
+    ];
+    for i in 0..4 {
+        body = union_hit(body, coin(q, centers[i], 0.0, 0.0));
+    }
     // Leaning glass coin front-left, flat glass coin in front.
     body = union_hit(body, coin(q, vec3(-0.72, 0.6, 0.28), 1.32, 1.0));
     body = union_hit(body, coin(q, vec3(-0.15, 0.07, 0.95), 0.0, 1.0));
@@ -258,8 +271,8 @@ fn shade(u: float, v: float) -> vec4 {
             let gp = eye + dir * tg;
             let falloff = exp(-dot(gp.xz, gp.xz) / (shadow_radius() * shadow_radius()));
             if falloff > 0.003 {
-                let shadow = soft_shadow(gp + vec3(0.0, 0.01, 0.0), key_dir);
-                shadow_alpha = (1.0 - shadow) * 0.38 * falloff;
+                let ground_shadow = soft_shadow(gp + vec3(0.0, 0.01, 0.0), key_dir);
+                shadow_alpha = (1.0 - ground_shadow) * 0.38 * falloff;
             }
         }
         if bg > 0.5 {

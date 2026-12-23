@@ -100,7 +100,7 @@ fn screen(p: vec2, angle: float, salt: float) -> vec4 {
 fn dot_mask(dist: float, density: float, hash: float) -> float {
     let d = clamp(density, 0.0, 1.0);
     let r = 0.75 * sqrt(d) * (1.0 + (hash - 0.5) * 0.18 * jitter);
-    let mask = 1.0 - smoothstep(r - dot_aa, r + dot_aa, dist);
+    var mask = 1.0 - smoothstep(r - dot_aa, r + dot_aa, dist);
     mask = max(mask, smoothstep(0.85, 1.0, d));
     return mask * smoothstep(0.0, 0.02, d);
 }
@@ -337,7 +337,7 @@ scene "halftone-sunrise" {
             vec3(0.855, 0.625, 0.22),
             vec3(0.905, 0.625, 0.31),
             vec3(0.955, 0.625, 0.24),
-            vec3(0.995, 0.625, 0.28),
+            vec3(0.995, 0.625, 0.28)
         ];
         var d = 10.0;
         for i in 0..trees.len {
@@ -360,7 +360,7 @@ scene "halftone-sunrise" {
         let starts = [
             vec3(1.50, 0.11, 0.85),
             vec3(0.21, 0.27, 1.15),
-            vec3(0.90, 0.17, 0.65),
+            vec3(0.90, 0.17, 0.65)
         ];
         let traverses = [1.0, 1.0, 2.0];
         var d_body = 10.0;
@@ -395,7 +395,7 @@ scene "halftone-sunrise" {
             vec2(0.00, 0.000),
             vec2(0.07, 0.022),
             vec2(0.13, -0.012),
-            vec2(0.19, 0.030),
+            vec2(0.19, 0.030)
         ];
         var d = 10.0;
         for i in 0..offsets.len {

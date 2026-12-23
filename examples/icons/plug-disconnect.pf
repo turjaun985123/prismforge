@@ -69,13 +69,13 @@ fn cable_center_d(q: vec2) -> float {
         q,
         vec2(-0.60, 0.0),
         vec2(-0.86, 0.06),
-        vec2(-0.96, -0.36),
+        vec2(-0.96, -0.36)
     );
     let right = sd_bezier(
         q,
         vec2(0.64, 0.0),
         vec2(0.88, -0.02),
-        vec2(0.97, 0.38),
+        vec2(0.97, 0.38)
     );
     return min(left, right);
 }
@@ -137,103 +137,103 @@ scene "plug-disconnect" {
         var col = ink;
         var a = 0.0;
         if style == 0 {
-            let m_body = fill(abs(body_d(q)) - stroke_w, aa);
-            let m_cable = fill(abs(cable_d(q)) - stroke_w * 0.8, aa);
-            let m_prong = fill(abs(prong_d(q, 0.035)) - stroke_w * 0.7, aa);
-            let m_ridge = fill(ridge_d(q) - stroke_w * 0.45, aa);
-            let m_spark = fill(spark_d(q), aa);
-            a = max(max(m_body, m_cable), max(m_prong, max(m_ridge, m_spark)));
-            col = mix(ink, spark_ink, m_spark);
+            let m_body0 = fill(abs(body_d(q)) - stroke_w, aa);
+            let m_cable0 = fill(abs(cable_d(q)) - stroke_w * 0.8, aa);
+            let m_prong0 = fill(abs(prong_d(q, 0.035)) - stroke_w * 0.7, aa);
+            let m_ridge0 = fill(ridge_d(q) - stroke_w * 0.45, aa);
+            let m_spark0 = fill(spark_d(q), aa);
+            a = max(max(m_body0, m_cable0), max(m_prong0, max(m_ridge0, m_spark0)));
+            col = mix(ink, spark_ink, m_spark0);
         } else if style == 1 {
-            let m_cable = fill(cable_d(q), aa);
-            col = mix(col, cable_ink, m_cable);
-            a = max(a, m_cable);
-            let m_prong = fill(prong_d(q, 0.035), aa);
-            col = mix(col, metal, m_prong);
-            a = max(a, m_prong);
-            let m_body = fill(body_d(q), aa);
-            col = mix(col, ink, m_body);
-            a = max(a, m_body);
-            let m_face = fill(face_d(q), aa);
-            col = mix(col, mix(ink, #FFFFFF, 0.22), m_face);
-            let m_slot = fill(slot_d(q), aa);
-            col = mix(col, cable_ink, m_slot);
-            let m_ridge = fill(ridge_d(q) - 0.018, aa);
-            col = mix(col, mix(ink, #000000, 0.30), m_ridge * m_body);
-            let m_spark = fill(spark_d(q), aa);
-            col = mix(col, spark_ink, m_spark);
-            a = max(a, m_spark);
+            let m_cable1 = fill(cable_d(q), aa);
+            col = mix(col, cable_ink, m_cable1);
+            a = max(a, m_cable1);
+            let m_prong1 = fill(prong_d(q, 0.035), aa);
+            col = mix(col, metal, m_prong1);
+            a = max(a, m_prong1);
+            let m_body1 = fill(body_d(q), aa);
+            col = mix(col, ink, m_body1);
+            a = max(a, m_body1);
+            let m_face1 = fill(face_d(q), aa);
+            col = mix(col, mix(ink, #FFFFFF, 0.22), m_face1);
+            let m_slot1 = fill(slot_d(q), aa);
+            col = mix(col, cable_ink, m_slot1);
+            let m_ridge1 = fill(ridge_d(q) - 0.018, aa);
+            col = mix(col, mix(ink, #000000, 0.30), m_ridge1 * m_body1);
+            let m_spark1 = fill(spark_d(q), aa);
+            col = mix(col, spark_ink, m_spark1);
+            a = max(a, m_spark1);
         } else if style == 2 {
-            let m_cable = fill(cable_d(q), aa);
-            col = mix(col, cable_ink, m_cable);
-            a = max(a, m_cable);
-            let m_prong = fill(prong_d(q, 0.035), aa);
+            let m_cable2 = fill(cable_d(q), aa);
+            col = mix(col, cable_ink, m_cable2);
+            a = max(a, m_cable2);
+            let m_prong2 = fill(prong_d(q, 0.035), aa);
             let prong_shade = mix(
                 mix(metal, #000000, 0.25),
                 mix(metal, #FFFFFF, 0.35),
-                clamp((q.y + 0.15) / 0.3, 0.0, 1.0),
+                clamp((q.y + 0.15) / 0.3, 0.0, 1.0)
             );
-            col = mix(col, prong_shade, m_prong);
-            a = max(a, m_prong);
+            col = mix(col, prong_shade, m_prong2);
+            a = max(a, m_prong2);
             let t = clamp((q.y + 0.28) / 0.56, 0.0, 1.0);
             var body = mix(
                 mix(ink, #000000, 0.38),
                 mix(ink, #FFFFFF, 0.42),
-                pow(t, 1.25),
+                pow(t, 1.25)
             );
             let hl = fill(
                 sd_circle(vec2((q.x + 0.48) * 1.8, (q.y - 0.15) * 2.6), 0.22),
-                0.16,
+                0.16
             );
             body = mix(body, #FFFFFF, hl * 0.45);
             let rim = fill(abs(body_d(q) + 0.012) - 0.012, aa);
             body = mix(body, mix(ink, #000000, 0.45), rim * 0.50);
-            let m_body = fill(body_d(q), aa);
-            col = mix(col, body, m_body);
-            a = max(a, m_body);
-            let m_face = fill(face_d(q), aa);
-            col = mix(col, mix(ink, #FFFFFF, 0.30), m_face * 0.8);
-            let m_slot = fill(slot_d(q), aa);
-            col = mix(col, cable_ink, m_slot);
-            let m_ridge = fill(ridge_d(q) - 0.018, aa);
-            col = mix(col, mix(ink, #000000, 0.30), m_ridge * m_body);
+            let m_body2 = fill(body_d(q), aa);
+            col = mix(col, body, m_body2);
+            a = max(a, m_body2);
+            let m_face2 = fill(face_d(q), aa);
+            col = mix(col, mix(ink, #FFFFFF, 0.30), m_face2 * 0.8);
+            let m_slot2 = fill(slot_d(q), aa);
+            col = mix(col, cable_ink, m_slot2);
+            let m_ridge2 = fill(ridge_d(q) - 0.018, aa);
+            col = mix(col, mix(ink, #000000, 0.30), m_ridge2 * m_body2);
             let halo = exp(-max(spark_d(q), 0.0) / 0.05) * 0.45;
             col = mix(col, spark_ink, halo);
             a = max(a, halo);
-            let m_spark = fill(spark_d(q), aa);
-            col = mix(col, mix(spark_ink, #FFFFFF, 0.25), m_spark);
-            a = max(a, m_spark);
+            let m_spark2 = fill(spark_d(q), aa);
+            col = mix(col, mix(spark_ink, #FFFFFF, 0.25), m_spark2);
+            a = max(a, m_spark2);
         } else if style == 3 {
             let wob = 0.75 + 0.55 * noise(p * 5.0, 1801.0);
             let wobble = (noise(p * 4.0, 2902.0) - 0.5) * 0.03;
-            let m_body = fill(
+            let m_body3 = fill(
                 abs(body_d(q) + wobble) - stroke_w * 1.2 * wob,
-                aa * 1.6,
+                aa * 1.6
             );
-            let m_cable = fill(
+            let m_cable3 = fill(
                 abs(cable_d(q) + wobble) - stroke_w * wob,
-                aa * 1.6,
+                aa * 1.6
             );
-            let m_prong = fill(
+            let m_prong3 = fill(
                 abs(prong_d(q, 0.035) + wobble) - stroke_w * 0.85 * wob,
-                aa * 1.6,
+                aa * 1.6
             );
-            let m_spark = fill(
+            let m_spark3 = fill(
                 spark_d(q) - 0.012 * noise(p * 7.0, 3903.0),
-                aa * 1.6,
+                aa * 1.6
             );
             let dry = 0.45
                 + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 5104.0));
-            a = max(max(m_body, m_cable), max(m_prong, m_spark)) * dry;
+            a = max(max(m_body3, m_cable3), max(m_prong3, m_spark3)) * dry;
             col = mix(
                 mix(ink, mix(ink, #000000, 0.25), noise(p * 9.0, 6105.0) * 0.6),
                 spark_ink,
-                m_spark,
+                m_spark3
             );
         } else {
             let d = min(
                 abs(body_d(q)),
-                min(cable_center_d(q), prong_d(q, 0.0)),
+                min(cable_center_d(q), prong_d(q, 0.0))
             ) - stroke_w * 0.58;
             let core = fill(d, aa);
             let glow_a = exp(-max(d, 0.0) / 0.055);
@@ -246,7 +246,7 @@ scene "plug-disconnect" {
             col = mix(
                 col,
                 mix(mix(spark_ink, #FFFFFF, 0.15), #FFFFFF, s_core * 0.75),
-                s_a,
+                s_a
             );
             a = max(a, s_a);
         }

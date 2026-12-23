@@ -7,7 +7,7 @@
 //
 // ```blood
 // v.scope("preview", |move m: PreviewMsg| -> RootMsg { .Preview(move m) },
-//     |mut pv| ide_blood.preview.draw(vm.clone(), inspector_w, mut pv))
+//     |mut pv| ide_blood.preview.draw(move vm, inspector_w, mut pv))
 // ```
 //
 // No generic `lift` parameter: the per-row scope that captured it
@@ -189,17 +189,17 @@ pub enum PreviewMsg {
 
 // ---- small building blocks --------------------------------------------------
 
-priv fn label_st<Msg>(mut v: ui.View<Msg>, size: f32, hex: u32) -> ui.StyleId {
+priv fn label_st(mut v: ui.View<PreviewMsg>, size: f32, hex: u32) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_MEDIUM), color: .Some(preview_col(hex)) })
 }
 
-priv fn mono_st<Msg>(mut v: ui.View<Msg>, size: f32, hex: u32) -> ui.StyleId {
+priv fn mono_st(mut v: ui.View<PreviewMsg>, size: f32, hex: u32) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_TABULAR_MONO), color: .Some(preview_col(hex)) })
 }
 
 /// Section label: 10.5pt semibold uppercase muted (07 §5). Callers pass
 /// the text already uppercased; Blood has no cheap case transform here.
-priv fn preview_caption<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
+priv fn preview_caption(mut v: ui.View<PreviewMsg>, key: str, text: str) {
     let st = v.style(ui.Style {
         font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(preview_col(PREVIEW_TEXT_MUTED))
     })
@@ -210,7 +210,7 @@ priv fn preview_caption<Msg>(mut v: ui.View<Msg>, key: str, text: str) {
 /// padding. Style only, no body closure: the message-emitting cards
 /// inline `v.col(.., style: preview_card_style(..)) { mut v => ... }`
 /// directly, as in panels.blood.
-priv fn preview_card_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+priv fn preview_card_style(mut v: ui.View<PreviewMsg>) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(preview_col(PREVIEW_BG_PANEL)), radius: 11.0, corners: .Rounded
         border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
@@ -218,19 +218,9 @@ priv fn preview_card_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
     })
 }
 
-/// Inspector card for bodies that capture no closure (scene card only;
-/// the message-emitting cards inline their `v.col` instead).
-priv fn preview_inspector_card<Msg>(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
-    let st = preview_card_style(mut v)
-    v.col(key, ui.Box { gap: 10.0, style: st }) { mut v =>
-        preview_caption(mut v, "title", title)
-        body(mut v)
-    }
-}
-
 /// Glass badge over the preview image: black 55% pill, white mono text,
 /// optional status dot (07 §7). Real state only — no invented numbers.
-priv fn badge<Msg>(mut v: ui.View<Msg>, key: str, text: str, dot: Option<u32>) {
+priv fn badge(mut v: ui.View<PreviewMsg>, key: str, text: str, dot: Option<u32>) {
     let pill = v.style(ui.Style {
         bg: .Some(col_a(0x000000, 0.55)), corners: .Capsule
         pad: ui.Insets.xy(8.0, 3.0)
@@ -247,7 +237,7 @@ priv fn badge<Msg>(mut v: ui.View<Msg>, key: str, text: str, dot: Option<u32>) {
 
 /// Filter-style preview_chip (palette/profile): pill, hairline, muted; active is
 /// violet-tinted selected fill + violet border + white text (07 §7).
-priv fn preview_chip<Msg>(mut v: ui.View<Msg>, key: str, text: str, active: bool, w: f32, move msg: Msg) {
+priv fn preview_chip(mut v: ui.View<PreviewMsg>, key: str, text: str, active: bool, w: f32, move msg: PreviewMsg) {
     let st = v.style(ui.Style {
         bg: .Some(preview_col(if active { PREVIEW_BG_SELECTED_STRONG } else { PREVIEW_BG_RAISED }))
         hover_bg: .Some(preview_col(PREVIEW_BG_SELECTED))
@@ -261,7 +251,7 @@ priv fn preview_chip<Msg>(mut v: ui.View<Msg>, key: str, text: str, active: bool
 }
 
 /// Key-value row (scene table, fixed params): muted key, mono value.
-priv fn kv<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str) {
+priv fn kv(mut v: ui.View<PreviewMsg>, key: str, name: str, value: str) {
     v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
         let ks = label_st(mut v, 12.0, PREVIEW_TEXT_MUTED)
         v.text_box("k", name, .Fixed(88.0), .Hug, ks)
@@ -505,8 +495,10 @@ priv fn export_row(s: PreviewState, inner: f32, mut v: ui.View<PreviewMsg>) {
 }
 
 /// Scene facts (only rows the engine actually reported).
-priv fn scene_card<Msg>(s: PreviewState, mut v: ui.View<Msg>) {
-    preview_inspector_card(mut v, "scene_card", "SCENE") { mut v =>
+priv fn scene_card(s: PreviewState, mut v: ui.View<PreviewMsg>) {
+    let card_st = preview_card_style(mut v)
+    v.col("scene_card", ui.Box { gap: 10.0, style: card_st }) { mut v =>
+        preview_caption(mut v, "title", "SCENE")
         if s.scene_name != "" { kv(mut v, "scene_name", "scene", s.scene_name) }
         if s.has_image { kv(mut v, "scene_res", "resolution", "${s.image_w}x${s.image_h}") }
         kv(mut v, "scene_seed", "seed", "${s.seed}")
@@ -522,7 +514,7 @@ priv fn scene_card<Msg>(s: PreviewState, mut v: ui.View<Msg>) {
 /// integrator owns the splitter). Preview card stays fixed on top; the
 /// parameter/palette/profile/export/scene stack scrolls under it, as in
 /// the shipped Rune inspector.
-pub fn draw(s: PreviewState, width: f32, mut v: ui.View<PreviewMsg>) {
+pub fn draw(move s: PreviewState, width: f32, mut v: ui.View<PreviewMsg>) {
     let inner = width - 24.0
     let root_st = v.style(ui.Style { bg: .Some(preview_col(PREVIEW_BG_APP)), pad: ui.Insets.all(12.0) })
     v.col("inspector", ui.Box { w: .Fixed(width), h: .Fill, gap: 12.0, style: root_st }) { mut v =>
