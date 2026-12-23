@@ -1143,7 +1143,7 @@ pub fn offset_at_line(source: str, line: u64, col: u64) -> u64 {
     while seen < line {
         let i = start
         while i < source.len() && source.byte(i) != '\n' { i += 1 }
-        if i >= source.len() { return boundary_floor(source, start + col) }
+        if i >= source.len() { return boundary_floor(source, source.len()) }
         start = i + 1
         seen += 1
     }
