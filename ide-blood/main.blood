@@ -762,7 +762,7 @@ priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
             gpu: ""
             jit: ""
         }
-        settings_view(settings_vm, |move m| .Settings(move m), mut v)
+        settings_view(settings_vm, |move m: SettingsMsg| -> RootMsg { RootMsg.Settings(move m) }, mut v)
     }
 }
 
@@ -2144,10 +2144,14 @@ priv fn route_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
             send_event(mut runner, mut s, .McpLabel("MCP off"))
         }
         .Restart => {
-            shutdown_slot(mut eng.main)
-            shutdown_slot(mut eng.catalog)
-            eng.main = ClientSlot {}
-            eng.catalog = ClientSlot { doc_title: "catalog" }
+            // Swap fresh slots in rather than assign over the old
+            // ones: assignment would drop the linear clients seated
+            // in them. The swapped-out slots are consumed by
+            // `shutdown_slot_owned`, which shuts their clients down.
+            let old_main = std.mem.replace<ClientSlot>(mut eng.main, ClientSlot {})
+            let old_catalog = std.mem.replace<ClientSlot>(mut eng.catalog, ClientSlot { doc_title: "catalog" })
+            shutdown_slot_owned(move old_main)
+            shutdown_slot_owned(move old_catalog)
             eng.thumb_queued = []
             queue_job(mut eng.main, .Hello, .Hello)
             send_log(mut runner, mut s, "engine restarting")
@@ -2176,6 +2180,15 @@ priv fn shutdown_slot(mut slot: ClientSlot) needs { std.sys.Process } {
     }
     slot.queue = []
     slot.current = .None
+}
+
+/// Consume a swapped-out slot: destructure moves the linear client
+/// out (the rest is plain data), then shut it down if seated.
+priv fn shutdown_slot_owned(move slot: ClientSlot) needs { std.sys.Process } {
+    let ClientSlot { client, .. } = move slot
+    if move client is .Some(c) {
+        shutdown_client(move c)
+    }
 }
 
 // --- Slot pump: spawn, send, poll, advance ---
@@ -2234,7 +2247,14 @@ priv fn ensure_client(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runn
         },
     }
     if catalog {
-        eng.catalog.client = .Some(move spawned)
+        // Swap rather than assign (see `put_client`): overwriting
+        // the linear client field would drop any previous client
+        // unconsumed. `has_client` was false, so `old` is .None in
+        // practice; shut it down gracefully if somehow seated.
+        let old = std.mem.replace<Option<McpClient>>(mut eng.catalog.client, .Some(move spawned))
+        if move old is .Some(old_client) {
+            shutdown_client(move old_client)
+        }
         // Catalog handshake first, then palettes for gallery dots.
         let front: Vec<Job> = []
         front.push(Job { kind: .Hello, req: .Hello })
@@ -2242,7 +2262,10 @@ priv fn ensure_client(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runn
         for q in eng.catalog.queue { front.push(q.clone()) }
         eng.catalog.queue = move front
     } else {
-        eng.main.client = .Some(move spawned)
+        let old = std.mem.replace<Option<McpClient>>(mut eng.main.client, .Some(move spawned))
+        if move old is .Some(old_client) {
+            shutdown_client(move old_client)
+        }
         let has_hello = eng.main.current is .Some(j) && j.kind is .Hello
         for q in eng.main.queue {
             if q.kind is .Hello { has_hello = true }
