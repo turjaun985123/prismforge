@@ -194,7 +194,10 @@ jobs:
           # missing wgpu headers a build error, not silent degradation 13 s1).
           cat > compare-work/blood-cc <<EOF
           #!/bin/sh
-          exec $CLANG -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib "\$@" -fgnu-inline-asm
+          seen_dd=0; for a in "\$@"; do if [ "\$a" = "--" ]; then seen_dd=1; fi; done
+          if [ "\$seen_dd" = 1 ]; then for a in "\$@"; do shift; if [ "\$a" = "--" ]; then set -- "\$@" -fgnu-inline-asm --; else set -- "\$@" "\$a"; fi; done; fi
+          if [ "\$seen_dd" = 0 ]; then set -- "\$@" -fgnu-inline-asm; fi
+          exec $CLANG -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include -L/usr/local/lib -Wl,-rpath,/usr/local/lib "\$@"
           EOF
           chmod +x compare-work/blood-cc
           echo "BLOOD_CC=$PWD/compare-work/blood-cc" >> "$GITHUB_ENV"
