@@ -719,7 +719,7 @@ priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
                     |mut gv| ide_blood.gallery.draw(s.gallery.clone(), entries.view_of(), mut gv))
             } else {
                 if s.ide.chrome.sidebar_open {
-                    draw_sidebar(sidebar_vm(s), mut v, |move m| .Sidebar(move m))
+                    draw_sidebar(sidebar_vm(s), mut v, |move m: SidebarMsg| -> RootMsg { RootMsg.Sidebar(move m) })
                 }
                 v.col("centre", ui.Box { h: .Fill }) { mut v =>
                     let doc: Option<ui.SharedDocument> = if active_ix(s) is .Some(i) {
@@ -753,7 +753,7 @@ priv fn root_draw(s: RootState, mut v: ui.View<RootMsg>) {
         v.scope("palette",
             |move m: ide_blood.state.PaletteMsg| -> RootMsg { .Ide(.Palette(move m)) },
             |mut pv| palette_view(s.ide.palette.clone(), mut pv))
-        file_picker_view(sidebar_vm(s), |move m| .Sidebar(move m), mut v)
+        file_picker_view(sidebar_vm(s), |move m: SidebarMsg| -> RootMsg { RootMsg.Sidebar(move m) }, mut v)
         let settings_vm = SettingsVm {
             open: s.ide.chrome.settings_open
             accent: s.ide.chrome.accent
@@ -1434,7 +1434,7 @@ priv fn local_complete(s: RootState, req: ide_blood.state.CaretReq) -> ide_blood
     for word in COMPLETION_WORDS {
         if starts_with(word, prefix) && word != prefix {
             items.push(ide_blood.state.CompletionItem {
-                label: word
+                label: word.clone()
                 detail: "PrismScript"
                 kind: "keyword"
             })
@@ -2209,7 +2209,7 @@ priv fn kill_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
     } else {
         shutdown_slot(mut eng.main)
         eng.main.dead = true
-        send_event(mut runner, mut s, .Died(why))
+        send_event(mut runner, mut s, .Died(why.clone()))
     }
 }
 
@@ -2459,7 +2459,7 @@ priv fn save_recent(s: RootState) needs { std.sys.Env, std.sys.Fs } {
         }
         let bytes: Vec<u8> = []
         for i in 0..text.len() { bytes.push(text.byte(i)) }
-        let _ = try { std.sys.Fs.write(path, bytes.view_of())? } catch { _ => {} }
+        let _ = try { std.sys.Fs.write(path, bytes)? } catch { _ => {} }
     }
 }
 
@@ -2467,7 +2467,7 @@ priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
     let bytes: Vec<u8> = []
     for i in 0..text.len() { bytes.push(text.byte(i)) }
     try {
-        std.sys.Fs.write(path, bytes.view_of())?
+        std.sys.Fs.write(path, bytes)?
         true
     } catch {
         _ => false,
