@@ -29,6 +29,7 @@ pub mod serve;
 pub mod similarity;
 #[cfg(feature = "studio-desktop")]
 pub mod studio_desktop;
+pub mod video;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 

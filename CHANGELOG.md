@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased — halftone animation + video export (blood-port branch)
+
+Not in a release yet; unverified until CI on this branch.
+
+- **`examples/halftone-sunrise.pf`**: seamless sunrise/sunset
+  loop in pure PrismScript — per-ink halftone dot screens
+  (cell-centre density sampling, per-ink screen angles,
+  area-proportional dot radius, static `hash2` jitter) over
+  cream paper with solid pine/cloud/bird/reed silhouettes.
+  No new builtin: the screen is a user function over
+  `rotate`/`floor`/`length`/`smoothstep`/`hash2`, identical on
+  cpu/gpu/jit. Top-level example, not part of the
+  100-generator pack. Technique + seamless-loop authoring
+  rules (period = frames/fps, integer cycles, frame N ≡
+  frame 0, never encode a duplicate closing frame) documented
+  in `docs/guide.md` and `docs/language-reference.md`.
+- **`prismforge export-video`** (alias `export_video`): renders
+  an animated scene's frames `0..N-1` and encodes H.264 MP4
+  (libx264, yuv420p, High profile, BT.709, faststart, no
+  audio) by piping raw frames to an external `ffmpeg` —
+  not bundled, no new dependency; ffmpeg + libx264 are
+  checked before rendering with install hints
+  (apt/brew/winget) and no silent codec fallback. Flags:
+  `-o/--output`, `--fps`, `--frames` XOR `--duration`,
+  `--resolution` (even dimensions required), `--crf`
+  (default 18), `--preset` (default `medium`), `--backend`,
+  `--param`, `--ffmpeg` (else `$PRISMFORGE_FFMPEG`, else
+  PATH), `--keep-frames`, `--overwrite`. Validation is
+  pre-render (no animation declaration + no
+  `--frames`/`--duration` errors instead of guessing a loop
+  length); output is atomic; a post-encode loop-closure check
+  diffs frame N against frame 0 and warns on non-closure.
+  Manual frames+ffmpeg equivalent documented in the guide.
+- **Docs/skill**: guide, language reference and agent skill
+  (SKILL.md + cli/language/examples-index references) updated
+  for halftone, loop authoring and `export-video`; example
+  count corrected to 65.
+
 ## 2.1.0 — Live MCP control + IDE design round (2026-12-23)
 
 - **Live MCP control for AI agents**: PrismForge is a Model Context

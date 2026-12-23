@@ -39,7 +39,8 @@ Config precedence: defaults < profile < TOML config < CLI.
 |---|---|
 | `check file.pf` | lex/parse/typecheck, diagnostics with codes |
 | `compile file.pf -o file.pfc` | bytecode; `-O0..-O3` optimizer |
-| `run file.pf` | compile + render; `--param k=v` (enforced vs declared type/range; error on `.pfc`), `--backend cpu\|gpu\|jit\|auto`, `-o out.png`, `--overwrite` |
+| `run file.pf` | compile + render; `--param k=v` (enforced vs declared type/range; error on `.pfc`), `--backend cpu\|gpu\|jit\|auto`, `-o out.png`, `--overwrite`; animation: `--frame N`, `--frames A..B` (half-open, pattern from `-o 'frames/frame-{frame:04}.png'` or declared `export_sequence`), plain run = declared sequence |
+| `export-video file.pf\|file.pfc` | animation -> H.264 MP4 via external ffmpeg (alias `export_video`; blood-port branch, unverified until CI, not in a release yet) — see below |
 | `render file.pf\|file.pfc` | positional file form |
 | `ir file.pf [--optimized] [-O0..-O3]` | typed register IR |
 | `optimize-report file.pf [-O0..-O3]` | per-pass optimizer stats (O1 fold/simplify/copy-prop, O2 +SCCP/CSE/CFG-DCE, O3 +unroll/register compaction) |
@@ -61,6 +62,61 @@ Config precedence: defaults < profile < TOML config < CLI.
 | `module-bench file.pf` | cold vs warm module-cache rebuild medians (JSON) |
 | `init\|build\|clean\|package` | `Prism.toml` project workflow |
 | `lsp` | stdio language server on the shared compiler frontend (completion incl. import paths/definition/symbols/references/rename on resolved symbols/format/hover/signature/quick-fix code actions/semantic tokens/document links/incremental sync) |
+
+## Video export (`export-video`)
+
+Status: on the `blood-port` branch, unverified until CI, not
+in a release yet. Renders frames `0..N-1` (half-open; frame N
+≡ frame 0 for a looping scene and is never encoded — a
+duplicate closing frame dwells twice at every loop) and pipes
+raw frames to an external `ffmpeg`: H.264/libx264, yuv420p,
+High profile, BT.709 tags, faststart, no audio. PrismForge
+does not bundle ffmpeg; a build with `libx264` is required
+and both are checked before rendering (missing binary/codec =
+explicit error, no silent fallback codec). Install:
+`apt install ffmpeg` / `brew install ffmpeg` /
+`winget install ffmpeg`, or `--ffmpeg PATH` /
+`$PRISMFORGE_FFMPEG`. `doctor` reports detected ffmpeg/libx264.
+
+| Flag | Meaning |
+|---|---|
+| `-o, --output FILE` | output MP4 (default `<input-stem>.mp4` beside input) |
+| `--fps F` | sampling + encode rate (default declared fps, else 30; `(0, 240]`) |
+| `--frames N` | frames `0..N-1` (default declared; `1..=100000`) |
+| `--duration SECONDS` | alternative to `--frames`; `N = round(duration * fps)` |
+| `--resolution WxH` | render size (default scene; both dimensions even — odd errors, no silent crop/pad) |
+| `--crf 0..51` | x264 quality (default 18; dot fields smear at 23) |
+| `--preset NAME` | x264 preset `ultrafast`..`veryslow` (default `medium`) |
+| `--backend cpu\|gpu\|jit\|auto` | render backend (default `cpu`) |
+| `--param k=v` | repeatable; same enforcement as `run`, error on `.pfc` |
+| `--ffmpeg PATH` | ffmpeg binary (else `$PRISMFORGE_FFMPEG`, else PATH) |
+| `--keep-frames DIR` | also write `frame-{frame:04}.png` per frame |
+| `--overwrite` | replace existing output (refused without it, pre-render) |
+
+Validation is pre-render: `--frames` XOR `--duration`; no
+`animation` declaration and no `--frames`/`--duration` errors
+(loop length never guessed); `--fps`/`--frames` overrides
+change the period (`frames/fps`) and are called out in the
+printed effective spec. After encoding, frame N is rendered
+in memory and diffed vs frame 0 — non-closure warns, does
+not fail. Output is atomic (temp sibling + rename).
+
+Manual frames+ffmpeg equivalent (scene fps F, frames N):
+
+```bash
+prismforge run scene.pf --frames 0..N \
+    -o 'frames/frame-{frame:04}.png' --overwrite
+ffmpeg -framerate F -start_number 0 -i frames/frame-%04d.png -an \
+    -vf scale=in_range=pc:out_range=tv:out_color_matrix=bt709 \
+    -c:v libx264 -pix_fmt yuv420p -profile:v high \
+    -crf 18 -preset medium \
+    -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
+    -movflags +faststart out.mp4
+```
+
+Example: `examples/halftone-sunrise.pf` (seamless halftone
+sunrise loop). Loop authoring + halftone technique:
+`docs/guide.md`, `references/language.md`.
 
 ## Exit behaviour
 

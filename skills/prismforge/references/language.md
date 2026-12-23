@@ -2,7 +2,7 @@
 
 Authoritative docs in repo: `docs/language-reference.md`,
 `docs/grammar.ebnf`, `docs/bytecode-specification.md`,
-`examples/*.pf` (54 programs). This file is the working summary.
+`examples/*.pf` (65 programs). This file is the working summary.
 
 ## Program skeleton
 
@@ -101,6 +101,36 @@ time/frame/fps (time=frame/fps exact), helpers ease_*/keyframe/
 pulse/loop_time/pingpong. CLI --frame/--frames A..B. .pfc v4
 default compile carries animation; --format v3 fails clearly;
 convert --to v4 migrates legacy files.
+Seamless loops: period = frames/fps; phase =
+loop_time(time, period)/period; integer cycles/loop for sin
+motion; frame % k only if k | frames; wrap motion traverses
+exactly one wrap width/period (speed*period == wrap); param
+period synced by hand (params cannot drive frames/fps).
+Frames 0..N-1 encoded; frame N ≡ frame 0, never encoded.
+Video: `export-video file.pf|file.pfc` (alias export_video)
+-> MP4 via external ffmpeg+libx264, not bundled (install:
+apt/brew/winget ffmpeg; --ffmpeg/$PRISMFORGE_FFMPEG override;
+checked pre-render, no fallback codec). Flags -o/--fps/
+--frames XOR --duration/--resolution (even dims)/--crf 18/
+--preset medium/--backend/--param/--ffmpeg/--keep-frames/
+--overwrite; details references/cli.md. Loop-closure diff
+(frame N vs 0) warned, not failed. Blood-port branch,
+unverified until CI, not released yet.
+
+Halftone: no builtin — user fn (rotate/floor/length/
+smoothstep/hash2), all backends identical. p =
+vec2(uv.x*aspect, uv.y); per-ink angle (navy +15°, coral
+-15°, green 45°, yellow 0°); q = rotate(p, angle)*cells
+(cells = dot rows/height); sample density/colour AT CELL
+CENTRE rotate((floor(q)+0.5)/cells, -angle), never per
+pixel. r = 0.7071*sqrt(clamp(density,0,1)) cell units,
+mask = 1-smoothstep(r-aa, r+aa, dist); layer/ink light->dark
+blend normal; unrotated screens: repeat_uv/repeat_id.
+fract(x) = x-trunc(x) trap: use q-floor(q) (float % is
+rem_euclid, safe). No resolution builtin: aa param tied to
+height (~0.07 @44 rows/720p, scale 720/height), sole AA on
+single-sample animation path. hash2 jitter by cell, not
+time. Example examples/halftone-sunrise.pf.
 
 ## Standard library
 

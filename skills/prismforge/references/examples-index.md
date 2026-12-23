@@ -1,4 +1,4 @@
-# Examples index (54 programs in repo examples/)
+# Examples index (65 programs in repo examples/)
 
 Read the closest example before writing a new program. Groups:
 - Basics/2D: first, sunset, energy, rings, checker, grid, hexglow,
@@ -14,7 +14,12 @@ Read the closest example before writing a new program. Groups:
 - 3D: studio-gold (product studio), glass-sphere (refraction),
   dof-studio (depth of field)
 - Modules: imported + lib/ (import system)
+- Animation: animation (deterministic time/frame/fps, helpers,
+  export_sequence), halftone-sunrise (per-ink halftone dot
+  screens, seamless sunrise/sunset loop; export with
+  `prismforge export-video` — blood-port branch, unverified
+  until CI, not in a release yet)
 
-All examples compile + render in ci-script with distinct-output
+All examples compile + render in CI with distinct-output
 (md5) verification. Templates in this skill's templates/ are copies
 of first, marble, nebula, studio-gold, glass-sphere.

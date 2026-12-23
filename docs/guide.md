@@ -264,6 +264,185 @@ v3 files still decode and render unchanged. Playground and
 Studio have a frame slider.
 See `examples/animation.pf`.
 
+**Halftone screens (print-style dots).** There is no `halftone`
+builtin — a dot screen is a small user function, and everything it
+needs (`rotate`, `floor`, `length`, `smoothstep`, `hash2`) already
+behaves identically on cpu/gpu/jit. The worked example is
+`examples/halftone-sunrise.pf`: a seamless sunrise/sunset loop
+built from per-ink dot screens (navy sky/hills, coral and green
+bands, yellow sun rays, red dots on the sun disc) over cream
+paper, with solid pine/cloud/bird/reed silhouettes on top. It is
+a top-level example, not part of the 100-generator pack (fixed
+ink colours and animation do not fit the generator contract).
+
+The core pattern, in aspect-correct coordinates
+(`vec2(uv.x * aspect, uv.y)`, so 1 unit = image height and dots
+stay circular):
+
+```prismscript
+// Returns vec3(distance to dot centre in cell units,
+//               centre.x, centre.y) so the caller samples the
+// density/colour field AT THE CELL CENTRE, not per pixel.
+fn screen_cell(p: vec2, cells: float, angle: float) -> vec3 {
+    let q = rotate(p, angle) * cells;
+    let id = vec2(floor(q.x), floor(q.y));
+    let local = q - id - vec2(0.5, 0.5);       // [-0.5, 0.5]
+    let centre = rotate((id + vec2(0.5, 0.5)) / cells, -angle);
+    return vec3(length(local), centre.x, centre.y);
+}
+
+fn dot_mask(dist: float, density: float, aa: float) -> float {
+    // Area-proportional radius (print-correct): density 1.0
+    // reaches the cell corner (r = 0.707) and dots merge solid;
+    // r = 0.5 is where neighbouring dots first touch.
+    let r = 0.7071 * sqrt(clamp(density, 0.0, 1.0));
+    return 1.0 - smoothstep(r - aa, r + aa, dist);
+}
+```
+
+Rules that make or break it:
+
+- **Sample the field at the cell centre.** Density (and any
+  per-dot colour) is evaluated at `centre`, never at the pixel:
+  per-pixel sampling smears dots into blobs at band boundaries,
+  centre sampling keeps every dot circular with one radius.
+- **One screen per ink, each at its own angle.** Classic print
+  angles (e.g. navy +15°, coral −15°, green 45°, yellow 0°,
+  in radians for `rotate`) interleave where bands overlap,
+  which is exactly the transition-zone look. Composite one
+  layer per ink, light to dark, `blend normal`, `alpha =
+  dot_mask(...)`. For an unrotated screen the builtins
+  `repeat_uv(p, cells)` / `repeat_id(p, cells)` do the cell
+  math directly; the hand-rolled form exists for the rotation.
+- **The `fract` trap:** `fract(x)` is `x - trunc(x)` (Rust
+  semantics), not GLSL `x - floor(x)`, so `fract(-0.2)` is
+  `-0.2`. Rotated/centred coordinates go negative — always
+  write `q - floor(q)`, never bare `fract(q)`, or half the
+  screen silently breaks (identically on every backend, so
+  parity checks will not catch it). Float `%` is `rem_euclid`
+  and is safe for wraps.
+- **Dot parameters:** expose the pitch and edge softness as
+  params, e.g. `param dot_rows: float = 44.0 range(8.0, 160.0);`
+  (rows of dots per image height) and `param dot_aa: float =
+  0.07;` (edge width in cell units). There is no resolution
+  builtin (only `aspect`), so `dot_aa` cannot be pixel-exact at
+  every render size: aim for roughly 1.2 px of edge
+  (`aa ≈ 1.2 / cell_px`; 44 rows at 720p ⇒ ~16 px cells ⇒
+  aa ≈ 0.07) and scale it by `720 / height` when exporting at
+  another size. Too small shimmers in motion and can split
+  cpu/gpu edge pixels; too large washes the dots out. Animation
+  export is single-sample, so this in-shader `smoothstep` edge
+  is the anti-aliasing — there is no supersampled sequence path.
+- **Jitter is static.** Slight per-dot irregularity sells the
+  print look: offset the centre / scale the radius by
+  `hash2(id, salt)`. Seed it by cell only, never by `time`, or
+  the print boils. Keep the screens, paper texture and `grain`
+  effect static too; only the sun/clouds/birds move.
+- At a hard density cliff (a horizon strip where dots merge to
+  solid) put a solid layer underneath; single-cell distance is
+  only exact while density is locally smooth.
+
+**Seamless loop authoring.** The loop period is not declared
+separately: it is `period = frames / fps` seconds from the
+`animation` declaration. A scene loops seamlessly when every
+moving element is periodic with that period:
+
+- Drive phase from `loop_time(time, period) / period` (in
+  `[0, 1)`) or `sin(2π · k · time / period)` with **integer**
+  `k` cycles per loop (flaps, sways, pulses). Non-integer cycles
+  jump at the seam.
+- `frame % k` only loops when `k` divides `frames`. A scene can
+  be time-periodic yet fail closure through raw `frame` use.
+- Wrapping motion (clouds, birds) must traverse exactly one
+  wrap width per period: `speed * period == wrap_width`, then
+  `x = (x0 + speed * loop_time(time, period)) % wrap - margin`.
+- A dwell at the wrap (e.g. the sun held below the horizon via
+  `keyframe` rise/set windows) hides velocity flips; a bare
+  `sin(π · phase)` reverses direction at the seam.
+- If you expose `param period`, keep it in sync by hand:
+  params cannot drive the literal `frames`/`fps` declaration,
+  so `--param period=6` on a 300-frame/30 fps scene breaks the
+  loop. `frames / fps` must equal `period` (or an integer
+  multiple of it).
+- **Frame `frames` ≡ frame 0, and is never encoded.** Export
+  renders the half-open range `0 .. frames-1`; the next
+  displayed frame after `frames-1` (at `period - 1/fps`) is
+  frame 0 again, one uniform `1/fps` step across the seam.
+  Encoding frame `frames` as well would show the same image
+  for two frame durations — a visible hitch at every loop.
+  `export-video` (below) renders frame `frames` in memory only
+  to verify closure and warns if it differs from frame 0.
+
+**Video export (`export-video`).** Renders the declared
+animation and encodes an H.264 MP4 (libx264, yuv420p, High
+profile, BT.709 tags, faststart, no audio track), piping raw
+frames to an external `ffmpeg` — PrismForge does not bundle
+ffmpeg and adds no video dependency. Status: this command and
+`examples/halftone-sunrise.pf` are on the `blood-port` branch,
+unverified until CI, and not in a release yet.
+
+```bash
+prismforge export-video examples/halftone-sunrise.pf -o sunrise.mp4
+```
+
+| Flag | Meaning |
+|---|---|
+| `-o, --output FILE` | output MP4 (default: `<input-stem>.mp4` beside the input) |
+| `--fps F` | sampling + encode rate (default: declared fps, else 30; `(0, 240]`, fractional allowed) |
+| `--frames N` | frames to encode, `0 .. N-1` (default: declared frames; `1..=100000`) |
+| `--duration SECONDS` | alternative to `--frames`; `N = round(duration * fps)`, effective duration printed |
+| `--resolution WxH` | render size (default: scene resolution; width and height must both be even for yuv420p — odd sizes error with the fix, never silently crop/pad) |
+| `--crf 0..51` | x264 quality, lower = better/larger (default 18; halftone dot fields smear at x264's usual 23) |
+| `--preset NAME` | x264 speed/size preset `ultrafast`..`veryslow` (default `medium`) |
+| `--backend cpu\|gpu\|jit\|auto` | render backend (default `cpu`, same as `run`) |
+| `--param k=v` | parameter override, repeatable (same enforcement as `run`; error on `.pfc`) |
+| `--ffmpeg PATH` | ffmpeg binary (default: `$PRISMFORGE_FFMPEG`, else `PATH` lookup) |
+| `--keep-frames DIR` | also write `frame-{frame:04}.png` per encoded frame (debugging/contact sheets) |
+| `--overwrite` | replace an existing output (refused without it, before any rendering) |
+
+`export_video` is accepted as an alias. Validation happens
+before frame 0 renders: `--frames` and `--duration` are
+mutually exclusive; a scene with no `animation` declaration
+and no `--frames`/`--duration` is an error (the loop length is
+never guessed); overriding `--fps`/`--frames` changes the
+period and is called out in the printed effective spec
+(`N frames @ F fps = T s loop, WxH, crf …, preset …, backend
+…`). A compiled `.pfc` (v4) is a valid input. After encoding,
+frame `N` is rendered in memory and diffed against frame 0;
+the summary prints the loop-closure metric and warns (without
+failing the export) when the scene is not periodic at
+`T = N / F`. Output is written atomically (temp sibling +
+rename), so a failed export never leaves a plausible MP4.
+
+ffmpeg must be installed separately, in a build with
+`libx264`; both are checked before rendering, and a missing
+binary or codec is an explicit error, never a silent fallback
+codec. Install hints: `apt install ffmpeg` (Debian/Ubuntu),
+`brew install ffmpeg` (macOS), `winget install ffmpeg`
+(Windows); or point `--ffmpeg` / `$PRISMFORGE_FFMPEG` at a
+specific binary. `prismforge doctor` reports the detected
+ffmpeg and libx264 status.
+
+Without `export-video` (or to use your own encoder settings),
+export the frames and assemble them manually — note
+`-start_number 0` and that the sequence is exactly frames
+`0 .. N-1`, with no duplicate closing frame:
+
+```bash
+prismforge run examples/halftone-sunrise.pf --frames 0..48 \
+    -o 'frames/frame-{frame:04}.png' --overwrite
+ffmpeg -framerate 24 -start_number 0 -i frames/frame-%04d.png -an \
+    -vf scale=in_range=pc:out_range=tv:out_color_matrix=bt709 \
+    -c:v libx264 -pix_fmt yuv420p -profile:v high \
+    -crf 18 -preset medium \
+    -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
+    -movflags +faststart sunrise.mp4
+```
+
+(Use your scene's declared fps/frame count; the `scale` filter
+and BT.709 tags matter — without them ffmpeg assumes BT.601
+limited range for RGB input and colours shift.)
+
 Calls are type-checked against centralized builtin signatures: argument types, counts and names must match (`sin(uv)` and `clamp(x: 0.5, min: 0.0)` are compile errors with the expected signature in the message). Named arguments are validated and reordered for builtins, palette sampling and your own functions — `clamp(max: 1.0, x: v, min: 0.0)`, `gradient(t: 0.5, palette: ramp)` — and duplicates or unknown names are rejected. Parameter overrides are enforced everywhere (CLI `--param`, Studio, playground): unknown names, wrong types, non-finite values and out-of-range values fail with a clear error instead of being silently accepted; color params take `#RRGGBB`, vec2/vec3 take `x,y` / `x,y,z`, bool takes `true`/`false`. `--param` with a `.pfc` file is an error (parameters are baked into bytecode). Lexer and parser errors are reported together (up to 10) instead of stopping at the first.
 
 ### 6. Textures
@@ -557,7 +736,8 @@ Install: release binaries (Linux x86_64, SHA256SUMS) or
 
 CLI: list/palettes/info, render/preview/benchmark, batch/resume/random,
 validate/metadata/contact-sheet/compare, check/compile (--format v3|v4,
-default v4)/convert/run, ir/tokens/
+default v4)/convert/run/export-video (animation to MP4 via external
+ffmpeg; blood-port branch, not yet released), ir/tokens/
 ast/disassemble/inspect/params, explain/fmt/lint/debug, profile/bench/
 optimize-report (per-pass O0-O3 statistics; O1 fold/simplify/copy-prop,
 O2 + SCCP/CSE/CFG-DCE/unreachable, O3 + loop unroll/register compaction;
@@ -586,8 +766,8 @@ the rest share the VM implementation via host calls.
 FAQ: not AI generation — deterministic mathematics; renders are yours
 to sell (MIT engine); use centered_uv for geometry; reproduce with
 same source + seed + params; full spec in docs/language-reference.md,
-docs/grammar.ebnf, docs/bytecode-specification.md; 54 examples in
-examples/.
+docs/grammar.ebnf, docs/bytecode-specification.md; 65 examples in
+examples/ (including the animated halftone-sunrise loop).
 
 ## Live MCP control (AI agents)
 

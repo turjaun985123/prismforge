@@ -32,7 +32,7 @@ prismforge/
 │   ├── language.md           <- PrismScript full working reference
 │   ├── generators.md         <- all 100 design IDs by category
 │   ├── palettes.md           <- all 50 palette names
-│   ├── examples-index.md     <- 54 example programs grouped by feature
+│   ├── examples-index.md     <- 65 example programs grouped by feature
 │   ├── workflows.md          <- which tool for which job
 │   ├── mcp.md                <- LIVE MCP control: transports, 31 tools, security
 │   └── repo-development.md   <- CI map, laws, adding features
@@ -142,6 +142,7 @@ scene "First Image" {
 prismforge check art.pf
 prismforge compile art.pf -o art.pfc        # -O0..-O3 optimizer
 prismforge run art.pf [--param scale=6.0] [--backend cpu|gpu|jit|auto]
+prismforge export-video art.pf -o art.mp4  # animation -> MP4 via external ffmpeg (blood-port, unreleased)
 prismforge render art.pfc                   # bytecode, no source needed
 prismforge ir art.pf [--optimized]
 prismforge tokens|ast|disassemble|inspect|params art.pf
@@ -158,7 +159,7 @@ prismforge lsp                              # stdio language server
 prismforge serve --port 7878                # gallery / + Studio /studio
 ```
 
-54 working examples in `examples/*.pf` — read them before writing new
+65 working examples in `examples/*.pf` — read them before writing new
 programs; they cover every feature and all render in CI.
 
 #### Language essentials
@@ -221,6 +222,49 @@ programs; they cover every feature and all render in CI.
   (lexer/parser/decoder/verifier/imports, JSON counts, ci-fuzz).
   Playground/
   Studio frame slider. Example `examples/animation.pf`.
+  Seamless loops: period = frames/fps; phase from
+  loop_time(time, period)/period, integer cycles/loop for
+  sin motion, frame % k only if k | frames, wraps traverse
+  exactly one wrap width/period, param period kept in sync
+  by hand (params cannot drive frames/fps). Export is frames
+  0..N-1 half-open; frame N ≡ frame 0 and is NEVER encoded
+  (duplicate closing frame = double-dwell hitch).
+  Video: `export-video file.pf|file.pfc` (alias export_video)
+  -> H.264 MP4 via external ffmpeg+libx264 (not bundled;
+  apt/brew/winget install ffmpeg, or --ffmpeg/$PRISMFORGE_FFMPEG;
+  checked before rendering, no silent codec fallback). Flags:
+  -o (default <stem>.mp4), --fps (declared else 30, (0,240]),
+  --frames (declared; 1..=100000) XOR --duration (N=round(D*F)),
+  --resolution WxH (scene default; both even or error),
+  --crf 0..51 (18), --preset (medium), --backend (cpu),
+  --param k=v (error on .pfc), --ffmpeg PATH, --keep-frames DIR,
+  --overwrite. No animation decl + no --frames/--duration =
+  error (never guess loop length). Post-encode loop-closure
+  check: frame N rendered in memory, diffed vs frame 0,
+  warned not failed. Manual: run --frames 0..N to PNGs +
+  ffmpeg -framerate F -start_number 0 -i frame-%04d.png
+  (BT.709 scale filter + tags; see docs/guide.md).
+  Status: export-video + halftone-sunrise on blood-port
+  branch, unverified until CI, not in a release yet.
+- Halftone (print dots): no builtin; user fn over
+  rotate/floor/length/smoothstep/hash2, cpu/gpu/jit identical.
+  Aspect-correct p=vec2(uv.x*aspect, uv.y); rotate by per-ink
+  angle (navy +15°, coral -15°, green 45°, yellow 0°), scale
+  by cells (dot rows/height), sample density/colour AT CELL
+  CENTRE rotate((floor(q)+0.5)/cells, -angle) — per-pixel
+  sampling smears dots at band edges. Radius area-proportional
+  r=0.7071*sqrt(clamp(density,0,1)) cell units (0.5 touch,
+  0.707 merged), mask=1-smoothstep(r-aa, r+aa, dist); one
+  layer/ink light->dark, blend normal. Unrotated: repeat_uv/
+  repeat_id. TRAP: fract(x)=x-trunc(x), NOT x-floor(x) —
+  rotated coords go negative, always q-floor(q) (float % is
+  rem_euclid, safe). No resolution builtin (aspect only): aa
+  is a param tied to height (~1.2px edge; 0.07 @44 rows/720p,
+  scale 720/height), sole AA on single-sample animation path.
+  hash2 jitter seeded by cell, never time (print must not
+  boil); screens/paper/grain static. Example
+  `examples/halftone-sunrise.pf` (seamless sunrise loop;
+  top-level example, not generator pack).
 - Textures: `texture name { path "assets/x.png"; | procedural
   checker|gradient|noise; size/cells/seed/color_a/color_b;
   color_space srgb|linear; filter nearest|linear; wrap

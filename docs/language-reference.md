@@ -218,11 +218,83 @@ or color/vector), `pulse(t)` (0..1, period 1s),
 `run file.pf --frame N`, `run file.pf --frames START..END`
 (half-open; pattern from `-o 'frames/frame-{frame:04}.png'` or
 the declared export_sequence), and plain `run file.pf` renders
-the declared sequence. Animation cannot be exported to `.pfc`
-v3 yet: `compile`/`build` error clearly and `compile-dir`
-reports it skipped (bytecode v4 will carry it); render from
-the `.pf` source. Playground and Studio have a frame slider.
+the declared sequence. Animation exports to `.pfc` v4 (the
+default `compile` format, feature-flagged in the header);
+`--format v3` and `convert --to v3` error clearly instead of
+dropping it. Playground and Studio have a frame slider.
 See `examples/animation.pf`.
+
+Halftone screens: no builtin — a dot screen is a user function
+over `rotate`/`floor`/`length`/`smoothstep`/`hash2`, identical
+on cpu/gpu/jit. Work in aspect-correct coordinates
+(`vec2(uv.x * aspect, uv.y)`), rotate by the ink's screen
+angle, scale by the dot pitch (`cells` = rows per image
+height), and sample the density/colour field **at the cell
+centre** (`rotate((floor(q) + 0.5) / cells, -angle)`), never
+per pixel, so dots stay circular with one radius per dot.
+Radius is area-proportional, `r = 0.7071 * sqrt(clamp(density,
+0, 1))` in cell units (0.5 = dots touch, 0.707 = merged
+solid), edged with `1 - smoothstep(r - aa, r + aa, dist)`.
+One layer per ink at its own angle (e.g. navy +15°, coral
+−15°, green 45°, yellow 0°), light to dark, `blend normal`,
+alpha = dot mask; unrotated screens can use
+`repeat_uv`/`repeat_id` directly. Traps: `fract(x)` is
+`x - trunc(x)`, not `x - floor(x)` — rotated coordinates go
+negative, so write `q - floor(q)` (float `%` is `rem_euclid`
+and safe); there is no resolution builtin (only `aspect`), so
+the edge width `aa` is a param tied to render height
+(~1.2 px of edge, e.g. aa ≈ 0.07 at 44 rows/720p, scaled by
+`720 / height`) and is the only anti-aliasing on the
+single-sample animation path; per-dot `hash2` jitter must be
+seeded by cell, not time, or the print boils. Worked example:
+`examples/halftone-sunrise.pf` (per-ink screens over cream
+paper, solid silhouettes, seamless sunrise/sunset loop; a
+top-level example, not a generator-pack design).
+
+Seamless loops: the period is `period = frames / fps` from
+the declaration. Every moving element must be periodic with
+it: phase from `loop_time(time, period) / period`, integer
+cycles per loop for `sin(2π · k · time / period)` motion,
+`frame % k` only when `k` divides `frames`, wrapping motion
+traversing exactly one wrap width per period
+(`speed * period == wrap_width`). A `param period` must be
+kept in sync by hand — params cannot drive the literal
+`frames`/`fps`. Export renders frames `0 .. frames-1`
+(half-open); frame `frames` ≡ frame 0 for a periodic scene
+and is never encoded (a duplicate closing frame would dwell
+for two frame durations at every loop).
+
+Video export: `prismforge export-video file.pf|file.pfc`
+(alias `export_video`) renders frames `0 .. N-1` and encodes
+H.264 MP4 (libx264, yuv420p, High profile, BT.709, faststart,
+no audio) by piping raw frames to an external `ffmpeg` —
+not bundled, no new dependency; a build with `libx264` is
+required and checked before rendering (`apt install ffmpeg` /
+`brew install ffmpeg` / `winget install ffmpeg`, or
+`--ffmpeg PATH` / `$PRISMFORGE_FFMPEG`). Flags: `-o/--output`
+(default `<input-stem>.mp4` beside the input), `--fps`
+(default declared, else 30; `(0, 240]`), `--frames` (default
+declared; `1..=100000`), `--duration` (alternative;
+`N = round(duration * fps)`), `--resolution WxH` (default
+scene; both dimensions even, odd errors), `--crf 0..51`
+(default 18), `--preset` (x264 preset, default `medium`),
+`--backend cpu|gpu|jit|auto` (default `cpu`), `--param k=v`
+(repeatable; error on `.pfc`), `--ffmpeg PATH`,
+`--keep-frames DIR` (also write `frame-{frame:04}.png` per
+frame), `--overwrite`. `--frames`/`--duration` are mutually
+exclusive; no `animation` declaration and no
+`--frames`/`--duration` is an error (loop length never
+guessed). After encoding, frame `N` is rendered in memory,
+diffed against frame 0, and non-closure is warned about, not
+failed. Manual equivalent: `run file.pf --frames 0..N -o
+'frames/frame-{frame:04}.png'` then `ffmpeg -framerate F
+-start_number 0 -i frames/frame-%04d.png -an -vf
+scale=in_range=pc:out_range=tv:out_color_matrix=bt709 -c:v
+libx264 -pix_fmt yuv420p -profile:v high -crf 18 -preset
+medium -colorspace bt709 -color_primaries bt709 -color_trc
+bt709 -movflags +faststart out.mp4`. Status: `export-video`
+and `examples/halftone-sunrise.pf` are on the `blood-port`
+branch, unverified until CI, not in a release yet.
 
 ## Standard library (all typed, CPU + most on GPU)
 Every builtin has a centralized signature (parameter names/types,
@@ -326,7 +398,10 @@ source order after compositing.
 ## Commands
 check, compile (-O0..-O3), run (--param, --backend cpu|gpu|jit|auto;
 --param overrides are enforced against declared type/range/finite
-and rejected for .pfc inputs, duplicate --param is an error),
+and rejected for .pfc inputs, duplicate --param is an error;
+--frame N / --frames A..B for animation), export-video
+(animation to MP4 via external ffmpeg; blood-port branch, not
+yet released — see Animation above),
 render (.pf/.pfc), ir [--optimized] [-O0..-O3], optimize-report
 [-O0..-O3] (per-pass stats: O1 copy-prop/fold/simplify/branch-simplify,
 O2 + SCCP/unreachable/CSE/CFG-DCE incl. texture programs, O3 + small

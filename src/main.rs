@@ -76,6 +76,50 @@ enum Command {
         #[arg(long)]
         frames: Option<String>,
     },
+    /// Export an animation as a looping MP4 (H.264 via external
+    /// ffmpeg; frames 0..N encoded, frame N only loop-checked)
+    #[command(visible_alias = "export_video")]
+    ExportVideo {
+        file: PathBuf,
+        /// Output MP4 (default: <input-stem>.mp4 beside the input)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Frames per second (default: declared animation fps, else 30)
+        #[arg(long)]
+        fps: Option<f32>,
+        /// Frames to encode, 0..N (default: declared animation
+        /// frames; required when the scene declares no animation)
+        #[arg(long, conflicts_with = "duration")]
+        frames: Option<u32>,
+        /// Loop duration in seconds; frames = round(duration * fps)
+        #[arg(long)]
+        duration: Option<f64>,
+        /// Resolution WxH or preset; width and height must be
+        /// even (yuv420p chroma subsampling)
+        #[arg(long)]
+        resolution: Option<String>,
+        /// x264 quality 0..=51, lower is better
+        #[arg(long, default_value_t = 18)]
+        crf: u8,
+        /// x264 preset: ultrafast..placebo
+        #[arg(long, default_value = "medium")]
+        preset: String,
+        /// Execution backend: cpu, gpu, jit (native code; trusted local programs only) or auto
+        #[arg(long, default_value = "cpu")]
+        backend: String,
+        /// Parameter override, e.g. --param scale=6.0
+        #[arg(long = "param")]
+        params: Vec<String>,
+        /// Path to ffmpeg (default: $PRISMFORGE_FFMPEG, else PATH)
+        #[arg(long)]
+        ffmpeg: Option<PathBuf>,
+        /// Also write frame-{frame:04}.png for every encoded
+        /// frame into this directory (extra PNG encode per frame)
+        #[arg(long)]
+        keep_frames: Option<PathBuf>,
+        #[arg(long)]
+        overwrite: bool,
+    },
     /// Print typed IR for a PrismScript .pf program
     Ir {
         file: PathBuf,
@@ -583,6 +627,35 @@ fn main() -> Result<()> {
             frame,
             frames.as_deref(),
         ),
+        Command::ExportVideo {
+            file,
+            output,
+            fps,
+            frames,
+            duration,
+            resolution,
+            crf,
+            preset,
+            backend,
+            params,
+            ffmpeg,
+            keep_frames,
+            overwrite,
+        } => script_export_video(
+            &file,
+            output.as_deref(),
+            fps,
+            frames,
+            duration,
+            resolution.as_deref(),
+            crf,
+            &preset,
+            &backend,
+            &params,
+            ffmpeg.as_deref(),
+            keep_frames.as_deref(),
+            overwrite,
+        ),
         Command::Ir {
             file,
             optimized,
@@ -783,6 +856,7 @@ fn doctor() -> Result<()> {
     );
     println!("Backend:         cpu (GPU arrives in a later phase)");
     println!("Formats:         jpg, png");
+    println!("{}", prismforge::video::ffmpeg_status_line());
     println!("Status:          OK");
     Ok(())
 }
@@ -2153,6 +2227,200 @@ fn save_framebuffer(
     export::save_image(fb, out, format, 95, overwrite)
 }
 
+/// Load a .pf (compiled with `--param` overrides) or .pfc
+/// (parameters baked in, so overrides are an honest error).
+fn load_program_with_params(
+    file: &std::path::Path,
+    params: &[String],
+) -> Result<prismforge::script::Program> {
+    let overrides = parse_param_overrides(params)?;
+    if file.extension().is_some_and(|e| e == "pfc") {
+        if !overrides.is_empty() {
+            anyhow::bail!(
+                "--param overrides need the .pf source (parameters are baked into .pfc bytecode); recompile from source with the new values"
+            );
+        }
+        prismforge::script::decode(&std::fs::read(file)?)
+    } else {
+        compile_script(file, &overrides)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn script_export_video(
+    file: &std::path::Path,
+    output: Option<&std::path::Path>,
+    fps: Option<f32>,
+    frames: Option<u32>,
+    duration: Option<f64>,
+    resolution: Option<&str>,
+    crf: u8,
+    preset: &str,
+    backend: &str,
+    params: &[String],
+    ffmpeg: Option<&std::path::Path>,
+    keep_frames: Option<&std::path::Path>,
+    overwrite: bool,
+) -> Result<()> {
+    // Every check that can fail runs before frame 0 renders:
+    // backend name, spec resolution (fps/frames/duration, even
+    // dimensions, crf/preset), output existence, kept-frame
+    // existence, then ffmpeg discovery + libx264 verification.
+    match backend {
+        "cpu" | "auto" => {}
+        "gpu" if cfg!(feature = "gpu") => {}
+        "gpu" => anyhow::bail!("GPU support not compiled in; rebuild with --features gpu"),
+        "jit" if cfg!(feature = "jit") => {}
+        "jit" => anyhow::bail!("JIT support not compiled in; rebuild with --features jit"),
+        other => anyhow::bail!("unknown backend '{other}' (cpu|gpu|jit|auto)"),
+    }
+    let mut program = load_program_with_params(file, params)?;
+    let resolution = match resolution {
+        Some(spec) => Some(parse_resolution(spec)?),
+        None => None,
+    };
+    let declared = program.animation;
+    let resolved = prismforge::video::VideoRequest {
+        declared,
+        scene_width: program.width,
+        scene_height: program.height,
+        fps,
+        frames,
+        duration,
+        resolution,
+        crf,
+        preset: preset.to_string(),
+        title: Some(program.name.clone()),
+    }
+    .resolve()?;
+    let spec = resolved.spec;
+    let output = output
+        .map(|path| path.to_path_buf())
+        .unwrap_or_else(|| prismforge::video::default_output_path(file));
+    if output.exists() && !overwrite {
+        anyhow::bail!(
+            "{} already exists (pass --overwrite to replace it)",
+            output.display()
+        );
+    }
+    if let Some(dir) = keep_frames
+        && !overwrite
+    {
+        for frame in spec.frame_range() {
+            let kept = dir.join(prismforge::script::format_sequence_path(
+                "frame-{frame:04}.png",
+                frame,
+            ));
+            if kept.exists() {
+                anyhow::bail!(
+                    "{} already exists (pass --overwrite to replace it)",
+                    kept.display()
+                );
+            }
+        }
+    }
+    let fallback = prismforge::video::frames_fallback_command(file, spec.frames);
+    let ffmpeg = prismforge::video::probe_ffmpeg(ffmpeg, Some(&fallback))?;
+    // One consistent spec for every backend and for frame_time:
+    // time = frame / fps exactly, frames 0..N encoded.
+    program.animation = Some(prismforge::script::AnimationSpec {
+        fps: spec.fps,
+        frames: spec.frames,
+    });
+    program.width = spec.width;
+    program.height = spec.height;
+    println!(
+        "export-video: {} frames @ {} fps = {:.3}s loop, {}x{}, crf {}, preset {}, \
+         backend {} -> {}",
+        spec.frames,
+        prismforge::video::format_fps(spec.fps),
+        spec.duration_seconds(),
+        spec.width,
+        spec.height,
+        spec.crf,
+        spec.preset,
+        backend,
+        output.display()
+    );
+    if resolved.period_changed
+        && let Some(declared) = declared
+    {
+        println!(
+            "note: overrides change the declared animation ({} frames @ {} fps); \
+             loop period changed, loop closure below will judge the result",
+            declared.frames,
+            prismforge::video::format_fps(declared.fps)
+        );
+    }
+    if let Some(requested) = resolved.requested_duration
+        && (requested - spec.duration_seconds()).abs() > 1e-9
+    {
+        println!(
+            "note: --duration {requested}s quantizes to {} frames = {:.3}s at {} fps",
+            spec.frames,
+            spec.duration_seconds(),
+            prismforge::video::format_fps(spec.fps)
+        );
+    }
+    println!("ffmpeg: {} ({})", ffmpeg.version, ffmpeg.path.display());
+    let total_frames = spec.frames;
+    let report = prismforge::video::export_video(
+        &ffmpeg,
+        &spec,
+        &output,
+        overwrite,
+        |frame| render_backend_frame(&program, backend, frame),
+        |frame, framebuffer| {
+            let done = frame + 1;
+            if total_frames >= 4 && done < total_frames && done * 4 % total_frames == 0 {
+                println!(
+                    "  {done}/{total_frames} frames ({:.0}%)",
+                    f64::from(done) * 100.0 / f64::from(total_frames)
+                );
+            }
+            if let Some(dir) = keep_frames {
+                let kept = dir.join(prismforge::script::format_sequence_path(
+                    "frame-{frame:04}.png",
+                    frame,
+                ));
+                save_framebuffer(framebuffer, &kept, overwrite)?;
+            }
+            Ok(())
+        },
+    )?;
+    println!(
+        "wrote {} ({} bytes) in {} ms",
+        report.output.display(),
+        report.bytes,
+        report.elapsed_ms
+    );
+    if let Some(dir) = keep_frames {
+        println!("kept {} frame(s) in {}", report.frames_written, dir.display());
+    }
+    let closure = report.loop_closure;
+    if closure.is_seamless() {
+        println!(
+            "loop closure: frame {} vs frame 0 mean|Δ|={:.3} max|Δ|={} (seamless)",
+            spec.frames, closure.mean_abs_diff, closure.max_abs_diff
+        );
+    } else {
+        println!(
+            "loop closure: frame {} vs frame 0 mean|Δ|={:.3} max|Δ|={}",
+            spec.frames, closure.mean_abs_diff, closure.max_abs_diff
+        );
+        eprintln!(
+            "warning: scene is not periodic at T={:.3}s ({} frames @ {} fps); the loop \
+             will jump at the seam. Usual causes: loop_time period != T, non-integer \
+             pulse/sin cycles over T, or frame % k where k does not divide {}",
+            spec.duration_seconds(),
+            spec.frames,
+            prismforge::video::format_fps(spec.fps),
+            spec.frames
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn script_run_backend(
     file: &std::path::Path,
@@ -2163,17 +2431,7 @@ fn script_run_backend(
     frame: Option<u32>,
     frames: Option<&str>,
 ) -> Result<()> {
-    let overrides = parse_param_overrides(params)?;
-    let program = if file.extension().is_some_and(|e| e == "pfc") {
-        if !overrides.is_empty() {
-            anyhow::bail!(
-                "--param overrides need the .pf source (parameters are baked into .pfc bytecode); recompile from source with the new values"
-            );
-        }
-        prismforge::script::decode(&std::fs::read(file)?)?
-    } else {
-        compile_script(file, &overrides)?
-    };
+    let program = load_program_with_params(file, params)?;
     if frame.is_some() && frames.is_some() {
         anyhow::bail!("--frame and --frames are mutually exclusive");
     }

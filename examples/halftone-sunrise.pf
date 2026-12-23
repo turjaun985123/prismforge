@@ -1,0 +1,445 @@
+// Halftone Sunrise — a risograph-style print that rises and sets.
+//
+// Cream paper, per-ink halftone screens (navy sky, coral band, green
+// band, navy hills, green field), solid pine silhouettes, an orange
+// dot-textured sun with yellow dot rays, drifting cream clouds, birds
+// and reed silhouettes. The sun dwells below the horizon, rises, holds,
+// sets, and dwells again, so the loop wraps seamlessly.
+//
+// Render the declared sequence (48 frames at 24 fps = one 2 s loop):
+//   prismforge run examples/halftone-sunrise.pf --overwrite
+// One frame (frame 24 is the peak-sun "money frame"):
+//   prismforge run examples/halftone-sunrise.pf --frame 24 -o peak.png
+// Assemble a GIF/MP4 from the PNG sequence externally (ffmpeg); the
+// engine exports stills only. Render from this .pf source: animation
+// is not carried by .pfc v3.
+//
+// Loop contract: every moving part is an integer number of cycles of
+// `period`, so frame 48 is identical to frame 0 by construction.
+// `period` must stay in sync with the literal animation declaration
+// (frames / fps = 48 / 24 = 2.0 s) or an integer multiple of it;
+// params cannot rewrite the declared frame count. Likewise keep
+// `sun_speed` an integer (sun cycles per loop) to preserve the seam.
+//
+// Dot anti-aliasing is done in-shader with smoothstep because sequence
+// export is single-sample and there is no resolution builtin: `dot_aa`
+// is tuned for the declared 640x360 (cell ~12 px, aa ~1 px). If you
+// render at another height, scale dot_aa by 360 / height.
+
+param dot_rows: float = 30.0 range(10.0, 90.0);   // halftone rows over image height
+param dot_aa: float = 0.09 range(0.01, 0.25);     // dot edge softness, cell units
+param period: float = 2.0 range(0.5, 30.0);       // loop length, seconds (= frames/fps)
+param sun_speed: float = 1.0 range(1.0, 4.0);     // sun cycles per loop; keep integer
+param sun_x: float = 0.62 range(0.1, 0.9);        // sun centre, fraction of width
+param jitter: float = 0.6 range(0.0, 1.0);        // hand-printed dot irregularity
+
+// Print inks. Palette-ish params so the whole poster can be re-inked
+// from the CLI, e.g. --param ink_navy=#1D2A4A. Derived tones (deep
+// navy, sun red, cloud cream) are mixed from these in the layers.
+param paper: color = #F5E9CD;
+param ink_navy: color = #343A63;
+param ink_coral: color = #F26D5B;
+param ink_green: color = #2E9E7B;
+param ink_sun: color = #F59A23;
+param ink_ray: color = #F2C230;
+
+const TAU: float = 6.2831853;
+const HORIZON: float = 0.62;    // horizon line, fraction of height
+const SUN_R: float = 0.185;     // sun radius, fraction of height
+
+// Loop phase in [0, 1). loop_time wraps exactly, so phase at
+// time == period equals phase at time == 0 on every backend.
+fn loop_phase() -> float {
+    return loop_time(time, period) / period;
+}
+
+// Sun height in [0, 1]: dwell below the horizon across the wrap
+// (phase 0.95..1.05), rise 0.05..0.42, hold, set 0.58..0.95.
+// min(rise, fall) is flat at the wrap, so the seam has no velocity
+// flip. Every light cue (sky density, rays, birds) keys off this
+// same value so light and sun can never disagree.
+fn sun_height() -> float {
+    let ph = loop_time(time * sun_speed, period) / period;
+    let rise = keyframe(ph, 0.05, 0.42, 0.0, 1.0);
+    let fall = keyframe(ph, 0.58, 0.95, 1.0, 0.0);
+    return min(rise, fall);
+}
+
+// Sun centre in aspect-correct space (p = vec2(uv.x * aspect, uv.y),
+// y down, 1 unit = image height). At height 0 the disc sits mostly
+// behind the hills with a dawn sliver showing; at height 1 it clears
+// the horizon. Travel is 0.38 of the height (~137 px at 360p).
+fn sun_center(h: float) -> vec2 {
+    return vec2(sun_x * aspect, 0.76 - h * 0.38);
+}
+
+// One halftone screen: rotate p by the ink's screen angle, find the
+// dot cell with floor (never fract: fract is trunc-based here, so
+// fract(-0.2) == -0.2 and rotated/negative coordinates would break),
+// and return vec4(distance to dot centre in cell units, dot centre
+// in p space, cell hash). Callers sample density at the returned
+// centre, not at the pixel, so dots stay circular and per-dot
+// coloured like real print. Jitter is seeded by cell only, never by
+// time, so the print does not boil.
+fn screen(p: vec2, angle: float, salt: float) -> vec4 {
+    let q = rotate(p, angle) * dot_rows;
+    let id = vec2(floor(q.x), floor(q.y));
+    let h1 = hash2(id, salt);
+    let h2 = hash2(id, salt + 7919.0);
+    let offset = vec2(h1 - 0.5, h2 - 0.5) * jitter * 0.14;
+    let local = q - id - vec2(0.5, 0.5) - offset;
+    let centre = rotate((id + vec2(0.5, 0.5)) / dot_rows, -angle);
+    return vec4(length(local), centre.x, centre.y, h1);
+}
+
+// Density 0..1 to dot mask. Radius grows with sqrt(density) so ink
+// area is proportional to density (print-correct); at density 1 the
+// mask fades to solid so hills and the field bottom merge fully
+// instead of leaving cream diamonds. The smoothstep(0, 0.02) guard
+// stops a half-strength pin-dot appearing at density 0.
+fn dot_mask(dist: float, density: float, hash: float) -> float {
+    let d = clamp(density, 0.0, 1.0);
+    let r = 0.75 * sqrt(d) * (1.0 + (hash - 0.5) * 0.18 * jitter);
+    let mask = 1.0 - smoothstep(r - dot_aa, r + dot_aa, dist);
+    mask = max(mask, smoothstep(0.85, 1.0, d));
+    return mask * smoothstep(0.0, 0.02, d);
+}
+
+// Soft horizontal band weight: 1 between lo and hi, feathered edges.
+fn band(v: float, lo: float, hi: float, feather: float) -> float {
+    return smoothstep(lo - feather, lo + feather, v)
+        * (1.0 - smoothstep(hi - feather, hi + feather, v));
+}
+
+// Rolling hill profile (y of the ridge at aspect-space x).
+fn ridge_y(x: float) -> float {
+    return 0.585 + 0.028 * sin(x * 2.3 + 0.8)
+        + 0.07 * (fbm(vec2(x * 1.4, 7.3), 4.0, 13579.0) - 0.5);
+}
+
+// Solid pine silhouette: three triangle tiers over a trunk.
+// base is the ground point, h the tree height (aspect-space units).
+fn pine(p: vec2, base: vec2, h: float) -> float {
+    var d = sd_box(p - vec2(base.x, base.y - h * 0.06), vec2(h * 0.035, h * 0.07));
+    for tier in 0..3 {
+        let t = float(tier);
+        let apex_y = base.y - h + t * h * 0.24;
+        let foot_y = base.y - h * 0.16 - t * h * 0.02;
+        let half_w = h * (0.30 - t * 0.075);
+        d = min(d, sd_triangle(
+            p,
+            vec2(base.x, apex_y),
+            vec2(base.x - half_w, foot_y),
+            vec2(base.x + half_w, foot_y),
+        ));
+    }
+    return d;
+}
+
+// Puffy cloud: rounded slab smooth-unioned with two elliptical puffs
+// (no ellipse SDF exists, so scale p before sd_circle).
+fn cloud_d(p: vec2, c: vec2, s: float) -> float {
+    let q = (p - c) / s;
+    var d = sd_rounded_box(q, vec2(0.17, 0.045), 0.04);
+    d = sdf_smooth_union(
+        d,
+        sd_circle(vec2(q.x + 0.075, (q.y + 0.035) * 1.9), 0.08),
+        0.035,
+    );
+    d = sdf_smooth_union(
+        d,
+        sd_circle(vec2(q.x - 0.085, (q.y + 0.025) * 2.1), 0.065),
+        0.035,
+    );
+    return d * s;
+}
+
+scene "halftone-sunrise" {
+    resolution 640 x 360;
+    seed 202612;
+    background #F5E9CD;
+    animation { fps 24; frames 48; }
+    export_sequence "frames/halftone-sunrise-{frame:04}.png";
+
+    // Layers composite back-to-front in declaration order, all with
+    // the default normal blend: print order, light inks first.
+
+    // 1. Paper: cream with static low/high frequency mottling.
+    layer paper {
+        let p = vec2(uv.x * aspect, uv.y);
+        let mottle = fbm(p * 3.0, 5.0, 4242.0);
+        let fibre = noise(p * 160.0, 777.0);
+        color = paper * (0.96 + 0.06 * mottle + 0.03 * fibre);
+        alpha = 1.0;
+    }
+
+    // 2. Navy sky screen (+15 deg): dense at the top, thinning down
+    //    into the coral band; denser while the sun is down, and
+    //    cleared a little around the risen sun.
+    layer sky_navy {
+        let p = vec2(uv.x * aspect, uv.y);
+        let h = sun_height();
+        let s = screen(p, 0.26, 101.0);
+        let centre = vec2(s.y, s.z);
+        var density = 0.78 * pow(smoothstep(0.34, 0.0, centre.y), 1.6);
+        density *= 0.80 + 0.35 * (1.0 - h);
+        density *= 1.0 - 0.55 * h * smoothstep(0.55, 0.20, length(centre - sun_center(h)));
+        color = ink_navy;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 3. Coral band screen (-15 deg), strongest near the sun's column.
+    layer coral_band {
+        let p = vec2(uv.x * aspect, uv.y);
+        let h = sun_height();
+        let s = screen(p, -0.26, 202.0);
+        let du = s.y / aspect - sun_x;
+        var density = band(s.z, 0.26, 0.44, 0.09) * 0.55;
+        density *= 0.72 + 0.45 * exp(-du * du / 0.09);
+        density *= 0.70 + 0.50 * h;
+        color = ink_coral;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 4. Green band screen (45 deg). Overlapping the coral screen at
+    //    a different angle gives the interleaved transition zone.
+    layer green_band {
+        let p = vec2(uv.x * aspect, uv.y);
+        let h = sun_height();
+        let s = screen(p, 0.78, 303.0);
+        var density = band(s.z, 0.40, 0.55, 0.08) * 0.60;
+        density *= 0.70 + 0.45 * h;
+        color = ink_green;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 5. Far hills: a paler navy-green screen behind the main ridge.
+    layer hills_far {
+        let p = vec2(uv.x * aspect, uv.y);
+        let s = screen(p, -0.78, 404.0);
+        let density = smoothstep(ridge_y(s.y + 2.7) - 0.065, ridge_y(s.y + 2.7) + 0.04, s.z) * 0.42;
+        color = mix(ink_navy, ink_green, 0.35);
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 6. Yellow dot rays: annulus screen around the sun, modulated
+    //    into 24 spokes, fading in as the sun climbs. Behind the
+    //    hills and field so the horizon occludes the lower rays.
+    layer sun_rays {
+        let p = vec2(uv.x * aspect, uv.y);
+        let h = sun_height();
+        let c = sun_center(h);
+        let s = screen(p, 0.0, 505.0);
+        let rel = vec2(s.y, s.z) - c;
+        let d = length(rel);
+        let annulus = smoothstep(SUN_R + 0.30, SUN_R + 0.02, d) * step(SUN_R * 0.98, d);
+        let spoke = smoothstep(0.10, 0.50, abs(sin(atan2(rel.y, rel.x) * 12.0)));
+        let density = annulus * (0.25 + 0.75 * spoke) * 0.80 * smoothstep(0.02, 0.35, h);
+        color = ink_ray;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 7. Sun disc: orange-to-red gradient, red dot screen denser
+    //    toward the bottom of the disc, thin red outline. Occluded
+    //    by the hills/field layers below, which is what makes it
+    //    rise and set instead of sliding over the landscape.
+    layer sun_disc {
+        let p = vec2(uv.x * aspect, uv.y);
+        let h = sun_height();
+        let c = sun_center(h);
+        let red = mix(ink_sun, ink_coral, 0.55) * 0.92;
+        let local_v = clamp((p.y - (c.y - SUN_R)) / (2.0 * SUN_R), 0.0, 1.0);
+        var col = mix(ink_sun, red, local_v * 0.55);
+        let s = screen(p, -0.26, 606.0);
+        let centre_v = clamp((s.z - (c.y - SUN_R)) / (2.0 * SUN_R), 0.0, 1.0);
+        let inside = step(length(vec2(s.y, s.z) - c), SUN_R);
+        let dots = dot_mask(s.x, (0.12 + 0.68 * centre_v) * inside, s.w);
+        col = mix(col, red, dots);
+        let disc_d = sd_circle(p - c, SUN_R);
+        col = mix(col, red, stroke(disc_d, 0.0035));
+        color = col;
+        alpha = fill(disc_d, 0.004);
+    }
+
+    // 8. Main navy hills screen (same +15 deg screen as the sky, for
+    //    print coherence), dots merging to solid toward the horizon.
+    layer hills_navy {
+        let p = vec2(uv.x * aspect, uv.y);
+        let s = screen(p, 0.26, 707.0);
+        let density = smoothstep(ridge_y(s.y) - 0.015, ridge_y(s.y) + 0.10, s.z) * 0.98;
+        color = ink_navy;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 9. Field base: solid pale paper below the horizon. This is the
+    //    occluder that hides the sun's lower disc and the hill dots
+    //    under the straight horizon line.
+    layer field_base {
+        color = mix(paper, #FFF6DE, 0.55);
+        alpha = smoothstep(HORIZON - 0.002, HORIZON + 0.002, uv.y);
+    }
+
+    // 10. Horizon strip: dark line with little fence-post ticks.
+    layer horizon_strip {
+        let p = vec2(uv.x * aspect, uv.y);
+        let strip = smoothstep(0.612, 0.620, uv.y) * (1.0 - smoothstep(0.628, 0.636, uv.y));
+        let cell = floor(p.x * 90.0);
+        let local = p.x * 90.0 - cell;
+        let post = step(abs(local - 0.5), 0.09)
+            * step(0.598, uv.y) * step(uv.y, 0.620)
+            * step(hash2(vec2(cell, 3.0), 808.0), 0.55);
+        color = ink_navy * 0.68;
+        alpha = max(strip, post);
+    }
+
+    // 11. Sparse coral dots just under the horizon (field top).
+    layer field_coral {
+        let p = vec2(uv.x * aspect, uv.y);
+        let s = screen(p, 0.78, 909.0);
+        let density = band(s.z, 0.625, 0.72, 0.05) * 0.38;
+        color = ink_coral;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 12. Green field screen: density grows downward, broken by pale
+    //     horizontal streaks (the white dashes in the reference).
+    layer field_green {
+        let p = vec2(uv.x * aspect, uv.y);
+        let s = screen(p, -0.26, 1010.0);
+        var density = 0.18 + 0.85 * smoothstep(0.63, 0.97, s.z);
+        density -= 0.30 * smoothstep(0.75, 1.0, sin(s.z * 150.0))
+            * smoothstep(0.68, 0.80, s.z);
+        density *= step(0.615, s.z);
+        color = ink_green;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 13. Navy screen merging solid at the very bottom of the field.
+    layer field_navy {
+        let p = vec2(uv.x * aspect, uv.y);
+        let s = screen(p, 0.26, 1111.0);
+        let density = smoothstep(0.86, 1.0, s.z) * 0.95 * step(0.615, s.z);
+        color = ink_navy;
+        alpha = dot_mask(s.x, density, s.w);
+    }
+
+    // 14. Pine silhouettes: left cluster, one centre-right, right
+    //     cluster. vec3(x as fraction of width, base y, height).
+    layer pines {
+        let p = vec2(uv.x * aspect, uv.y);
+        let trees = [
+            vec3(0.015, 0.625, 0.20),
+            vec3(0.055, 0.625, 0.27),
+            vec3(0.100, 0.625, 0.19),
+            vec3(0.145, 0.625, 0.30),
+            vec3(0.190, 0.625, 0.21),
+            vec3(0.715, 0.625, 0.17),
+            vec3(0.855, 0.625, 0.22),
+            vec3(0.905, 0.625, 0.31),
+            vec3(0.955, 0.625, 0.24),
+            vec3(0.995, 0.625, 0.28),
+        ];
+        var d = 10.0;
+        for i in 0..trees.len {
+            let t = trees[i];
+            d = min(d, pine(p, vec2(t.x * aspect, t.y), t.z));
+        }
+        color = ink_navy * 0.68;
+        alpha = fill(d, 0.0025);
+    }
+
+    // 15. Clouds: solid cream with a faint coral under-shadow,
+    //     drifting right and wrapping. Each cloud makes an integer
+    //     number of traverses per loop (1, 1, 2), so the wrap is
+    //     seamless; the middle cloud crosses the sun near its peak.
+    //     vec3(start x in aspect units, y, scale); traverses below.
+    layer clouds {
+        let p = vec2(uv.x * aspect, uv.y);
+        let ph = loop_phase();
+        let wrap = aspect + 0.70;
+        let starts = [
+            vec3(1.50, 0.11, 0.85),
+            vec3(0.21, 0.27, 1.15),
+            vec3(0.90, 0.17, 0.65),
+        ];
+        let traverses = [1.0, 1.0, 2.0];
+        var d_body = 10.0;
+        var d_shadow = 10.0;
+        for i in 0..starts.len {
+            let c = starts[i];
+            let x = ((c.x + ph * wrap * traverses[i]) % wrap) - 0.35;
+            let centre = vec2(x, c.y);
+            d_body = min(d_body, cloud_d(p, centre, c.z));
+            d_shadow = min(d_shadow, cloud_d(p, centre + vec2(0.0, 0.010), c.z));
+        }
+        let a_body = fill(d_body, 0.004);
+        let a_shadow = fill(d_shadow, 0.004) * 0.45;
+        let a = max(a_body, a_shadow);
+        color = mix(
+            mix(paper, ink_coral, 0.35),
+            mix(paper, #FFFDF4, 0.75),
+            clamp(a_body / max(a, 0.001), 0.0, 1.0),
+        );
+        alpha = a;
+    }
+
+    // 16. Birds: tiny two-stroke Vs drifting across twice per loop,
+    //     wings flapping 12 cycles per loop, bobbing 4 cycles.
+    layer birds {
+        let p = vec2(uv.x * aspect, uv.y);
+        let ph = loop_phase();
+        let h = sun_height();
+        let wrap = aspect + 0.50;
+        let base_x = ((0.30 + ph * wrap * 2.0) % wrap) - 0.25;
+        let offsets = [
+            vec2(0.00, 0.000),
+            vec2(0.07, 0.022),
+            vec2(0.13, -0.012),
+            vec2(0.19, 0.030),
+        ];
+        var d = 10.0;
+        for i in 0..offsets.len {
+            let flap = sin(ph * TAU * 12.0 + float(i) * 1.7) * 0.007;
+            let bob = sin(ph * TAU * 4.0 + float(i) * 0.9) * 0.006;
+            let c = vec2(base_x + offsets[i].x, 0.24 + offsets[i].y + bob);
+            d = min(d, sd_segment(p, c, c + vec2(-0.038, -0.010 - flap), 0.0022));
+            d = min(d, sd_segment(p, c, c + vec2(0.038, -0.010 - flap), 0.0022));
+        }
+        color = ink_navy * 0.68;
+        alpha = fill(d, 0.0015) * (0.25 + 0.75 * h);
+    }
+
+    // 17. Reeds/cattails: hashed columns in the bottom-left and
+    //     bottom-right corners, swaying 2 cycles per loop. Neighbour
+    //     cells are checked so stems crossing a cell edge still draw.
+    layer reeds {
+        let p = vec2(uv.x * aspect, uv.y);
+        let ph = loop_phase();
+        let cell_w = 0.028;
+        let cell = floor(p.x / cell_w);
+        var d = 10.0;
+        for k in -1..2 {
+            let id = cell + float(k);
+            let cx = (id + 0.5) * cell_w;
+            let u = cx / aspect;
+            let in_cluster = step(u, 0.17) + step(0.83, u);
+            let present = step(hash2(vec2(id, 5.0), 1212.0), 0.78);
+            if in_cluster > 0.5 && present > 0.5 {
+                let height = 0.15 + 0.15 * hash2(vec2(id, 6.0), 1313.0);
+                let sway = sin(ph * TAU * 2.0 + hash2(vec2(id, 7.0), 1414.0) * TAU) * 0.007;
+                let base = vec2(cx, 1.02);
+                let tip = vec2(cx + sway, 1.02 - height);
+                d = min(d, sd_segment(p, base, tip, 0.0016));
+                // Cattail head: ellipse via scaled circle at the tip.
+                let rel = p - vec2(tip.x, tip.y + 0.018);
+                d = min(d, sd_circle(vec2(rel.x * 3.2, rel.y), 0.020) / 3.2);
+            }
+        }
+        color = mix(ink_navy * 0.68, ink_green, 0.25);
+        alpha = fill(d, 0.0018);
+    }
+
+    // Static print finish: grain uses a fixed host seed, so it is
+    // the same every frame (paper grain, not boiling noise).
+    effects { grain(0.02); vignette(0.10); }
+}

@@ -1,0 +1,173 @@
+name: CI Video (export-video, halftone sunrise loop)
+
+# Split CI per problem (house law): this job needs apt ffmpeg, which the
+# other jobs should not pay for. ci-script/ci-render trigger on main only,
+# so a video job bolted onto either would never run on blood-port; drop
+# blood-port from branches after the merge (ci-blood precedent).
+on:
+  push:
+    branches: [main, blood-port]
+    paths:
+      - "examples/halftone-sunrise.pf"
+      - "src/video.rs"
+      - "src/main.rs"
+      - "src/lib.rs"
+      - "src/script.rs"
+      - "src/export.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-video.yml"
+      - ".github/scripts/video-assert.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-video-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  video:
+    name: halftone sunrise 48f loop mp4
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: render
+      # Deterministic ffmpeg; do not rely on the runner image having it
+      # (or having libx264). The exporter must refuse, not fall back, when
+      # either is missing -- the negative tests below prove the refusal.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -version | head -1
+          ffmpeg -hide_banner -encoders | grep -q libx264
+      - run: cargo build --release
+
+      # Scene contract is declared in the scene and asserted here, never
+      # overridden: passing --frames/--fps/--resolution would change the
+      # loop period T and could break a correctly authored loop while
+      # appearing to fix CI. If the declared spec changes, this fails
+      # loudly and a human updates the asserts.
+      - name: Assert declared scene contract (640x360, 24fps, 48f)
+        run: |
+          grep -Eq 'resolution[[:space:]]+640[[:space:]]*x[[:space:]]*360' \
+            examples/halftone-sunrise.pf
+          grep -Eq 'fps[[:space:]]+24([^0-9]|$)' examples/halftone-sunrise.pf
+          grep -Eq 'frames[[:space:]]+48([^0-9]|$)' examples/halftone-sunrise.pf
+
+      # The plain user command, defaults proven (incl. CRF/preset): no
+      # --frames/--fps/--resolution overrides.
+      - name: Export halftone sunrise loop (plain user command)
+        run: |
+          mkdir -p output/video
+          ./target/release/prismforge export-video \
+            examples/halftone-sunrise.pf \
+            -o output/video/halftone-sunrise.mp4 \
+            --keep-frames output/video/frames --overwrite \
+            2>&1 | tee output/video/export.log
+          test -s output/video/halftone-sunrise.mp4
+          grep -qi 'loop closure' output/video/export.log
+
+      # Frame 48 is rendered only for the closure assert; it is never
+      # encoded (encoding it would double-dwell frame 0 at the seam).
+      - name: Render loop-closure check frame (frame 48)
+        run: |
+          ./target/release/prismforge run examples/halftone-sunrise.pf \
+            --frame 48 \
+            -o output/video/frame-0048-loop-check.png --overwrite
+
+      # Every 4th frame -> 12 thumbs. Separate dir: contact-sheet ingests
+      # every png in its input and writes into it, and frames/ must stay
+      # exactly 48 files for the asserts.
+      - name: Contact sheet (every 4th frame)
+        run: |
+          mkdir -p output/video/sheet
+          for i in 0000 0004 0008 0012 0016 0020 0024 0028 0032 0036 0040 0044; do
+            cp "output/video/frames/frame-$i.png" output/video/sheet/
+          done
+          ./target/release/prismforge contact-sheet \
+            --input output/video/sheet --columns 4
+          test -s output/video/sheet/contact-sheet.jpg
+          cp output/video/sheet/contact-sheet.jpg output/video/contact-sheet.jpg
+
+      - name: Video asserts (container, loop, sun, fidelity)
+        run: python3 .github/scripts/video-assert.py output/video
+
+      # Honest-error proof: each must exit non-zero, say why, and leave
+      # no mp4 behind. Outputs go to /tmp so the artifact stays clean.
+      - name: Negative tests (missing ffmpeg, odd size, overwrite, flags)
+        run: |
+          set -u
+          mkdir -p /tmp/pf-video-negative
+          fail=0
+          expect_refusal() {
+            name="$1"; pattern="$2"; outfile="$3"; shift 3
+            if "$@" >"/tmp/pf-video-negative/$name.log" 2>&1; then
+              echo "FAIL $name: command succeeded, expected refusal"
+              cat "/tmp/pf-video-negative/$name.log"; fail=1; return
+            fi
+            if ! grep -qiE "$pattern" "/tmp/pf-video-negative/$name.log"; then
+              echo "FAIL $name: error does not match /$pattern/i"
+              cat "/tmp/pf-video-negative/$name.log"; fail=1; return
+            fi
+            if [ -n "$outfile" ] && [ -e "$outfile" ]; then
+              echo "FAIL $name: refused but left $outfile behind"; fail=1; return
+            fi
+            echo "PASS $name: refused with honest error, no mp4 left"
+          }
+
+          # Missing ffmpeg via PATH trick (and no env override): discovery
+          # must fail before rendering, naming the install fix.
+          expect_refusal missing-ffmpeg \
+            'ffmpeg.*(not found|does not bundle)|does not bundle ffmpeg' \
+            /tmp/pf-video-negative/no-ffmpeg.mp4 \
+            env -u PRISMFORGE_FFMPEG PATH=/nonexistent \
+            ./target/release/prismforge export-video \
+            examples/halftone-sunrise.pf \
+            -o /tmp/pf-video-negative/no-ffmpeg.mp4 --overwrite
+
+          # Odd width cannot be yuv420p; refuse, never silently crop/pad.
+          expect_refusal odd-resolution 'even' \
+            /tmp/pf-video-negative/odd.mp4 \
+            ./target/release/prismforge export-video \
+            examples/halftone-sunrise.pf --resolution 641x360 \
+            -o /tmp/pf-video-negative/odd.mp4 --overwrite
+
+          # Mutually exclusive length flags.
+          expect_refusal frames-duration \
+            'cannot be used with|mutually|conflict' \
+            /tmp/pf-video-negative/both.mp4 \
+            ./target/release/prismforge export-video \
+            examples/halftone-sunrise.pf --frames 48 --duration 2 \
+            -o /tmp/pf-video-negative/both.mp4 --overwrite
+
+          # Overwrite refusal: re-run onto the good mp4 without
+          # --overwrite; it must refuse and leave the file byte-identical.
+          before=$(md5sum output/video/halftone-sunrise.mp4 | awk '{print $1}')
+          expect_refusal overwrite-refusal \
+            'already exists|exists.*--overwrite|--overwrite.*exists' \
+            "" \
+            ./target/release/prismforge export-video \
+            examples/halftone-sunrise.pf \
+            -o output/video/halftone-sunrise.mp4
+          after=$(md5sum output/video/halftone-sunrise.mp4 | awk '{print $1}')
+          if [ "$before" != "$after" ]; then
+            echo "FAIL overwrite-refusal: mp4 changed despite refusal"
+            fail=1
+          fi
+
+          exit "$fail"
+
+      # Rendered frames live in CI artifacts only, never committed.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-video
+          path: output/video/
+          if-no-files-found: error
+          retention-days: 30
