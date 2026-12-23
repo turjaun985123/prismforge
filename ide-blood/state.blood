@@ -1262,12 +1262,23 @@ pub fn replace_all_outcome(
 /// inserted text swapped back to removed, caret restored.
 pub fn undo_outcome(source: str, step: UndoStep) -> EditOutcome {
     let next = source.clone()
+    // Stored starts are original-text coordinates; in the edited
+    // text each edit sits shifted by the net delta of the edits
+    // before it (smaller starts, later in stored descending order).
+    let total_delta: i64 = 0
     for e in step.edits {
+        total_delta += e.inserted.len().to_i64() - e.removed.len().to_i64()
+    }
+    let seen_delta: i64 = 0
+    for e in step.edits {
+        let delta = e.inserted.len().to_i64() - e.removed.len().to_i64()
+        let at = (e.start.to_i64() + total_delta - seen_delta - delta).to_u64()
         let spliced: str = ""
-        spliced.push(source_range(next, 0, e.start))
+        spliced.push(source_range(next, 0, at))
         spliced.push(e.removed.clone())
-        spliced.push(source_range(next, e.start + e.inserted.len(), next.len()))
+        spliced.push(source_range(next, at + e.inserted.len(), next.len()))
         next = move spliced
+        seen_delta += delta
     }
     let caret = caret_selecting(next, step.anchor_before, step.caret_before)
     outcome(move next, caret, UndoStep {}, step.edits.len())
@@ -2294,7 +2305,7 @@ test "file picker: open confirm queues pending_file, empty path refused" {
 test "caret_at: line/col maintained, clamped, boundary-snapped" {
     let src = "ab\ncde\nf"
     let c = caret_at(src, 7)
-    assert c.offset == 7 && c.line == 2 && c.col == 1 && c.anchor == 7
+    assert c.offset == 7 && c.line == 2 && c.col == 0 && c.anchor == 7
     let end = caret_at(src, 999)
     assert end.offset == 8 && end.line == 2 && end.col == 1
     // Mid-char offset snaps down to the char boundary (é = 2 bytes).
