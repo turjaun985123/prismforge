@@ -1,10 +1,12 @@
 //! Rune view tree for the PrismForge IDE, laid out to the
 //! user-approved concept (round 2): charcoal-navy glass panels,
-//! violet -> cyan / violet -> amber gradients, explorer + outline
-//! + libraries, editor + real minimap, live preview with real
-//! badges, gradient parameter sliders with value chips, palette
-//! swatches with hex, gallery pills/cards/details, animation
-//! timeline tracks from real layers, rich status bar with MCP.
+//! violet-to-cyan and violet-to-amber gradients, explorer with
+//! outline and libraries, editor with a real minimap, live
+//! preview with real badges, gradient parameter sliders with
+//! value chips, palette swatches with hex, gallery pills and
+//! cards and details, animation timeline tracks from real
+//! layers, and a rich status bar with MCP state.
+//!
 //! All state lives in `super`; this module only lays out and
 //! wires handlers. Nothing shown is invented: outline, minimap,
 //! badges, seeds, palettes and timeline all read live state.
