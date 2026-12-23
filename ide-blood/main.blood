@@ -192,11 +192,16 @@ priv fn starts_with(s: str, prefix: str) -> bool {
 }
 
 priv fn str_range(s: str, from: u64, to: u64) -> str {
+    // Copy the slice run whole: byte-at-a-time `push_byte` refuses
+    // bytes >= 128, so non-ASCII text would trap instead of copying.
+    // Callers cut at ASCII boundaries (newline, '/', indent, ident),
+    // so [from, end) is always on char boundaries and the copy is
+    // byte-exact UTF-8.
     let out: str = ""
-    let i = from
-    while i < to && i < s.len() {
-        out.push_byte(s.byte(i))
-        i += 1
+    let end = if to < s.len() { to } else { s.len() }
+    if from < end {
+        let run: view str = s[from..end]
+        out.push(run)
     }
     move out
 }
@@ -1510,14 +1515,16 @@ priv fn upload_png(mut runner: ui.app.Runner<ui.app.Main, RootMsg>, png_base64: 
     let png: Vec<u8> = try {
         std.enc.base64_decode_vec(png_base64, std.enc.Base64.Standard)?
     } catch {
-        _ => return .None,
+        std.Malformed { .. } => return .None,
     }
     let rgba: Vec<u8> = []
     let decoded = try {
         let _ = image.decode_into(png.view_of(), image.Caps.default(), mut rgba)?
         true
     } catch {
-        _ => false,
+        image.Error.Malformed => false,
+        image.Error.Unsupported => false,
+        image.Error.PixelLimit { .. } => false,
     }
     if !decoded || rgba.len() != w * h * 4 { return .None }
     let uploaded = ui.ImageId.none()
@@ -2210,7 +2217,9 @@ priv fn poll_client(mut c: McpClient) -> Poll {
         McpEof {} => Poll.Dead("engine closed its stdout (exited or crashed)"),
         McpError { code, message } => Poll.Dead("MCP error ${code}: ${message}"),
         McpProtocol { message } => Poll.Dead(message),
-        _ => Poll.Dead("engine transport failed"),
+        std.sys.IoError { .. } => Poll.Dead("engine transport failed"),
+        std.json.Bad { .. } => Poll.Dead("engine sent a malformed response"),
+        std.Malformed { .. } => Poll.Dead("engine sent a malformed response"),
     }
 }
 
@@ -2240,7 +2249,7 @@ priv fn ensure_client(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runn
     let spawned = try {
         McpClient.spawn(McpSpawn { program: eng.program.clone() })?
     } catch {
-        _ => {
+        std.sys.IoError { .. } => {
             kill_slot(mut eng, mut s, mut runner, catalog,
                 "could not spawn `${eng.program} mcp` (set ${ENGINE_ENV} or put prismforge on PATH)")
             return false
@@ -2368,7 +2377,7 @@ priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
                 }
                 true
             } catch {
-                _ => false,
+                McpProtocol { .. } => false,
             }
             if sent_ok {
                 job.sent = true
@@ -2381,7 +2390,7 @@ priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
                 let _ = client.flush_tx()?
                 true
             } catch {
-                _ => false,
+                std.sys.IoError { .. } => false,
             }
             if !flushed {
                 dead_why = .Some("engine pipe write failed")
@@ -2422,7 +2431,7 @@ priv fn pump_slot(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<u
                 }
                 if call.tag == "init" {
                     client.send_notify("notifications/initialized", empty_obj())
-                    let _ = try { client.flush_tx()? } catch { _ => false }
+                    let _ = try { client.flush_tx()? } catch { std.sys.IoError { .. } => false }
                 }
                 if catalog {
                     mark_synced(mut eng.catalog, mut job, call.clone(), result.clone())
@@ -2459,7 +2468,9 @@ priv fn load_recent(mut s: RootState) needs { std.sys.Env, std.sys.Fs } {
         let text = try {
             std.sys.Fs.read_text(path)?
         } catch {
-            _ => "",
+            // Missing recent file is the normal first run.
+            std.sys.IoError { .. } => "",
+            std.Malformed { .. } => "",
         }
         let recent: Vec<str> = []
         for line in split_lines(text) {
@@ -2473,7 +2484,9 @@ priv fn load_recent(mut s: RootState) needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-priv fn save_recent(s: RootState) needs { std.sys.Env, std.sys.Fs } {
+/// False when the recent-files list could not be written; the
+/// caller logs it (this fn has no Stdio/runner to report through).
+priv fn save_recent(s: RootState) -> bool needs { std.sys.Env, std.sys.Fs } {
     if recent_path() is .Some(path) {
         let text: str = ""
         for p in s.ide.project.recent {
@@ -2482,7 +2495,14 @@ priv fn save_recent(s: RootState) needs { std.sys.Env, std.sys.Fs } {
         }
         let bytes: Vec<u8> = []
         for i in 0..text.len() { bytes.push(text.byte(i)) }
-        let _ = try { std.sys.Fs.write(path, bytes)? } catch { _ => {} }
+        try {
+            std.sys.Fs.write(path, bytes)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    } else {
+        true
     }
 }
 
@@ -2493,7 +2513,7 @@ priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
         std.sys.Fs.write(path, bytes)?
         true
     } catch {
-        _ => false,
+        std.sys.IoError { .. } => false,
     }
 }
 
@@ -2515,7 +2535,9 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                 let text = try {
                     std.sys.Fs.read_text(path.clone())?
                 } catch {
-                    _ => "",
+                    // Reported by the `text == ""` log below.
+                    std.sys.IoError { .. } => "",
+                    std.Malformed { .. } => "",
                 }
                 if text == "" {
                     send_log(mut runner, mut s, "could not open ${path}")
@@ -2529,7 +2551,7 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                         send_msg(mut runner, mut s, .Ide(.Tab(.Saved(ide_blood.state.SavedMsg {
                             tab: id, rev: rev, path: path.clone()
                         }))))
-                        save_recent(s)
+                        if !save_recent(s) { send_log(mut runner, mut s, "could not save recent-files list") }
                     }
                 }
             }
@@ -2545,7 +2567,7 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                             send_msg(mut runner, mut s, .Ide(.Tab(.Saved(ide_blood.state.SavedMsg {
                                 tab: tab, rev: rev, path: path.clone()
                             }))))
-                            save_recent(s)
+                            if !save_recent(s) { send_log(mut runner, mut s, "could not save recent-files list") }
                         } else {
                             send_log(mut runner, mut s, "could not write ${path}")
                         }
@@ -2566,7 +2588,7 @@ priv fn pump_seams(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                         send_msg(mut runner, mut s, .Ide(.Tab(.Renamed(ide_blood.state.RenamedMsg {
                             tab: tab, title: basename(path)
                         }))))
-                        save_recent(s)
+                        if !save_recent(s) { send_log(mut runner, mut s, "could not save recent-files list") }
                     } else {
                         send_log(mut runner, mut s, "could not write ${path}")
                     }
@@ -2914,7 +2936,7 @@ priv fn run_mcp_proxy() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdi
     let client = try {
         McpClient.spawn(McpSpawn { program: program.clone() })?
     } catch {
-        _ => {
+        std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("mcp failed: could not spawn `${program} mcp` (set ${ENGINE_ENV} or put prismforge on PATH)")
             return 1
         },
@@ -2946,7 +2968,7 @@ priv fn run_mcp_proxy() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         let n = try {
             std.sys.Stdio.read_in(mut chunk)?
         } catch {
-            _ => {
+            std.sys.IoError { .. } => {
                 shutdown_client(move client)
                 return 1
             },
@@ -2973,7 +2995,10 @@ priv fn run_mcp_proxy() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdi
         let line = try {
             client.poll_raw_line_within(5_000_000_000)?
         } catch {
-            _ => .None,
+            std.sys.IoError { .. } => .None,
+            McpEof {} => .None,
+            McpProtocol { .. } => .None,
+            std.Malformed { .. } => .None,
         }
         match move line {
             .Some(text) => {
@@ -2993,7 +3018,7 @@ priv fn proxy_forward(mut client: McpClient, line: str) -> bool needs { std.sys.
     let flushed = try {
         client.flush_tx()?
     } catch {
-        _ => false,
+        std.sys.IoError { .. } => false,
     }
     if !flushed {
         // Pipe full: drain one response, then retry the flush once.
@@ -3001,7 +3026,7 @@ priv fn proxy_forward(mut client: McpClient, line: str) -> bool needs { std.sys.
         let retry = try {
             client.flush_tx()?
         } catch {
-            _ => false,
+            std.sys.IoError { .. } => false,
         }
         if !retry { return false }
     }
@@ -3024,7 +3049,10 @@ priv fn proxy_drain(mut client: McpClient, timeout_ns: u64) -> bool needs { std.
     let line = try {
         client.poll_raw_line_within(timeout_ns)?
     } catch {
-        _ => .None,
+        std.sys.IoError { .. } => .None,
+        McpEof {} => .None,
+        McpProtocol { .. } => .None,
+        std.Malformed { .. } => .None,
     }
     match move line {
         .Some(text) => print_out("${text}\n")
@@ -3041,7 +3069,7 @@ priv fn run_snap(path: str, scene: str, frames: u64, win_w: u64, win_h: u64) -> 
     let self_path = try {
         std.sys.Process.self_path()?
     } catch {
-        _ => {
+        std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("snap failed: could not resolve own executable path")
             return 1
         },
@@ -3058,7 +3086,7 @@ priv fn run_snap(path: str, scene: str, frames: u64, win_w: u64, win_h: u64) -> 
     let child = try {
         std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     } catch {
-        _ => {
+        std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("snap failed: could not re-exec ${self_path}")
             return 1
         },
@@ -3067,7 +3095,7 @@ priv fn run_snap(path: str, scene: str, frames: u64, win_w: u64, win_h: u64) -> 
     let output = try {
         std.sys.IoChild.close(move child)?
     } catch {
-        _ => {
+        std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("snap failed: headless render child failed")
             return 1
         },
