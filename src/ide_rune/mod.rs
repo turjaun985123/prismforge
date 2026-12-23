@@ -939,7 +939,7 @@ impl IdeState {
             palette_index: 0,
             settings_open: false,
             accent: Accent::Violet,
-            editor_font: 13.0,
+            editor_font: 14.0,
             generators: GeneratorState::new(),
             export_format: ImageFormat::Png,
             export_path: TextEdit::new("output/prismforge.png"),
@@ -2725,10 +2725,7 @@ mod tests {
     fn outline_symbols_are_real_declarations() {
         let src = "param strength: float = 1.6;\nfn marble(p: vec2) -> float {\n}\nscene \"Warped Marble\" {\n    palette gold { #160D03 }\n    layer veins {\n    }\n}\n";
         let symbols = outline_symbols(src);
-        let names: Vec<(&str, &str)> = symbols
-            .iter()
-            .map(|s| (s.kind, s.name.as_str()))
-            .collect();
+        let names: Vec<(&str, &str)> = symbols.iter().map(|s| (s.kind, s.name.as_str())).collect();
         assert_eq!(
             names,
             vec![

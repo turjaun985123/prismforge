@@ -27,7 +27,7 @@ use crate::export::ImageFormat;
 const TOP_H: f32 = 56.0;
 const STATUS_H: f32 = 30.0;
 const RAIL_W: f32 = 52.0;
-const BOTTOM_H: f32 = 196.0;
+const BOTTOM_H: f32 = 176.0;
 
 fn sidebar_w(win_w: f32) -> f32 {
     if win_w >= 1450.0 { 252.0 } else { 226.0 }
@@ -220,7 +220,11 @@ fn gradient_slider(
     row()
         .items_center()
         .gap(10.0)
-        .child(txt(label, theme::label(), theme::muted()).w(88.0).truncate())
+        .child(
+            txt(label, theme::label(), theme::muted())
+                .w(88.0)
+                .truncate(),
+        )
         .child(
             el().w(track_w)
                 .h(22.0)
@@ -241,18 +245,16 @@ fn gradient_slider(
                         .h(5.0)
                         .radius(999.0)
                         .fill(theme::panel3())
-                        .child(
-                            el().w(fill_w)
-                                .h(5.0)
-                                .radius(999.0)
-                                .linear_gradient(
-                                    std::f32::consts::FRAC_PI_2,
-                                    theme::slider_stops(warm),
-                                ),
-                        )
+                        .child(el().w(fill_w).h(5.0).radius(999.0).linear_gradient(
+                            std::f32::consts::FRAC_PI_2,
+                            theme::slider_stops(warm),
+                        ))
                         .child(
                             el().size(15.0, 15.0)
-                                .absolute((track_w * fraction - 7.5).clamp(0.0, track_w - 15.0), -5.0)
+                                .absolute(
+                                    (track_w * fraction - 7.5).clamp(0.0, track_w - 15.0),
+                                    -5.0,
+                                )
                                 .radius(999.0)
                                 .fill(Color::WHITE)
                                 .shadow(0.0, 6.0, Color::BLACK.alpha(0.45)),
@@ -264,9 +266,11 @@ fn gradient_slider(
 
 fn is_warm(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    ["warm", "contrast", "glow", "exposure", "amber", "heat", "gold"]
-        .iter()
-        .any(|k| n.contains(k))
+    [
+        "warm", "contrast", "glow", "exposure", "amber", "heat", "gold",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
 }
 
 fn pretty_name(name: &str) -> String {
@@ -394,26 +398,24 @@ fn top_bar(state: &IdeState, win_w: f32) -> El {
                     .help("Open a .pf file (Ctrl+O)")
                     .on_press(|state: &mut IdeState, tx: &mut Tx| open_file_dialog(state, tx)),
             )
-            .child(
-                menu_item("Edit")
-                    .help("Find & replace (Ctrl+F)")
-                    .on_press(|state: &mut IdeState, tx: &mut Tx| {
-                        state.workspace = Workspace::Script;
-                        state.find_open = true;
-                        tx.focus("find-input", false);
-                    }),
-            )
-            .child(
-                menu_item("View")
-                    .help("Toggle explorer sidebar")
-                    .on_press(|state: &mut IdeState, _tx: &mut Tx| {
-                        state.workspace = Workspace::Script;
-                        state.sidebar_open = !state.sidebar_open;
-                    }),
-            )
-            .child(menu_item("Run").help("Compile & render (F5)").on_press(
-                |state: &mut IdeState, _tx: &mut Tx| state.render_now(),
+            .child(menu_item("Edit").help("Find & replace (Ctrl+F)").on_press(
+                |state: &mut IdeState, tx: &mut Tx| {
+                    state.workspace = Workspace::Script;
+                    state.find_open = true;
+                    tx.focus("find-input", false);
+                },
             ))
+            .child(menu_item("View").help("Toggle explorer sidebar").on_press(
+                |state: &mut IdeState, _tx: &mut Tx| {
+                    state.workspace = Workspace::Script;
+                    state.sidebar_open = !state.sidebar_open;
+                },
+            ))
+            .child(
+                menu_item("Run")
+                    .help("Compile & render (F5)")
+                    .on_press(|state: &mut IdeState, _tx: &mut Tx| state.render_now()),
+            )
             .child(
                 menu_item("Library")
                     .help("Generator browser (Ctrl+2)")
@@ -425,9 +427,11 @@ fn top_bar(state: &IdeState, win_w: f32) -> El {
                         }
                     }),
             )
-            .child(menu_item("Help").help("Settings & shortcuts").on_press(
-                |state: &mut IdeState, _tx: &mut Tx| state.settings_open = true,
-            ));
+            .child(
+                menu_item("Help")
+                    .help("Settings & shortcuts")
+                    .on_press(|state: &mut IdeState, _tx: &mut Tx| state.settings_open = true),
+            );
     }
     bar = bar
         .child(el().grow(1.0))
@@ -499,13 +503,10 @@ fn top_bar(state: &IdeState, win_w: f32) -> El {
                     state.workspace = Workspace::Script;
                 }),
         );
-    col()
-        .h(TOP_H)
-        .child(bar)
-        .child(
-            el().h(2.0)
-                .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
-        )
+    col().h(TOP_H).child(bar).child(
+        el().h(2.0)
+            .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
+    )
 }
 
 fn rail(state: &IdeState) -> El {
@@ -514,16 +515,11 @@ fn rail(state: &IdeState) -> El {
         row()
             .items_center()
             .gap(0.0)
-            .child(
-                el().w(3.0)
-                    .h(26.0)
-                    .radius(999.0)
-                    .fill(if active {
-                        theme::cyan()
-                    } else {
-                        Color::TRANSPARENT
-                    }),
-            )
+            .child(el().w(3.0).h(26.0).radius(999.0).fill(if active {
+                theme::cyan()
+            } else {
+                Color::TRANSPARENT
+            }))
             .child(icon_button(icon_ref, label, active, accent))
     };
     col()
@@ -695,7 +691,11 @@ fn outline_and_libraries(state: &IdeState) -> Vec<El> {
                 .help(format!("{} — jump to declaration", symbol.kind))
                 .on_press(move |state: &mut IdeState, _tx: &mut Tx| state.goto_offset(offset))
                 .child(icon(icon_ref, 14.0).color(color))
-                .child(txt(symbol.name, theme::body(), theme::muted()).grow(1.0).truncate())
+                .child(
+                    txt(symbol.name, theme::body(), theme::muted())
+                        .grow(1.0)
+                        .truncate(),
+                )
                 .child(txt(symbol.kind.to_string(), theme::small(), theme::faint())),
         );
     }
@@ -704,11 +704,7 @@ fn outline_and_libraries(state: &IdeState) -> Vec<El> {
         row()
             .items_center()
             .child(caption("Libraries").grow(1.0))
-            .child(txt(
-                "stdlib".to_string(),
-                theme::small(),
-                theme::faint(),
-            )),
+            .child(txt("stdlib".to_string(), theme::small(), theme::faint())),
     );
     // Real stdlib namespaces, two compact columns.
     let mut grid = col().gap(3.0);
@@ -727,7 +723,9 @@ fn outline_and_libraries(state: &IdeState) -> Vec<El> {
                     .fill(theme::panel2().alpha(0.6))
                     .hover(Color::WHITE.alpha(0.05))
                     .cursor(Cursor::Pointer)
-                    .help(format!("{ns_name}.* — qualified builtin access, no import needed"))
+                    .help(format!(
+                        "{ns_name}.* — qualified builtin access, no import needed"
+                    ))
                     .on_press(move |state: &mut IdeState, _tx: &mut Tx| {
                         state.status = format!(
                             "stdlib namespace {ns_name}: call {ns_name}.<builtin>(...) or import it"
@@ -795,14 +793,24 @@ fn sidebar(state: &IdeState, win_w: f32) -> El {
                     theme::faint(),
                 ));
             }
-            for path in state.project_files.iter().take(11) {
+            let mut display_files: Vec<&std::path::PathBuf> = state.project_files.iter().collect();
+            if let Some(tab) = state.active_tab() {
+                display_files.sort_by_key(|path| {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if name == tab.title { 0 } else { 1 }
+                });
+            }
+            for path in display_files.iter().take(11) {
                 let label = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let active = state
                     .active_tab()
-                    .is_some_and(|t| t.path.as_ref() == Some(path));
+                    .is_some_and(|t| t.path.as_ref() == Some(*path) || t.title == label);
                 let path = path.clone();
                 body = body.child(
                     sidebar_row(&theme::FILE, label, String::new(), active, accent).on_press(
@@ -1081,7 +1089,7 @@ fn minimap(state: &IdeState, height: f32) -> El {
     let source = &tab.edit.text;
     let lines: Vec<&str> = source.lines().collect();
     let total = lines.len().max(1);
-    let line_h = (height / total as f32).clamp(2.0, 5.0);
+    let line_h = (height / total as f32).clamp(2.0, 4.0);
     let shown = ((height / line_h) as usize).min(total);
     let caret_line = tab.edit.line_of_byte(tab.edit.range().1);
     let mut map = col()
@@ -1117,7 +1125,7 @@ fn minimap(state: &IdeState, height: f32) -> El {
             continue;
         }
         let indent = (line.len() - trimmed.len()) as f32 * 1.6;
-        let width = (trimmed.len() as f32 * 1.15).clamp(6.0, 62.0);
+        let width = (trimmed.len() as f32 * 1.5).clamp(6.0, 64.0);
         let color = if trimmed.starts_with("//") {
             theme::faint().alpha(0.55)
         } else if trimmed.starts_with("scene")
@@ -1144,7 +1152,14 @@ fn minimap(state: &IdeState, height: f32) -> El {
             .w(width);
         map = map.child(row().child(el().w(indent.min(24.0))).child(bar));
     }
-    map
+    let viewport_y = 8.0 + caret_line as f32 * (line_h + 1.0);
+    map.child(
+        el().absolute(4.0, viewport_y.min(height - 48.0).max(4.0))
+            .size(76.0, 44.0)
+            .radius(6.0)
+            .border(1.0, theme::cyan().alpha(0.4))
+            .fill(theme::cyan().alpha(0.05)),
+    )
 }
 
 fn script_workspace(state: &IdeState, win_w: f32, win_h: f32) -> El {
@@ -1286,6 +1301,7 @@ fn timeline_panel(state: &IdeState) -> Option<El> {
                         .radius(6.0)
                         .fill(color.alpha(0.16))
                         .border(1.0, color.alpha(0.45))
+                        .clip_rounded(6.0)
                         .cursor(Cursor::Pointer)
                         .label(format!("Track {name}"))
                         .help(format!("{blend} · opacity {opacity:.2} — drag to scrub"))
@@ -1299,9 +1315,12 @@ fn timeline_panel(state: &IdeState) -> Option<El> {
                                 .radius(6.0)
                                 .linear_gradient(
                                     std::f32::consts::FRAC_PI_2,
-                                    [(0.0, color.alpha(0.75)), (1.0, color.alpha(0.25))],
+                                    [
+                                        (0.0, color.alpha(0.85 * opacity.clamp(0.3, 1.0))),
+                                        (1.0, color.alpha(0.3 * opacity.clamp(0.3, 1.0))),
+                                    ],
                                 )
-                                .w(300.0 * opacity.clamp(0.15, 1.0)),
+                                .w(460.0),
                         ),
                 ),
         );
@@ -1348,18 +1367,15 @@ fn timeline_panel(state: &IdeState) -> Option<El> {
                                 }
                             })
                             .child(
-                                el().h(5.0)
-                                    .radius(999.0)
-                                    .fill(theme::panel3())
-                                    .child(
-                                        el().w((240.0 * fraction).max(6.0))
-                                            .h(5.0)
-                                            .radius(999.0)
-                                            .linear_gradient(
-                                                std::f32::consts::FRAC_PI_2,
-                                                theme::prism_stops(),
-                                            ),
-                                    ),
+                                el().w(300.0).h(5.0).radius(999.0).fill(theme::panel3()).child(
+                                    el().w((300.0 * fraction).max(6.0))
+                                        .h(5.0)
+                                        .radius(999.0)
+                                        .linear_gradient(
+                                            std::f32::consts::FRAC_PI_2,
+                                            theme::prism_stops(),
+                                        ),
+                                ),
                             ),
                     )
                     .child(badge(
@@ -1430,9 +1446,10 @@ fn bottom_panel(state: &IdeState) -> El {
                     .px(11.0),
                 )
                 .children(if active {
-                    vec![el()
-                        .h(2.0)
-                        .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops())]
+                    vec![
+                        el().h(2.0)
+                            .linear_gradient(std::f32::consts::FRAC_PI_2, theme::prism_stops()),
+                    ]
                 } else {
                     Vec::new()
                 }),
@@ -1733,8 +1750,7 @@ fn export_body(state: &IdeState) -> El {
 }
 
 fn hex_color(hex: &str) -> Color {
-    let value =
-        u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x888888);
+    let value = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x888888);
     Color::srgb(value)
 }
 
@@ -1743,8 +1759,15 @@ fn palette_swatches(hexes: &[String]) -> El {
     let mut row_el = row().gap(6.0).flex_wrap();
     for hex in hexes.iter().take(6) {
         let color = hex_color(hex);
+        let value = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0x888888);
+        let luminance = ((value >> 16) & 0xff) * 3 + ((value >> 8) & 0xff) * 6 + (value & 0xff);
+        let ink = if luminance > 1400 {
+            Color::srgb(0x14102a)
+        } else {
+            Color::WHITE.alpha(0.92)
+        };
         row_el = row_el.child(
-            el().w(64.0)
+            el().w(58.0)
                 .h(40.0)
                 .radius(9.0)
                 .fill(color)
@@ -1752,11 +1775,7 @@ fn palette_swatches(hexes: &[String]) -> El {
                 .center()
                 .label(format!("Palette colour {hex}"))
                 .help(hex.clone())
-                .child(txt(
-                    hex.to_uppercase(),
-                    theme::mono_small(),
-                    Color::WHITE.alpha(0.92),
-                )),
+                .child(txt(hex.to_uppercase(), theme::mono_small(), ink)),
         );
     }
     row_el
@@ -1767,7 +1786,11 @@ fn palette_swatches(hexes: &[String]) -> El {
 fn scene_palette_hexes(state: &IdeState) -> (String, Vec<String>) {
     if let Some(tab) = state.active_tab() {
         let mut hexes: Vec<String> = Vec::new();
-        for token in tab.edit.text.split(|c: char| !(c.is_ascii_hexdigit() || c == '#')) {
+        for token in tab
+            .edit
+            .text
+            .split(|c: char| !(c.is_ascii_hexdigit() || c == '#'))
+        {
             if token.len() == 7 && token.starts_with('#') && !hexes.contains(&token.to_string()) {
                 hexes.push(token.to_string());
             }
@@ -1857,7 +1880,7 @@ fn param_controls(state: &IdeState, track_w: f32) -> Vec<El> {
     };
     if tab.params.is_empty() {
         return vec![txt(
-            "Declare `param strength: float = 1.6 range(0.0, 4.0);` to get live sliders."
+            "Declare a param with a range to get live sliders here."
                 .to_string(),
             theme::small(),
             theme::faint(),
@@ -1898,7 +1921,11 @@ fn param_controls(state: &IdeState, track_w: f32) -> Vec<El> {
                 row()
                     .justify_between()
                     .items_center()
-                    .child(txt(pretty_name(&param.name), theme::label(), theme::muted()))
+                    .child(txt(
+                        pretty_name(&param.name),
+                        theme::label(),
+                        theme::muted(),
+                    ))
                     .child(
                         chip(
                             if on { "true".into() } else { "false".into() },
@@ -2003,10 +2030,7 @@ fn script_inspector(state: &IdeState, win_w: f32) -> El {
                             theme::text(),
                         )),
                 )
-                .child(badge(
-                    format!("{}x{}", info.width, info.height),
-                    None,
-                )),
+                .child(badge(format!("{}x{}", info.width, info.height), None)),
         );
     }
     sections.push(section("Parameters", param_rows));
@@ -2025,15 +2049,13 @@ fn script_inspector(state: &IdeState, win_w: f32) -> El {
                     .grow(1.0)
                     .on_press(|state: &mut IdeState, _tx: &mut Tx| state.export_script_now()),
             )
-            .child(
-                ghost_button(&theme::COPY, "Save .pf").on_press(
-                    |state: &mut IdeState, tx: &mut Tx| {
-                        if !state.save_active() {
-                            save_file_dialog(state, tx);
-                        }
-                    },
-                ),
-            ),
+            .child(ghost_button(&theme::COPY, "Save .pf").on_press(
+                |state: &mut IdeState, tx: &mut Tx| {
+                    if !state.save_active() {
+                        save_file_dialog(state, tx);
+                    }
+                },
+            )),
     );
     if let Some(hover) = &state.hover_text {
         sections.push(section(
@@ -2251,7 +2273,8 @@ fn generator_card(state: &IdeState, info: &super::CatalogEntry) -> El {
             )
             .child(
                 txt(info.description.to_string(), theme::small(), theme::muted())
-                    .truncate(),
+                    .wrap()
+                    .h(30.0),
             ),
     );
     if selected {
@@ -2400,11 +2423,15 @@ fn generator_workspace(state: &IdeState, win_w: f32, _win_h: f32) -> El {
         detail_sections.push(section(
             &format!("Palette · {}", palette.name),
             vec![palette_swatches(
-                &palette.hex.iter().map(|h| h.to_string()).collect::<Vec<_>>(),
+                &palette
+                    .hex
+                    .iter()
+                    .map(|h| h.to_string())
+                    .collect::<Vec<_>>(),
             )],
         ));
     }
-    let mut palette_grid = row().gap(5.0).flex_wrap();
+    let mut palette_grid = row().gap(4.0).flex_wrap();
     for palette in PALETTES {
         let active = gens.palette == palette.id;
         let stops: Vec<(f32, Color)> = palette
@@ -2420,17 +2447,13 @@ fn generator_workspace(state: &IdeState, win_w: f32, _win_h: f32) -> El {
             .collect();
         let palette_id = palette.id.to_string();
         palette_grid = palette_grid.child(
-            el().w(64.0)
-                .h(24.0)
+            el().w(36.0)
+                .h(18.0)
                 .radius(7.0)
                 .linear_gradient(std::f32::consts::FRAC_PI_2, &stops)
                 .border(
                     if active { 2.0 } else { 1.0 },
-                    if active {
-                        theme::cyan()
-                    } else {
-                        theme::line()
-                    },
+                    if active { theme::cyan() } else { theme::line() },
                 )
                 .cursor(Cursor::Pointer)
                 .label(format!("Palette {}", palette.name))
@@ -2535,23 +2558,19 @@ fn generator_workspace(state: &IdeState, win_w: f32, _win_h: f32) -> El {
             .child(
                 primary_button(&theme::EXPORT, "Export PNG", accent)
                     .grow(1.0)
-                    .on_press(|state: &mut IdeState, _tx: &mut Tx| {
-                        state.export_generator_now()
-                    }),
+                    .on_press(|state: &mut IdeState, _tx: &mut Tx| state.export_generator_now()),
             )
-            .child(
-                ghost_button(&theme::WAND, "Variation").on_press(
-                    |state: &mut IdeState, _tx: &mut Tx| {
-                        state.generators.seed = state
-                            .generators
-                            .seed
-                            .wrapping_mul(6364136223846793005)
-                            .wrapping_add(1442695040888963407)
-                            % 1_000_000;
-                        state.render_generator_now();
-                    },
-                ),
-            ),
+            .child(ghost_button(&theme::WAND, "Variation").on_press(
+                |state: &mut IdeState, _tx: &mut Tx| {
+                    state.generators.seed = state
+                        .generators
+                        .seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407)
+                        % 1_000_000;
+                    state.render_generator_now();
+                },
+            )),
     );
 
     let selected_category = gens
@@ -2620,7 +2639,9 @@ fn generator_workspace(state: &IdeState, win_w: f32, _win_h: f32) -> El {
                             row()
                                 .items_center()
                                 .gap(10.0)
-                                .child(txt("Seed".to_string(), theme::label(), theme::muted()).w(44.0))
+                                .child(
+                                    txt("Seed".to_string(), theme::label(), theme::muted()).w(44.0),
+                                )
                                 .child(
                                     el().grow(1.0)
                                         .padding(7.0)
@@ -2634,11 +2655,10 @@ fn generator_workspace(state: &IdeState, win_w: f32, _win_h: f32) -> El {
                                             theme::text(),
                                         )),
                                 )
-                                .child(txt(
-                                    gens.status.clone(),
-                                    theme::small(),
-                                    theme::faint(),
-                                ).truncate()),
+                                .child(
+                                    txt(gens.status.clone(), theme::small(), theme::faint())
+                                        .truncate(),
+                                ),
                         ),
                 )
                 .child(
@@ -2667,7 +2687,10 @@ fn status_bar(state: &IdeState, win_w: f32) -> El {
         .map(|t| {
             let offset = t.edit.range().1.min(t.edit.text.len());
             let line = t.edit.line_of_byte(offset);
-            let line_start = t.edit.text[..offset].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let line_start = t.edit.text[..offset]
+                .rfind('\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
             format!("Ln {}, Col {}", line + 1, offset - line_start + 1)
         })
         .unwrap_or_default();
@@ -2855,19 +2878,20 @@ fn command_palette(state: &IdeState, win_w: f32, win_h: f32) -> El {
             .child(txt(command.title.to_string(), theme::body(), theme::text()).grow(1.0));
         if !command.hint.is_empty() {
             row_el = row_el.child(
-                txt(command.hint.to_string(), theme::mono_small(), theme::muted())
-                    .padding(2.0)
-                    .px(7.0)
-                    .radius(6.0)
-                    .fill(theme::panel().alpha(0.7))
-                    .border(1.0, theme::line()),
+                txt(
+                    command.hint.to_string(),
+                    theme::mono_small(),
+                    theme::muted(),
+                )
+                .padding(2.0)
+                .px(7.0)
+                .radius(6.0)
+                .fill(theme::panel().alpha(0.7))
+                .border(1.0, theme::line()),
             );
         }
         if active {
-            row_el = row_el.linear_gradient(
-                std::f32::consts::FRAC_PI_2,
-                theme::primary_stops(),
-            );
+            row_el = row_el.linear_gradient(std::f32::consts::FRAC_PI_2, theme::primary_stops());
         }
         list = list.child(row_el);
     }
@@ -2914,9 +2938,16 @@ fn command_palette(state: &IdeState, win_w: f32, win_h: f32) -> El {
             .padding(9.0)
             .px(14.0),
         );
-    overlay_shell(win_w, win_h, 640.0, 92.0, gradient_shell(card), |state: &mut IdeState| {
-        state.palette_open = false;
-    })
+    overlay_shell(
+        win_w,
+        win_h,
+        640.0,
+        92.0,
+        gradient_shell(card),
+        |state: &mut IdeState| {
+            state.palette_open = false;
+        },
+    )
 }
 
 fn settings_overlay(state: &IdeState, win_w: f32, win_h: f32) -> El {
@@ -2964,9 +2995,16 @@ fn settings_overlay(state: &IdeState, win_w: f32, win_h: f32) -> El {
             theme::small(),
             theme::faint(),
         ));
-    overlay_shell(win_w, win_h, 540.0, 140.0, gradient_shell(card), |state: &mut IdeState| {
-        state.settings_open = false;
-    })
+    overlay_shell(
+        win_w,
+        win_h,
+        540.0,
+        140.0,
+        gradient_shell(card),
+        |state: &mut IdeState| {
+            state.settings_open = false;
+        },
+    )
 }
 
 fn completion_popup(state: &IdeState, completion: &super::Completion, win_w: f32) -> El {
@@ -2999,7 +3037,13 @@ fn completion_popup(state: &IdeState, completion: &super::Completion, win_w: f32
         }
         list = list.child(row_el);
     }
-    let left = RAIL_W + if state.sidebar_open { sidebar_w(win_w) } else { 0.0 } + 70.0;
+    let left = RAIL_W
+        + if state.sidebar_open {
+            sidebar_w(win_w)
+        } else {
+            0.0
+        }
+        + 70.0;
     el().absolute(left, TOP_H + 120.0)
         .w(460.0)
         .radius(12.0)
