@@ -3508,12 +3508,26 @@ priv fn parse_script_events(text: str) -> Vec<ScriptEvent> {
     for i in 0..json_len(decoded) {
         let item = json_at(decoded, i) ?? empty_obj()
         let ev = ScriptEvent { t: json_f64(item, "t") }
-        if json_str(item, "tap") != "" {
+        // CI shape: {"type": "tap", "key": "editor"} /
+        // {"type": "type", "text": "..."} / {"type": "key", ...}.
+        // Legacy shape {"tap": "editor"} / {"type": "<text>"} also
+        // accepted when no key/text field disambiguates.
+        let kind = json_str(item, "type")
+        if kind == "tap" {
+            ev.kind = "tap"
+            ev.key = json_str(item, "key")
+        } else if kind == "type" && json_str(item, "text") != "" {
+            ev.kind = "type"
+            ev.text = json_str(item, "text")
+        } else if kind == "key" {
+            ev.kind = "key"
+            ev.key = json_str(item, "key")
+        } else if json_str(item, "tap") != "" {
             ev.kind = "tap"
             ev.key = json_str(item, "tap")
-        } else if json_str(item, "type") != "" {
+        } else if kind != "" {
             ev.kind = "type"
-            ev.text = json_str(item, "type")
+            ev.text = kind
         } else if json_str(item, "key") != "" {
             ev.kind = "key"
             ev.key = json_str(item, "key")
