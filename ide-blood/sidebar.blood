@@ -473,27 +473,35 @@ priv fn sidebar_head<Msg>(
 }
 
 /// Scroll list: explorer tree or examples, then outline and
-/// libraries. Own function for the same reason as
-/// `sidebar_head`: the body helpers are handed `mut v` two
-/// closures deep (scroll>col), not four.
+/// libraries. Explicit `open_scroll`/`open_col` + `end` instead
+/// of the closure containers: forwarding the closure's borrowed
+/// `mut v` (with captured `s`/`st`/`send`) to the body helpers
+/// was refused as `view_escapes` (borrowed at the
+/// `examples_body` call), and `ui.View` has no clone to write at
+/// the argument. Here `v`/`s`/`st`/`send` stay plain parameters
+/// of this function, as in `draw_sidebar` -> `sidebar_root`.
+/// Same keys, boxes and declaration order as `v.scroll`/`v.col`
+/// (they are `open_*` + `defer end`); the only difference is a
+/// scratch event probe declares this subtree instead of pruning
+/// it, which the probe's unpruned retry already allows.
 priv fn sidebar_list<Msg>(
     s: SidebarState, mut v: ui.View<Msg>, st: SidebarStyles,
     send: |move SidebarMsg| -> Msg,
 ) {
-    v.scroll("sidebar_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("sidebar_list", ui.Box {
-            w: .Fill, h: .Hug, gap: 3.0
-            style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
-        }) { mut v =>
-            if s.mode == .Explorer {
-                explorer_body(s, mut v, st.clone(), send)
-            } else {
-                examples_body(s, mut v, st.clone(), send)
-            }
-            outline_section(s, mut v, st.clone(), send)
-            libraries_section(s, mut v, st.clone(), send)
-        }
+    let scroll_g = v.open_scroll("sidebar_scroll", ui.Box { w: .Fill, h: .Fill })
+    let list_g = v.open_col("sidebar_list", ui.Box {
+        w: .Fill, h: .Hug, gap: 3.0
+        style: v.style(ui.Style { pad: ui.Insets.all(10.0) })
+    })
+    if s.mode == .Explorer {
+        explorer_body(s, mut v, st.clone(), send)
+    } else {
+        examples_body(s, mut v, st.clone(), send)
     }
+    outline_section(s, mut v, st.clone(), send)
+    libraries_section(s, mut v, st.clone(), send)
+    v.end(move list_g)
+    v.end(move scroll_g)
 }
 
 /// Sidebar root row. Styles arrive as `move` parameters so the

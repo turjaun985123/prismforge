@@ -340,12 +340,12 @@ priv fn preview_card<Msg: std.Clone>(
 }
 
 /// One parameter row (slider / toggle / fixed value). The slider
-/// callback captures a `let`-bound copy of the index, never the
-/// parameter itself: capturing a `move` parameter (even via
-/// `i.clone()` inside the body) borrows that slot, and `v` then
-/// holds a view of `i` past its lender (view_escapes). A `let` copy
-/// of a read parameter is captured by value — the idiom in Blood's
-/// own kit tests (`let base = s.base`, then capture `base`).
+/// callback `move`s a `let`-bound copy of the index, never the
+/// parameter itself: capturing the parameter (even via `i.clone()`
+/// inside the body) or a bare `let` copy borrows that slot, and
+/// `v` then holds a view of it past its scope (view_escapes).
+/// `idx` is an owned local, so `move idx` in the closure body
+/// hands it over by value, as the checker's hint prescribes.
 /// Slider row geometry per 07 §4: label 88, slider centre, value
 /// chip 52.
 priv fn param_row<Msg: std.Clone>(
@@ -360,7 +360,7 @@ priv fn param_row<Msg: std.Clone>(
                 min: p.min, max: p.max, step: p.step
                 width: inner - 88.0 - 52.0 - 16.0
             }
-            ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(idx, value)))
+            ui.kit.slider(mut v, "slider", p.label, p.value, spec, .Dark, |value| lift(move .ParamChanged(move idx, value)))
             let chip_st = v.style(ui.Style {
                 bg: .Some(preview_col(PREVIEW_BG_INPUT)), radius: 6.0, corners: .Rounded
                 border_w: 1.0, border: .Some(preview_col(PREVIEW_BORDER_HAIRLINE))
