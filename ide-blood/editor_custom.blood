@@ -990,7 +990,7 @@ priv fn custom_paint_squiggles(segs: Vec<CustomSeg>, mut c: ui.canvas.Ctx) {
         c.line(
             ui.canvas.Pt.new(seg.x0, seg.y0),
             ui.canvas.Pt.new(seg.x1, seg.y1),
-            ui.canvas.StrokeStyle { width: 3.8, ink: ink },
+            ui.canvas.StrokeStyle { width: 2.8, ink: ink },
         )
     }
 }
@@ -1073,6 +1073,25 @@ priv fn custom_line_row<Msg>(
                     custom_display_col(source, line_start, hi),
                     char_w, line_h, 0x8b5cf6u32, 0.38, mut v,
                 )
+            }
+            // Diagnostic span wash (error-lens style): the squiggle
+            // alone is easy to miss at a glance, so the offending
+            // span also carries a translucent red/amber background.
+            for i in 0..diags.len() {
+                let d = diags[i].clone()
+                if d.end > line_start && d.start < line_end {
+                    let lo = if d.start > line_start { d.start } else { line_start }
+                    let hi = if d.end < line_end { d.end } else { line_end }
+                    custom_rect_layer(
+                        "diag-${i}",
+                        custom_display_col(source, line_start, lo),
+                        custom_display_col(source, line_start, hi),
+                        char_w, line_h,
+                        if d.severity == 1 { 0xff2a4du32 } else { 0xffb86bu32 },
+                        if d.severity == 1 { 0.58 } else { 0.40 },
+                        mut v,
+                    )
+                }
             }
             // Token text: one fixed-width mono node per span slice.
             v.row("tokens", ui.Box { gap: 0.0, h: .Fixed(line_h) }) { mut v =>
