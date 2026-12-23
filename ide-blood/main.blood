@@ -4276,7 +4276,8 @@ priv fn run_file_dialog_probe(mode: str) -> u8 needs { std.sys.Process, std.sys.
 
 priv fn json_escape(text: str) -> str {
     let out = ""
-    for i in 0..text.len() {
+    let i: u64 = 0
+    while i < text.len() {
         let b = text.byte(i)
         if b == '"' {
             out = "${out}\\\""
@@ -4290,9 +4291,16 @@ priv fn json_escape(text: str) -> str {
             out = "${out}\\t"
         } else if b < 32u8 {
             out = "${out} "
-        } else {
+        } else if b < 128u8 {
             out = "${out}${str_range(text, i, i + 1)}"
+        } else {
+            // Copy the whole UTF-8 scalar; slicing one byte of it
+            // traps on the char-boundary check.
+            let clen: u64 = if b >= 240u8 { 4 } else if b >= 224u8 { 3 } else { 2 }
+            out = "${out}${str_range(text, i, i + clen)}"
+            i += clen - 1
         }
+        i += 1
     }
     move out
 }
