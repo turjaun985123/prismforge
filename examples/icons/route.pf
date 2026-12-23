@@ -1,0 +1,130 @@
+// Icon: dotted route between two location pins — start pin low-left,
+// destination pin high-right, the path a chain of dots along two
+// chained quadratic beziers (an S-curve).
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer,
+//            export is RGB8), so bg 0 currently falls back to white
+//            until alpha export lands. Coverage is still tracked in
+//            `cov` and emitted as layer alpha, ready for that day.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+//
+// Try: prismforge run examples/icons/route.pf --param style=0
+//      prismforge run examples/icons/route.pf --param ink=#14532D
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0022, 0.0022, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Unit pin body (head circle + tail triangle, smooth-unioned), placed
+// at `center` and scaled by s. Unit pin spans y in [-0.72, 0.66];
+// the distance is rescaled so stroke widths stay in canvas units.
+fn pin_d(p: vec2, center: vec2, s: float) -> float {
+    let q = (p - center) / s;
+    let head = sd_circle(q - vec2(0.0, 0.20), 0.46);
+    let tail = sd_triangle(q, vec2(-0.37, 0.0), vec2(0.37, 0.0), vec2(0.0, -0.72));
+    return sdf_smooth_union(head, tail, 0.06) * s;
+}
+
+scene "Icon Route" {
+    resolution 512 x 512;
+    seed 106;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // Pin anchors. Tips (the actual locations) are at
+        // start_tip = (-0.47, -0.528) and end_tip = (0.47, 0.092).
+        let start_c = vec2(-0.47, -0.24);
+        let end_c = vec2(0.47, 0.38);
+        let pin_s = 0.40;
+
+        // --- Dotted route, drawn first so the pins cap its ends.
+        // Two quadratic beziers meeting at (-0.02, -0.20); dots are
+        // placed by curve parameter, near-uniform because both spans
+        // have similar length. ---
+        var dots = 0.0;
+        for i in 1..11 {
+            let t = float(i) / 11.0;
+            let q = bezier_point(vec2(-0.47, -0.528), vec2(-0.50, 0.02), vec2(-0.02, -0.20), t);
+            dots = max(dots, mfill(sd_circle(p - q, 0.033)));
+        }
+        for i in 0..11 {
+            let t = float(i) / 11.0;
+            let q = bezier_point(vec2(-0.02, -0.20), vec2(0.30, -0.34), vec2(0.47, 0.092), t);
+            dots = max(dots, mfill(sd_circle(p - q, 0.033)));
+        }
+        col = mix(col, ink, dots);
+        cov = max(cov, dots);
+
+        // --- Pins. Colour style: ink start, accent destination.
+        // Filled: both ink silhouettes, holes knocked out.
+        // Line: white bodies, ink outlines, ringed holes. ---
+        let start_body = pin_d(p, start_c, pin_s);
+        let end_body = pin_d(p, end_c, pin_s);
+        let start_hole = sd_circle(p - start_c - vec2(0.0, 0.08), 0.076);
+        let end_hole = sd_circle(p - end_c - vec2(0.0, 0.08), 0.076);
+
+        if style == 0 {
+            col = mix(col, #FFFFFF, mfill(start_body));
+            cov = max(cov, mfill(start_body));
+            col = mix(col, #FFFFFF, mfill(end_body));
+            cov = max(cov, mfill(end_body));
+            let outlines = max(mline(start_body, hw), mline(end_body, hw));
+            col = mix(col, ink, outlines);
+            cov = max(cov, outlines);
+            let hole_rings = max(mline(start_hole, hw * 0.8), mline(end_hole, hw * 0.8));
+            col = mix(col, ink, hole_rings);
+            cov = max(cov, hole_rings);
+        } else if style == 1 {
+            col = mix(col, ink, mfill(start_body));
+            cov = max(cov, mfill(start_body));
+            col = mix(col, ink, mfill(end_body));
+            cov = max(cov, mfill(end_body));
+            col = mix(col, #FFFFFF, mfill(start_hole));
+            cov = cov * (1.0 - mfill(start_hole));
+            col = mix(col, #FFFFFF, mfill(end_hole));
+            cov = cov * (1.0 - mfill(end_hole));
+        } else {
+            col = mix(col, ink, mfill(start_body));
+            cov = max(cov, mfill(start_body));
+            col = mix(col, #E4572E, mfill(end_body));
+            cov = max(cov, mfill(end_body));
+            let outlines = max(mline(start_body, hw), mline(end_body, hw));
+            col = mix(col, ink, outlines);
+            cov = max(cov, outlines);
+            col = mix(col, #FFFFFF, mfill(start_hole));
+            cov = max(cov, mfill(start_hole));
+            col = mix(col, #FFFFFF, mfill(end_hole));
+            cov = max(cov, mfill(end_hole));
+        }
+
+        color = col;
+        alpha = cov;
+    }
+    export "route.png";
+}

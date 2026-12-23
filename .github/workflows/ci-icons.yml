@@ -1,0 +1,195 @@
+name: CI Icons (icon/object pack renders + contact sheets)
+
+# Split CI per problem (house law): this job renders the standalone
+# icon/object pack (examples/icons 22 + examples/objects 14, each an
+# individual self-contained .pf -- user rule: no shared library,
+# creative originals) and needs apt ffmpeg for the pixel asserts,
+# which the other jobs should not pay for. ci-script/ci-render
+# trigger on main only, so an icons job bolted onto either would
+# never run on blood-port; drop blood-port from branches after the
+# merge (ci-video precedent).
+#
+# Alpha honesty: transparent-background export is NOT supported by
+# the engine today (opaque RGB scene background, RGB8 encoders --
+# audit 23-icon-audit.md section 4). This job asserts opaque
+# declared-background corners and PNG colour type 2 (no alpha); it
+# does not fake a transparency pass. See icon-assert.py.
+on:
+  push:
+    branches: [main, blood-port]
+    paths:
+      - "examples/icons/**"
+      - "examples/objects/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/ci-icons.yml"
+      - ".github/scripts/icon-assert.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-icons-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  icons:
+    name: icons+objects render, sheets, pixel asserts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: render
+      # Deterministic ffmpeg for icon-assert.py rawvideo decoding
+      # (ci-video precedent); do not rely on the runner image.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -version | head -1
+      # Built once; every render below reuses this binary.
+      - run: cargo build --release
+
+      # Render EVERY file before failing: failures are collected per
+      # file (name + log in the artifact) and the step exits non-zero
+      # only after all icons, objects, 64px icon renders and the
+      # determinism re-render have been attempted, so one broken .pf
+      # cannot hide the state of the other 35. Each file renders at
+      # its declared scene resolution (icons 512x512, objects
+      # 1024x1024 / 1280x720) with default params -- no overrides.
+      #
+      # 64px legibility renders: `run` has no --resolution flag
+      # (audit section 9), so the scene resolution literal is
+      # rewritten in a /tmp copy of each icon. The aa/stroke params
+      # stay at their 512-tuned defaults; whether the result is
+      # legible is a human verdict on the artifact, CI asserts only
+      # non-blank.
+      - name: Render all icons/objects (+64px icons, determinism)
+        run: |
+          set +e
+          shopt -s nullglob
+          mkdir -p output/icons/icons output/icons/objects \
+            output/icons/small output/icons/determinism \
+            output/icons/sheets output/icons/logs /tmp/pf-icons-small
+          failures=()
+          render_one() {
+            src="$1"; dst="$2"; log="$3"
+            start=$(date +%s)
+            ./target/release/prismforge run "$src" -o "$dst" --overwrite \
+              >"$log" 2>&1
+            rc=$?
+            secs=$(( $(date +%s) - start ))
+            if [ "$rc" -eq 0 ] && [ -s "$dst" ]; then
+              echo "PASS $src -> $dst (${secs}s)"
+            else
+              echo "FAIL $src -> $dst (rc=$rc, ${secs}s); log tail:"
+              tail -n 20 "$log"
+              failures+=("$src")
+            fi
+          }
+          for f in examples/icons/*.pf; do
+            name=$(basename "$f" .pf)
+            render_one "$f" "output/icons/icons/$name.png" \
+              "output/icons/logs/icons-$name.log"
+          done
+          for f in examples/objects/*.pf; do
+            name=$(basename "$f" .pf)
+            render_one "$f" "output/icons/objects/$name.png" \
+              "output/icons/logs/objects-$name.log"
+          done
+          for f in examples/icons/*.pf; do
+            name=$(basename "$f" .pf)
+            copy="/tmp/pf-icons-small/$name.pf"
+            sed -E '0,/resolution[[:space:]]+[0-9]+[[:space:]]*x[[:space:]]*[0-9]+/s//resolution 64 x 64/' \
+              "$f" >"$copy"
+            if ! grep -Eq 'resolution[[:space:]]+64[[:space:]]*x[[:space:]]*64' "$copy"; then
+              echo "FAIL $f: could not rewrite resolution to 64x64"
+              failures+=("$f (64px copy)")
+              continue
+            fi
+            render_one "$copy" "output/icons/small/$name.png" \
+              "output/icons/logs/small-$name.log"
+          done
+          # Determinism: one icon rendered a second time; icon-assert
+          # requires byte-identical md5.
+          render_one examples/icons/status-check.pf \
+            output/icons/determinism/status-check.png \
+            output/icons/logs/determinism-status-check.log
+
+          : > output/icons/render-failures.txt
+          if [ "${#failures[@]}" -gt 0 ]; then
+            printf '%s\n' "${failures[@]}" > output/icons/render-failures.txt
+          fi
+          echo "render failures: ${#failures[@]}"
+          if [ "${#failures[@]}" -gt 0 ]; then
+            printf '  %s\n' "${failures[@]}"
+            exit 1
+          fi
+
+      # Contact sheets via the existing CLI (icons grid, objects
+      # grid) for the human eye gate. Known CLI limit (audit
+      # section 9): thumbs are forced 420x236 landscape, so square
+      # icons are squashed in the sheet -- the individual PNGs in
+      # the artifact are the truth. Input dirs live in /tmp so the
+      # artifact does not duplicate every render; tile order is
+      # sorted filename, row-major (image_files sorts), recorded in
+      # sheets/<kind>-order.txt. Runs even if some renders failed,
+      # sheeting whatever did render.
+      - name: Contact sheets (icons grid, objects grid)
+        if: always()
+        run: |
+          set +e
+          mkdir -p output/icons/sheets
+          fail=0
+          make_sheet() {
+            kind="$1"; cols="$2"
+            input="/tmp/pf-sheet-$kind"
+            rm -rf "$input"; mkdir -p "$input"
+            cp output/icons/"$kind"/*.png "$input"/ 2>/dev/null
+            count=$(ls "$input"/*.png 2>/dev/null | wc -l)
+            (cd "$input" && ls *.png 2>/dev/null) \
+              > "output/icons/sheets/$kind-order.txt"
+            if [ "$count" -eq 0 ]; then
+              echo "FAIL sheet $kind: no renders to sheet"
+              fail=1; return
+            fi
+            if ./target/release/prismforge contact-sheet \
+                 --input "$input" --columns "$cols" \
+               && [ -s "$input/contact-sheet.jpg" ]; then
+              cp "$input/contact-sheet.jpg" \
+                "output/icons/sheets/$kind-contact-sheet.jpg"
+              echo "PASS sheet $kind: $count tiles, $cols columns"
+            else
+              echo "FAIL sheet $kind: contact-sheet CLI failed"
+              fail=1
+            fi
+          }
+          make_sheet icons 6
+          make_sheet objects 5
+          exit "$fail"
+
+      # Pixel asserts (meaningful image, coverage, bbox margins,
+      # opaque bg corners, alpha honesty, 64px non-blank,
+      # determinism md5): stdlib + ffmpeg, no PIL. Runs even after
+      # render/sheet failures so asserts.json reports every file.
+      - name: Icon/object pixel asserts
+        if: always()
+        run: |
+          mkdir -p output/icons
+          python3 .github/scripts/icon-assert.py output/icons examples
+
+      # Renders/sheets live in CI artifacts only, never committed.
+      # Uploaded even on failure: the sheet is how a human sees what
+      # broke.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prismforge-icons
+          path: output/icons/
+          if-no-files-found: warn
+          retention-days: 30

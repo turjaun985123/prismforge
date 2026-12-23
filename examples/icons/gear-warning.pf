@@ -1,0 +1,220 @@
+// Gear with Warning Badge — original icon design, 512x512 template.
+//
+// An eight-tooth gear (angular tooth profile, hub hole) with a
+// warning badge overlapping its lower-right: yellow disc, white
+// border ring, charcoal exclamation.
+//
+// Styles (param `style`): all five supported.
+//   0 line        ink gear outline, warn badge outline + exclamation
+//                 over a `bg`-coloured backing disc
+//   1 flat        filled gear, filled badge with white border ring
+//   2 glossy-3D   gradients + specular highlights on gear and badge,
+//                 soft cast shadow
+//   3 brush       tapered, noise-wobbled outlines, dry-brush breakup
+//   4 neon-glow   glowing gear outline and badge; dark background
+//                 unless `dark_bg = 0`
+//
+// Alpha note: the engine scene background is an opaque RGB colour, so
+// true transparent-background export is NOT supported today. Layers
+// are alpha-masked over the `bg` layer; `bg_alpha < 1` only reveals
+// the literal scene `background` colour, not transparency. Flagged.
+//
+// Render: prismforge run examples/icons/gear-warning.pf -o gear.png
+// Coordinates: centered_uv, +y up, [-1, 1] on both axes at 512x512.
+// `aa` is the in-shader edge width (~1.3 px at 512); scale by
+// 512 / height at other sizes (no resolution builtin).
+
+param style: int = 1 range(0, 4);
+param stroke_w: float = 0.05 range(0.02, 0.14);  // stroke half-width
+param aa: float = 0.005 range(0.001, 0.03);      // edge softness
+param ink: color = #5B6B7F;                      // gear slate
+param warn: color = #F2B705;                     // badge yellow
+param glyph_ink: color = #26221A;                // charcoal on yellow
+param bg: color = #FFFFFF;
+param bg_alpha: float = 1.0 range(0.0, 1.0);
+param dark_bg: int = 1 range(0, 1);              // style 4 only
+
+// Gear silhouette. The tooth radius is an angular profile, so this
+// is an approximate SDF (gradient near 1 at the rim); fill()/stroke
+// widths stay visually even. Hub hole subtracted manually.
+fn gear_d(p: vec2) -> float {
+    let q = p - vec2(-0.10, 0.12);
+    let r = length(q);
+    let ang = atan2(q.y, q.x);
+    let tooth = pow(0.5 + 0.5 * cos(ang * 8.0), 1.5);
+    let rim = r - (0.44 + 0.09 * tooth);
+    return max(rim, 0.19 - r);
+}
+
+fn badge_d(p: vec2) -> float {
+    return sd_circle(p - vec2(0.40, -0.40), 0.30);
+}
+
+// Badge exclamation, centred on the badge.
+fn badge_glyph_d(p: vec2, w: float) -> float {
+    let bar = sd_segment(p, vec2(0.40, -0.23), vec2(0.40, -0.43), w);
+    let dot = sd_circle(p - vec2(0.40, -0.54), w * 1.15);
+    return min(bar, dot);
+}
+
+fn badge_glyph_center_d(p: vec2) -> float {
+    let bar = sd_segment(p, vec2(0.40, -0.23), vec2(0.40, -0.43), 0.0);
+    let dot = sd_circle(p - vec2(0.40, -0.54), 0.045);
+    return min(bar, dot);
+}
+
+scene "gear-warning" {
+    resolution 512 x 512;
+    seed 4106;
+    background #FFFFFF;
+
+    layer bg_layer {
+        var base = bg;
+        if style == 4 && dark_bg == 1 {
+            base = #0A0D14;
+        }
+        if style == 4 {
+            let vig = clamp(length(centered_uv) * 0.55, 0.0, 1.0);
+            base = mix(base, #000000, vig * 0.55);
+        }
+        color = base;
+        alpha = bg_alpha;
+    }
+
+    // Soft cast shadow of gear + badge, glossy style only.
+    layer shadow {
+        var a = 0.0;
+        if style == 2 {
+            let q = centered_uv - vec2(0.035, -0.055);
+            let d = min(gear_d(q), badge_d(q));
+            a = fill(d, 0.085) * 0.30;
+        }
+        color = #101828;
+        alpha = a;
+    }
+
+    layer gear {
+        let p = centered_uv;
+        let gd = gear_d(p);
+        var col = ink;
+        var a = 0.0;
+        if style == 0 {
+            a = fill(abs(gd) - stroke_w, aa);
+            col = ink;
+        } else if style == 1 {
+            a = fill(gd, aa);
+            col = ink;
+        } else if style == 2 {
+            let t = clamp((p.y + 0.45) / 1.1, 0.0, 1.0);
+            var body = mix(
+                mix(ink, #000000, 0.38),
+                mix(ink, #FFFFFF, 0.42),
+                pow(t, 1.25),
+            );
+            let hl = fill(
+                sd_circle(vec2((p.x + 0.32) * 1.4, (p.y - 0.42) * 2.3), 0.30),
+                0.20,
+            );
+            body = mix(body, #FFFFFF, hl * 0.45);
+            let rim = fill(abs(gd + 0.012) - 0.012, aa);
+            body = mix(body, mix(ink, #000000, 0.45), rim * 0.50);
+            col = body;
+            a = fill(gd, aa);
+        } else if style == 3 {
+            let wob = 0.75 + 0.55 * noise(p * 5.0, 1601.0);
+            let dry = 0.45
+                + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 4904.0));
+            a = fill(
+                abs(gd + (noise(p * 4.0, 2702.0) - 0.5) * 0.03)
+                    - stroke_w * 1.25 * wob,
+                aa * 1.6,
+            ) * dry;
+            col = mix(ink, mix(ink, #000000, 0.25), noise(p * 9.0, 6005.0) * 0.6);
+        } else {
+            let d = abs(gd) - stroke_w * 0.62;
+            let core = fill(d, aa);
+            let glow_a = exp(-max(d, 0.0) / 0.055);
+            a = max(core, glow_a * 0.72);
+            col = mix(mix(ink, #FFFFFF, 0.30), #FFFFFF, core * 0.72);
+        }
+        color = col;
+        alpha = a;
+    }
+
+    layer badge {
+        let p = centered_uv;
+        let bd = badge_d(p);
+        var backing = bg;
+        if style == 4 && dark_bg == 1 {
+            backing = #0A0D14;
+        }
+        var col = warn;
+        var a = 0.0;
+        if style == 0 {
+            let disc = fill(bd, aa);
+            let ring = fill(abs(bd) - stroke_w, aa);
+            let glyph = fill(badge_glyph_d(p, stroke_w * 0.9), aa);
+            a = max(disc, max(ring, glyph));
+            col = mix(backing, warn, max(ring, glyph));
+        } else if style == 1 {
+            let border = fill(
+                abs(sd_circle(p - vec2(0.40, -0.40), 0.315)) - 0.018,
+                aa,
+            );
+            let glyph = fill(badge_glyph_d(p, stroke_w * 1.5), aa);
+            a = max(fill(bd, aa), border);
+            col = mix(mix(warn, #FFFFFF, border), glyph_ink, glyph);
+        } else if style == 2 {
+            let border = fill(
+                abs(sd_circle(p - vec2(0.40, -0.40), 0.315)) - 0.018,
+                aa,
+            );
+            let t = clamp((p.y + 0.72) / 0.65, 0.0, 1.0);
+            var body = mix(
+                mix(warn, #000000, 0.30),
+                mix(warn, #FFFFFF, 0.45),
+                pow(t, 1.25),
+            );
+            let hl = fill(
+                sd_circle(vec2((p.x - 0.28) * 1.6, (p.y + 0.22) * 2.4), 0.20),
+                0.16,
+            );
+            body = mix(body, #FFFFFF, hl * 0.50);
+            let glyph_shadow = fill(
+                badge_glyph_d(p - vec2(0.0, -0.015), stroke_w * 1.5),
+                aa,
+            );
+            body = mix(body, mix(warn, #000000, 0.45), glyph_shadow * 0.35);
+            let glyph = fill(badge_glyph_d(p, stroke_w * 1.5), aa);
+            a = max(fill(bd, aa), border);
+            col = mix(mix(body, #FFFFFF, border), glyph_ink, glyph);
+        } else if style == 3 {
+            let disc = fill(bd, aa);
+            let wob = 0.75 + 0.55 * noise(p * 6.0, 1701.0);
+            let ring = fill(
+                abs(bd + (noise(p * 5.0, 2802.0) - 0.5) * 0.025)
+                    - stroke_w * 1.2 * wob,
+                aa * 1.6,
+            );
+            let glyph = fill(
+                badge_glyph_center_d(p)
+                    - stroke_w * 1.5 * (0.7 + 0.6 * noise(p * 7.0, 3803.0)),
+                aa * 1.6,
+            );
+            let dry = 0.45
+                + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 5004.0));
+            a = max(disc, max(ring, glyph) * dry);
+            col = mix(backing, warn, max(ring, glyph) * dry);
+        } else {
+            let d = min(abs(bd), badge_glyph_center_d(p)) - stroke_w * 0.58;
+            let core = fill(d, aa);
+            let glow_a = exp(-max(d, 0.0) / 0.055);
+            a = max(core, glow_a * 0.75);
+            col = mix(mix(warn, #FFFFFF, 0.18), #FFFFFF, core * 0.72);
+        }
+        color = col;
+        alpha = a;
+    }
+
+    export "gear-warning.png";
+}

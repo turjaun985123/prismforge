@@ -1,0 +1,102 @@
+// Fiber Trails — blue fiber-optic light trails (background, 1280x720).
+//
+// Original stylized approximation: eighteen curved glowing strands
+// (quadratic beziers with hashed endpoints and control points) over a
+// deep navy field, a bright bead on each strand, and hashed sparkle
+// dots. Not a photograph and not traced from one; real fiber bundles
+// have far more strands and no visible bead per strand.
+//
+// Render:  prismforge run examples/objects/fiber-trails.pf
+// Params:  --param hue=0.52 (strand hue, 0..1; default blue)
+//          --param bg=#030914 (field colour)
+//          --param seed_salt=17 (reshuffles strand layout)
+//          --param glow=1.2 (overall strand brightness)
+// Deterministic: fixed scene seed, all randomness is hashed.
+
+param hue: float = 0.58 range(0.0, 1.0);
+param bg: color = #030914;
+param seed_salt: float = 17.0 range(0.0, 999.0);
+param glow: float = 1.0 range(0.2, 2.0);
+
+const STRANDS: float = 18.0;
+
+scene "Fiber Trails" {
+    resolution 1280 x 720;
+    seed 5817;
+    background #030914;
+
+    // Deep field: vertical gradient plus a faint central bloom so
+    // the strands sit in light rather than on flat black.
+    layer field {
+        let p = vec2(uv.x * aspect, uv.y);
+        let grad = mix(bg, hsv(hue, 0.85, 0.14), uv.y * 0.55);
+        let centre = vec2(aspect * 0.5, 0.5);
+        let bloom = exp(-length(p - centre) * 2.4) * 0.10;
+        color = grad + hsv(hue, 0.80, 1.0) * bloom;
+        alpha = 1.0;
+    }
+
+    // Sparkle dots behind the strands: one hashed point per grid
+    // cell, most cells empty. Cell-local distance keeps dots round.
+    layer dots {
+        blend additive;
+        let p = vec2(uv.x * aspect, uv.y);
+        let cell = vec2(floor(p.x * 56.0), floor(p.y * 56.0));
+        let h = hash2(cell, seed_salt + 101.0);
+        let ctr = vec2(
+            hash2(cell, seed_salt + 102.0),
+            hash2(cell, seed_salt + 103.0),
+        );
+        let local = vec2(p.x * 56.0 - cell.x, p.y * 56.0 - cell.y) - ctr;
+        let d2 = dot(local, local);
+        let spark = step(0.90, h) * exp(-d2 * 140.0) * (0.25 + 0.75 * h);
+        color = hsv(hue - 0.04, 0.45, 1.0) * spark * 0.55;
+        alpha = clamp(spark, 0.0, 1.0);
+    }
+
+    // The strands. Each enters at the left edge, exits at the right,
+    // and bows through a hashed control point. Core + halo are both
+    // exponentials of the bezier distance, so the glow falls off
+    // like light in a fibre rather than a stroked line.
+    layer strands {
+        blend additive;
+        let p = vec2(uv.x * aspect, uv.y);
+        var col = rgb(0.0, 0.0, 0.0);
+        var energy = 0.0;
+        for i in 0..18 {
+            let fi = float(i);
+            let h1 = hash2(vec2(fi, 1.0), seed_salt);
+            let h2 = hash2(vec2(fi, 2.0), seed_salt);
+            let h3 = hash2(vec2(fi, 3.0), seed_salt);
+            let h4 = hash2(vec2(fi, 4.0), seed_salt);
+            let h5 = hash2(vec2(fi, 5.0), seed_salt);
+            let h6 = hash2(vec2(fi, 6.0), seed_salt);
+            let y0 = 0.06 + 0.88 * (fi + 0.5) / STRANDS + (h1 - 0.5) * 0.05;
+            let y1 = clamp(y0 + (h2 - 0.5) * 0.62, 0.04, 0.96);
+            let a = vec2(-0.06, y0);
+            let c = vec2(aspect + 0.06, y1);
+            let b = vec2(
+                aspect * (0.32 + 0.36 * h3),
+                (y0 + y1) * 0.5 + (h4 - 0.5) * 0.48,
+            );
+            let d = abs(sd_bezier(p, a, b, c));
+            let core = exp(-d * 230.0);
+            let halo = exp(-d * 30.0) * 0.32;
+            // One bright bead per strand at a hashed position.
+            let bead_pos = bezier_point(a, b, c, 0.12 + 0.76 * h5);
+            let bead_d = p - bead_pos;
+            let bead = exp(-dot(bead_d, bead_d) * 2400.0) * 1.15;
+            // Strands fade slightly where they leave the frame.
+            let edge = smoothstep(0.0, 0.10, uv.x)
+                * (1.0 - smoothstep(0.90, 1.0, uv.x));
+            let e = (core * 0.85 + halo) * (0.45 + 0.55 * edge) + bead;
+            col = col + hsv(hue + (h6 - 0.5) * 0.07, 0.72, 1.0) * e;
+            energy += e;
+        }
+        color = col * glow;
+        alpha = clamp(energy * glow, 0.0, 1.0);
+    }
+
+    effects { vignette(0.22); }
+    export "fiber-trails.png";
+}

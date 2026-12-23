@@ -1,0 +1,258 @@
+// Plug Disconnect with Spark — original icon design, 512x512.
+//
+// A two-prong plug pulled out of its socket, tilted on the diagonal,
+// cables curving away to opposite corners, and a four-point spark
+// star in the gap between prong tips and socket face.
+//
+// Styles (param `style`): all five supported.
+//   0 line        ink outlines, filled spark
+//   1 flat        filled bodies, metal prongs, dark cables, spark
+//   2 glossy-3D   body gradient + specular highlight + rim, soft
+//                 cast shadow, spark halo
+//   3 brush       tapered, noise-wobbled outlines, dry-brush breakup
+//   4 neon-glow   glowing outlines and spark; dark background
+//                 unless `dark_bg = 0`
+//
+// Alpha note: the engine scene background is an opaque RGB colour, so
+// true transparent-background export is NOT supported today. The icon
+// layer is alpha-masked over the `bg` layer; `bg_alpha < 1` only
+// reveals the literal scene `background` colour, not transparency.
+// Flagged for the integrator.
+//
+// Render: prismforge run examples/icons/plug-disconnect.pf -o plug.png
+// Coordinates: centered_uv, +y up, [-1, 1] at 512x512; the design is
+// drawn axis-aligned in q = rotate(p, 0.32) space, so it sits on a
+// diagonal. `aa` ~1.3 px at 512; scale by 512 / height elsewhere.
+
+param style: int = 1 range(0, 4);
+param stroke_w: float = 0.045 range(0.02, 0.12); // stroke half-width
+param aa: float = 0.005 range(0.001, 0.03);      // edge softness
+param ink: color = #33526E;                      // plug/socket body
+param cable_ink: color = #22303F;
+param metal: color = #9AA7B8;                    // prongs
+param spark_ink: color = #F5A623;                // spark amber
+param bg: color = #FFFFFF;
+param bg_alpha: float = 1.0 range(0.0, 1.0);
+param dark_bg: int = 1 range(0, 1);              // style 4 only
+
+// Plug body (left) and socket body (right), q space.
+fn body_d(q: vec2) -> float {
+    let plug = sd_rounded_box(q - vec2(-0.42, 0.0), vec2(0.20, 0.24), 0.07);
+    let socket = sd_rounded_box(q - vec2(0.44, 0.0), vec2(0.22, 0.27), 0.08);
+    return min(plug, socket);
+}
+
+// Socket face plate (left edge of the socket).
+fn face_d(q: vec2) -> float {
+    return sd_rounded_box(q - vec2(0.285, 0.0), vec2(0.045, 0.22), 0.04);
+}
+
+// Two slot holes in the face plate.
+fn slot_d(q: vec2) -> float {
+    let a = sd_segment(q, vec2(0.285, 0.06), vec2(0.285, 0.16), 0.028);
+    let b = sd_segment(q, vec2(0.285, -0.16), vec2(0.285, -0.06), 0.028);
+    return min(a, b);
+}
+
+// Grip ridges on the plug body.
+fn ridge_d(q: vec2) -> float {
+    let a = sd_segment(q, vec2(-0.52, -0.16), vec2(-0.52, 0.16), 0.0);
+    let b = sd_segment(q, vec2(-0.44, -0.16), vec2(-0.44, 0.16), 0.0);
+    return min(a, b);
+}
+
+// Cables: quadratic beziers leaving each body toward a corner.
+// cable_center_d is the centreline distance; cable_d is the filled
+// cable of half-width 0.055.
+fn cable_center_d(q: vec2) -> float {
+    let left = sd_bezier(
+        q,
+        vec2(-0.60, 0.0),
+        vec2(-0.86, 0.06),
+        vec2(-0.96, -0.36),
+    );
+    let right = sd_bezier(
+        q,
+        vec2(0.64, 0.0),
+        vec2(0.88, -0.02),
+        vec2(0.97, 0.38),
+    );
+    return min(left, right);
+}
+
+fn cable_d(q: vec2) -> float {
+    return cable_center_d(q) - 0.055;
+}
+
+// Prongs reaching from the plug toward the socket, half-width w.
+fn prong_d(q: vec2, w: float) -> float {
+    let a = sd_segment(q, vec2(-0.24, 0.11), vec2(-0.03, 0.11), w);
+    let b = sd_segment(q, vec2(-0.24, -0.11), vec2(-0.03, -0.11), w);
+    return min(a, b);
+}
+
+// Four-point spark star in the gap, centre (0.11, 0).
+fn spark_d(q: vec2) -> float {
+    let c = vec2(0.11, 0.0);
+    var d = sd_circle(q - c, 0.035);
+    d = min(d, sd_segment(q, c + vec2(0.0, -0.17), c + vec2(0.0, 0.17), 0.020));
+    d = min(d, sd_segment(q, c + vec2(-0.13, 0.0), c + vec2(0.13, 0.0), 0.020));
+    d = min(d, sd_segment(q, c + vec2(-0.08, -0.08), c + vec2(0.08, 0.08), 0.014));
+    d = min(d, sd_segment(q, c + vec2(-0.08, 0.08), c + vec2(0.08, -0.08), 0.014));
+    return d;
+}
+
+scene "plug-disconnect" {
+    resolution 512 x 512;
+    seed 4107;
+    background #FFFFFF;
+
+    layer bg_layer {
+        var base = bg;
+        if style == 4 && dark_bg == 1 {
+            base = #070B16;
+        }
+        if style == 4 {
+            let vig = clamp(length(centered_uv) * 0.55, 0.0, 1.0);
+            base = mix(base, #000000, vig * 0.55);
+        }
+        color = base;
+        alpha = bg_alpha;
+    }
+
+    // Soft cast shadow of bodies + cables, glossy style only.
+    layer shadow {
+        var a = 0.0;
+        if style == 2 {
+            let q = rotate(centered_uv - vec2(0.035, -0.055), 0.32);
+            a = fill(min(body_d(q), cable_d(q)), 0.085) * 0.28;
+        }
+        color = #101828;
+        alpha = a;
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let q = rotate(p, 0.32);
+        var col = ink;
+        var a = 0.0;
+        if style == 0 {
+            let m_body = fill(abs(body_d(q)) - stroke_w, aa);
+            let m_cable = fill(abs(cable_d(q)) - stroke_w * 0.8, aa);
+            let m_prong = fill(abs(prong_d(q, 0.035)) - stroke_w * 0.7, aa);
+            let m_ridge = fill(ridge_d(q) - stroke_w * 0.45, aa);
+            let m_spark = fill(spark_d(q), aa);
+            a = max(max(m_body, m_cable), max(m_prong, max(m_ridge, m_spark)));
+            col = mix(ink, spark_ink, m_spark);
+        } else if style == 1 {
+            let m_cable = fill(cable_d(q), aa);
+            col = mix(col, cable_ink, m_cable);
+            a = max(a, m_cable);
+            let m_prong = fill(prong_d(q, 0.035), aa);
+            col = mix(col, metal, m_prong);
+            a = max(a, m_prong);
+            let m_body = fill(body_d(q), aa);
+            col = mix(col, ink, m_body);
+            a = max(a, m_body);
+            let m_face = fill(face_d(q), aa);
+            col = mix(col, mix(ink, #FFFFFF, 0.22), m_face);
+            let m_slot = fill(slot_d(q), aa);
+            col = mix(col, cable_ink, m_slot);
+            let m_ridge = fill(ridge_d(q) - 0.018, aa);
+            col = mix(col, mix(ink, #000000, 0.30), m_ridge * m_body);
+            let m_spark = fill(spark_d(q), aa);
+            col = mix(col, spark_ink, m_spark);
+            a = max(a, m_spark);
+        } else if style == 2 {
+            let m_cable = fill(cable_d(q), aa);
+            col = mix(col, cable_ink, m_cable);
+            a = max(a, m_cable);
+            let m_prong = fill(prong_d(q, 0.035), aa);
+            let prong_shade = mix(
+                mix(metal, #000000, 0.25),
+                mix(metal, #FFFFFF, 0.35),
+                clamp((q.y + 0.15) / 0.3, 0.0, 1.0),
+            );
+            col = mix(col, prong_shade, m_prong);
+            a = max(a, m_prong);
+            let t = clamp((q.y + 0.28) / 0.56, 0.0, 1.0);
+            var body = mix(
+                mix(ink, #000000, 0.38),
+                mix(ink, #FFFFFF, 0.42),
+                pow(t, 1.25),
+            );
+            let hl = fill(
+                sd_circle(vec2((q.x + 0.48) * 1.8, (q.y - 0.15) * 2.6), 0.22),
+                0.16,
+            );
+            body = mix(body, #FFFFFF, hl * 0.45);
+            let rim = fill(abs(body_d(q) + 0.012) - 0.012, aa);
+            body = mix(body, mix(ink, #000000, 0.45), rim * 0.50);
+            let m_body = fill(body_d(q), aa);
+            col = mix(col, body, m_body);
+            a = max(a, m_body);
+            let m_face = fill(face_d(q), aa);
+            col = mix(col, mix(ink, #FFFFFF, 0.30), m_face * 0.8);
+            let m_slot = fill(slot_d(q), aa);
+            col = mix(col, cable_ink, m_slot);
+            let m_ridge = fill(ridge_d(q) - 0.018, aa);
+            col = mix(col, mix(ink, #000000, 0.30), m_ridge * m_body);
+            let halo = exp(-max(spark_d(q), 0.0) / 0.05) * 0.45;
+            col = mix(col, spark_ink, halo);
+            a = max(a, halo);
+            let m_spark = fill(spark_d(q), aa);
+            col = mix(col, mix(spark_ink, #FFFFFF, 0.25), m_spark);
+            a = max(a, m_spark);
+        } else if style == 3 {
+            let wob = 0.75 + 0.55 * noise(p * 5.0, 1801.0);
+            let wobble = (noise(p * 4.0, 2902.0) - 0.5) * 0.03;
+            let m_body = fill(
+                abs(body_d(q) + wobble) - stroke_w * 1.2 * wob,
+                aa * 1.6,
+            );
+            let m_cable = fill(
+                abs(cable_d(q) + wobble) - stroke_w * wob,
+                aa * 1.6,
+            );
+            let m_prong = fill(
+                abs(prong_d(q, 0.035) + wobble) - stroke_w * 0.85 * wob,
+                aa * 1.6,
+            );
+            let m_spark = fill(
+                spark_d(q) - 0.012 * noise(p * 7.0, 3903.0),
+                aa * 1.6,
+            );
+            let dry = 0.45
+                + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 5104.0));
+            a = max(max(m_body, m_cable), max(m_prong, m_spark)) * dry;
+            col = mix(
+                mix(ink, mix(ink, #000000, 0.25), noise(p * 9.0, 6105.0) * 0.6),
+                spark_ink,
+                m_spark,
+            );
+        } else {
+            let d = min(
+                abs(body_d(q)),
+                min(cable_center_d(q), prong_d(q, 0.0)),
+            ) - stroke_w * 0.58;
+            let core = fill(d, aa);
+            let glow_a = exp(-max(d, 0.0) / 0.055);
+            a = max(core, glow_a * 0.72);
+            col = mix(mix(ink, #FFFFFF, 0.35), #FFFFFF, core * 0.72);
+            let sd = spark_d(q) - 0.01;
+            let s_core = fill(sd, aa);
+            let s_glow = exp(-max(sd, 0.0) / 0.05);
+            let s_a = max(s_core, s_glow * 0.80);
+            col = mix(
+                col,
+                mix(mix(spark_ink, #FFFFFF, 0.15), #FFFFFF, s_core * 0.75),
+                s_a,
+            );
+            a = max(a, s_a);
+        }
+        color = col;
+        alpha = a;
+    }
+
+    export "plug-disconnect.png";
+}

@@ -1,0 +1,144 @@
+// Icon: signpost with two direction boards pointing opposite ways.
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer),
+//            so bg 0 currently falls back to white until alpha export lands.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0045, 0.0045, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+scene "Icon Signpost" {
+    resolution 512 x 512;
+    seed 103;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer backdrop {
+        color = #FFFFFF;
+        alpha = float(bg);
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // --- Post with a round cap ---
+        let post = sd_rounded_box(p - vec2(0.0, -0.10), vec2(0.055, 0.58), 0.05);
+        let cap = sd_circle(p - vec2(0.0, 0.56), 0.095);
+        var post_col = #FFFFFF;
+        var cap_col = #FFFFFF;
+        if style == 2 {
+            post_col = #8A5A33;
+            cap_col = #EF6351;
+        }
+        if style == 1 {
+            col = mix(col, ink, mfill(post));
+            cov = max(cov, mfill(post));
+            col = mix(col, ink, mfill(cap));
+            cov = max(cov, mfill(cap));
+        } else {
+            col = mix(col, post_col, mfill(post));
+            cov = max(cov, mfill(post));
+            // Post outline now; boards painted next cover the part
+            // of it that passes behind them.
+            col = mix(col, ink, mline(post, hw));
+            cov = max(cov, mline(post, hw));
+            col = mix(col, cap_col, mfill(cap));
+            cov = max(cov, mfill(cap));
+        }
+
+        // --- Upper board, arrow tip pointing right ---
+        let board_r = min(
+            sd_rounded_box(p - vec2(0.06, 0.34), vec2(0.47, 0.13), 0.04),
+            sd_triangle(p, vec2(0.50, 0.21), vec2(0.50, 0.47), vec2(0.70, 0.34)));
+        // --- Lower board, arrow tip pointing left ---
+        let board_l = min(
+            sd_rounded_box(p - vec2(-0.06, -0.02), vec2(0.47, 0.13), 0.04),
+            sd_triangle(p, vec2(-0.50, -0.15), vec2(-0.50, 0.11), vec2(-0.70, -0.02)));
+        var board_r_col = #FFFFFF;
+        var board_l_col = #FFFFFF;
+        if style == 2 {
+            board_r_col = #F2A93B;
+            board_l_col = #1FA8A0;
+        }
+        if style == 1 {
+            // Halo gaps keep boards readable against the ink post.
+            cov = cov * (1.0 - mfill(board_r - 0.04));
+            cov = cov * (1.0 - mfill(board_l - 0.04));
+            col = mix(col, ink, mfill(board_r));
+            cov = max(cov, mfill(board_r));
+            col = mix(col, ink, mfill(board_l));
+            cov = max(cov, mfill(board_l));
+        } else {
+            col = mix(col, board_r_col, mfill(board_r));
+            cov = max(cov, mfill(board_r));
+            col = mix(col, board_l_col, mfill(board_l));
+            cov = max(cov, mfill(board_l));
+            col = mix(col, ink, mline(board_r, hw));
+            cov = max(cov, mline(board_r, hw));
+            col = mix(col, ink, mline(board_l, hw));
+            cov = max(cov, mline(board_l, hw));
+            col = mix(col, ink, mline(cap, hw));
+            cov = max(cov, mline(cap, hw));
+        }
+
+        // --- Board lettering lines + fixing screws on the post ---
+        var detail = seg(p, vec2(-0.28, 0.34), vec2(0.30, 0.34));
+        detail = min(detail, seg(p, vec2(-0.30, -0.02), vec2(0.28, -0.02)));
+        if style == 1 {
+            cov = cov * (1.0 - mline(detail, hw * 0.65));
+        } else {
+            col = mix(col, ink, mline(detail, hw * 0.65));
+            cov = max(cov, mline(detail, hw * 0.65));
+        }
+        var screw = sd_circle(p - vec2(0.0, 0.34), 0.032);
+        screw = min(screw, sd_circle(p - vec2(0.0, -0.02), 0.032));
+        if style == 1 {
+            cov = cov * (1.0 - mfill(screw));
+        } else {
+            col = mix(col, ink, mfill(screw));
+            cov = max(cov, mfill(screw));
+        }
+
+        // --- Ground line the post stands on ---
+        let ground = seg(p, vec2(-0.44, -0.68), vec2(0.44, -0.68));
+        if style == 2 {
+            col = mix(col, #3FA46A, mline(ground, hw));
+        } else {
+            col = mix(col, ink, mline(ground, hw));
+        }
+        cov = max(cov, mline(ground, hw));
+
+        color = col;
+        alpha = cov;
+    }
+    export "signpost.png";
+}

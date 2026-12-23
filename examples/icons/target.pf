@@ -1,0 +1,136 @@
+// Icon: target rings with an arrow striking the centre.
+// Original design, drawn analytically from SDFs (no traced artwork).
+// The arrow flies in from the top-right; a white halo under the shaft
+// separates it from the rings it crosses, in every style.
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer,
+//            export is RGB8), so bg 0 currently falls back to white
+//            until alpha export lands. Coverage is still tracked in
+//            `cov` and emitted as layer alpha, ready for that day.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+//
+// Try: prismforge run examples/icons/target.pf --param style=1
+//      prismforge run examples/icons/target.pf --param ink=#7A1F1F
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0022, 0.0022, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+scene "Icon Target" {
+    resolution 512 x 512;
+    seed 105;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+        let r = length(p);
+
+        // --- Rings ---
+        if style == 0 {
+            // Line: three ink ring outlines over a white disc, solid
+            // centre dot.
+            col = mix(col, #FFFFFF, mfill(r - 0.64));
+            cov = max(cov, mfill(r - 0.64));
+            let rings = max(
+                mline(r - 0.64, hw),
+                max(mline(r - 0.46, hw), mline(r - 0.28, hw))
+            );
+            col = mix(col, ink, rings);
+            cov = max(cov, rings);
+            let centre = mfill(r - 0.11);
+            col = mix(col, ink, centre);
+            cov = max(cov, centre);
+        } else {
+            // Filled / colour: bullseye painted largest-first. White
+            // bands are knocked out of the coverage in filled style
+            // (transparent rings), painted white in colour style.
+            var band = ink;
+            if style == 2 {
+                band = #E4572E;
+            }
+            col = mix(col, band, mfill(r - 0.64));
+            cov = max(cov, mfill(r - 0.64));
+            col = mix(col, #FFFFFF, mfill(r - 0.495));
+            if style == 1 {
+                cov = cov * (1.0 - mfill(r - 0.495));
+            } else {
+                cov = max(cov, mfill(r - 0.495));
+            }
+            col = mix(col, band, mfill(r - 0.35));
+            cov = max(cov, mfill(r - 0.35));
+            col = mix(col, #FFFFFF, mfill(r - 0.205));
+            if style == 1 {
+                cov = cov * (1.0 - mfill(r - 0.205));
+            } else {
+                cov = max(cov, mfill(r - 0.205));
+            }
+            let centre = mfill(r - 0.11);
+            col = mix(col, band, centre);
+            cov = max(cov, centre);
+        }
+
+        // --- Arrow: shaft from top-right into the centre, triangular
+        // head at the bullseye, two fletching barbs at the tail.
+        // Painted halo-first so it reads over every ring. ---
+        let shaft = seg(p, vec2(0.56, 0.56), vec2(0.10, 0.10));
+        let halo = mfill(shaft - hw * 1.1 - 0.024);
+        col = mix(col, #FFFFFF, halo);
+        cov = max(cov, halo);
+
+        var fletch_col = ink;
+        if style == 2 {
+            fletch_col = #E4572E;
+        }
+        let fletch = min(
+            seg(p, vec2(0.48, 0.48), vec2(0.67, 0.43)),
+            seg(p, vec2(0.48, 0.48), vec2(0.43, 0.67))
+        );
+        let fletch_halo = mfill(fletch - hw * 1.1 - 0.024);
+        col = mix(col, #FFFFFF, fletch_halo);
+        cov = max(cov, fletch_halo);
+        let fletch_m = mfill(fletch - hw * 1.1);
+        col = mix(col, fletch_col, fletch_m);
+        cov = max(cov, fletch_m);
+
+        let shaft_m = mfill(shaft - hw * 1.1);
+        col = mix(col, ink, shaft_m);
+        cov = max(cov, shaft_m);
+
+        // Head: tip exactly on the centre, base straddling the shaft.
+        let head = mfill(sd_triangle(p, vec2(0.0, 0.0), vec2(0.17, 0.045), vec2(0.045, 0.17)));
+        col = mix(col, ink, head);
+        cov = max(cov, head);
+
+        color = col;
+        alpha = cov;
+    }
+    export "target.png";
+}

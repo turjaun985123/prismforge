@@ -1,0 +1,97 @@
+// Icon: location pin (map marker) with a punched centre hole.
+// Original design, drawn analytically from SDFs (no traced artwork).
+// The teardrop is a smooth-union of a head circle and a tail triangle,
+// so the flanks curve into the tip instead of kinking.
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer,
+//            export is RGB8), so bg 0 currently falls back to white
+//            until alpha export lands. Coverage is still tracked in
+//            `cov` and emitted as layer alpha, ready for that day.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+//
+// Try: prismforge run examples/icons/location-pin.pf --param style=0
+//      prismforge run examples/icons/location-pin.pf --param style=1
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0022, 0.0022, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Pin body distance: head circle (centre y=0.20, r=0.46) smooth-unioned
+// with the tail triangle to the tip at y=-0.72. The triangle's top
+// corners sit inside the circle; the union blend (k=0.06) rounds the
+// join where the flanks leave the head.
+fn pin_d(p: vec2) -> float {
+    let head = sd_circle(p - vec2(0.0, 0.20), 0.46);
+    let tail = sd_triangle(p, vec2(-0.37, 0.0), vec2(0.37, 0.0), vec2(0.0, -0.72));
+    return sdf_smooth_union(head, tail, 0.06);
+}
+
+scene "Icon Location Pin" {
+    resolution 512 x 512;
+    seed 103;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        let body = pin_d(p);
+        let hole = sd_circle(p - vec2(0.0, 0.20), 0.19);
+
+        if style == 0 {
+            // Line: white body, ink outline, ringed hole.
+            col = mix(col, #FFFFFF, mfill(body));
+            cov = max(cov, mfill(body));
+            col = mix(col, ink, mline(body, hw));
+            cov = max(cov, mline(body, hw));
+            col = mix(col, ink, mline(hole, hw * 0.85));
+            cov = max(cov, mline(hole, hw * 0.85));
+        } else if style == 1 {
+            // Filled: ink silhouette, hole knocked out of the coverage.
+            col = mix(col, ink, mfill(body));
+            cov = max(cov, mfill(body));
+            col = mix(col, #FFFFFF, mfill(hole));
+            cov = cov * (1.0 - mfill(hole));
+        } else {
+            // Colour: accent body with a gentle vertical shade (darker
+            // toward the tip), ink outline, white hole, ink centre dot.
+            let shade = clamp((p.y + 0.72) / 1.38, 0.0, 1.0);
+            let body_col = mix(#C7431F, #F0663A, shade);
+            col = mix(col, body_col, mfill(body));
+            cov = max(cov, mfill(body));
+            col = mix(col, ink, mline(body, hw));
+            cov = max(cov, mline(body, hw));
+            col = mix(col, #FFFFFF, mfill(hole));
+            cov = max(cov, mfill(hole));
+            let dot = mfill(sd_circle(p - vec2(0.0, 0.20), 0.075));
+            col = mix(col, ink, dot);
+            cov = max(cov, dot);
+        }
+
+        color = col;
+        alpha = cov;
+    }
+    export "location-pin.png";
+}

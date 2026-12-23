@@ -1,0 +1,157 @@
+// Icon: folded map with route dots and a location pin.
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer),
+//            so bg 0 currently falls back to white until alpha export lands.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0045, 0.0045, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+scene "Icon Map" {
+    resolution 512 x 512;
+    seed 101;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer backdrop {
+        color = #FFFFFF;
+        alpha = float(bg);
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // --- Map sheet: three fold panels inside a rounded outline ---
+        let sheet = sd_rounded_box(p - vec2(0.0, -0.02), vec2(0.66, 0.46), 0.06);
+        // Panel tints (colour style only; line style stays white,
+        // filled style is a solid ink sheet).
+        var panel_l = #FFFFFF;
+        var panel_c = #FFFFFF;
+        var panel_r = #FFFFFF;
+        if style == 2 {
+            panel_l = #E3EFD8;
+            panel_c = #FBF3DC;
+            panel_r = #DCEBF8;
+        }
+        if style == 1 {
+            col = mix(col, ink, mfill(sheet));
+            cov = max(cov, mfill(sheet));
+        } else {
+            // Panels are clipped to the sheet by intersecting distances.
+            let pl = max(sd_box(p - vec2(-0.44, -0.02), vec2(0.22, 0.46)), sheet);
+            let pc = max(sd_box(p - vec2(0.0, -0.02), vec2(0.22, 0.46)), sheet);
+            let pr = max(sd_box(p - vec2(0.44, -0.02), vec2(0.22, 0.46)), sheet);
+            col = mix(col, panel_l, mfill(pl));
+            cov = max(cov, mfill(pl));
+            col = mix(col, panel_c, mfill(pc));
+            cov = max(cov, mfill(pc));
+            col = mix(col, panel_r, mfill(pr));
+            cov = max(cov, mfill(pr));
+        }
+
+        // Fold creases.
+        let fold = min(seg(p, vec2(-0.22, 0.40), vec2(-0.22, -0.44)),
+                       seg(p, vec2(0.22, 0.40), vec2(0.22, -0.44)));
+        if style == 1 {
+            cov = cov * (1.0 - mline(fold, hw * 0.7));
+        } else {
+            col = mix(col, ink, mline(fold, hw * 0.7));
+            cov = max(cov, mline(fold, hw * 0.7));
+        }
+
+        // --- Dotted route from lower-left up to the pin ---
+        var route = sd_circle(p - vec2(-0.48, -0.30), 0.030);
+        route = min(route, sd_circle(p - vec2(-0.34, -0.20), 0.030));
+        route = min(route, sd_circle(p - vec2(-0.18, -0.24), 0.030));
+        route = min(route, sd_circle(p - vec2(-0.02, -0.12), 0.030));
+        route = min(route, sd_circle(p - vec2(0.10, 0.00), 0.030));
+        route = min(route, sd_circle(p - vec2(0.20, 0.10), 0.030));
+        if style == 1 {
+            cov = cov * (1.0 - mfill(route));
+        } else if style == 2 {
+            col = mix(col, #2E7CD6, mfill(route));
+            cov = max(cov, mfill(route));
+        } else {
+            col = mix(col, ink, mfill(route));
+            cov = max(cov, mfill(route));
+        }
+        // Start marker: small ring around the first route dot.
+        let start = sd_ring(p - vec2(-0.48, -0.30), 0.075, hw * 0.7);
+        if style == 1 {
+            cov = cov * (1.0 - mfill(start));
+        } else {
+            col = mix(col, ink, mfill(start));
+            cov = max(cov, mfill(start));
+        }
+
+        // Sheet outline on top of panels/folds/route ends.
+        if style != 1 {
+            col = mix(col, ink, mline(sheet, hw));
+            cov = max(cov, mline(sheet, hw));
+        }
+
+        // --- Location pin, tip pointing at the route end ---
+        let pin_head = sd_circle(p - vec2(0.36, 0.36), 0.175);
+        let pin_tip = sd_triangle(p, vec2(0.36, 0.02), vec2(0.225, 0.28), vec2(0.495, 0.28));
+        let pin = min(pin_head, pin_tip);
+        var pin_col = #FFFFFF;
+        if style == 2 {
+            pin_col = #EF6351;
+        }
+        if style == 1 {
+            // White halo separates the pin from the ink sheet.
+            cov = cov * (1.0 - mfill(pin - 0.045));
+            col = mix(col, ink, mfill(pin));
+            cov = max(cov, mfill(pin));
+        } else {
+            col = mix(col, pin_col, mfill(pin));
+            cov = max(cov, mfill(pin));
+            col = mix(col, ink, mline(pin, hw));
+            cov = max(cov, mline(pin, hw));
+        }
+        // Pin hole.
+        let hole = sd_circle(p - vec2(0.36, 0.36), 0.068);
+        if style == 1 {
+            cov = cov * (1.0 - mfill(hole));
+        } else if style == 2 {
+            col = mix(col, #FFFFFF, mfill(hole));
+            cov = max(cov, mfill(hole));
+        } else {
+            col = mix(col, ink, mline(hole, hw * 0.8));
+            cov = max(cov, mline(hole, hw * 0.8));
+        }
+
+        color = col;
+        alpha = cov;
+    }
+    export "map.png";
+}

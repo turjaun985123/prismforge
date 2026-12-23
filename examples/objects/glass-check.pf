@@ -1,0 +1,92 @@
+// Glass Checkmark — 3D-look glass tick (object, 1024x1024).
+//
+// Original stylized approximation: a checkmark built from two thick
+// round-capped segments, shaded like coloured glass — bright fresnel
+// rim, translucent gradient body, offset inner highlight, soft
+// shadow and a faint badge ring behind it. Not a 3D render and not
+// ray-traced refraction; the "glass" is distance-field shading, so
+// nothing behind the tick is actually bent or magnified.
+//
+// Render:  prismforge run examples/objects/glass-check.pf
+// Params:  --param hue=0.42 (glass hue, 0..1; default emerald)
+//          --param bg=#EEF3F6 (studio background colour)
+//          --param thickness=0.085 (stroke radius, frame units)
+// Deterministic: no randomness at all.
+
+param hue: float = 0.42 range(0.0, 1.0);
+param bg: color = #EEF3F6;
+param thickness: float = 0.085 range(0.05, 0.13);
+
+// Signed distance to the tick: short arm down to the elbow, long
+// arm up to the right, smooth-unioned so the elbow has no crease.
+fn check_d(p: vec2) -> float {
+    let elbow = vec2(0.43, 0.72);
+    let short_arm = sd_segment(p, vec2(0.235, 0.535), elbow, thickness);
+    let long_arm = sd_segment(p, elbow, vec2(0.785, 0.295), thickness);
+    return sdf_smooth_union(short_arm, long_arm, 0.035);
+}
+
+scene "Glass Checkmark" {
+    resolution 1024 x 1024;
+    seed 4242;
+    background #EEF3F6;
+
+    // Studio backdrop with a faint badge ring behind the tick.
+    layer backdrop {
+        let p = vec2(uv.x * aspect, uv.y);
+        let d = length(p - vec2(0.5, 0.5));
+        var col = mix(bg * 1.04, bg * 0.92, smoothstep(0.1, 0.85, d));
+        let ring = stroke(sd_circle(p - vec2(0.5, 0.5), 0.375), 0.0035);
+        col = mix(col, hsv(hue, 0.35, 0.80), ring * 0.35);
+        color = col;
+        alpha = 1.0;
+    }
+
+    // Soft shadow, offset down-right, tinted toward the glass hue.
+    layer shadow {
+        let p = vec2(uv.x * aspect, uv.y);
+        let d = check_d(p - vec2(0.022, 0.048));
+        color = mix(#3A4A52, hsv(hue, 0.45, 0.35), 0.45);
+        alpha = fill(d, 0.055) * 0.22;
+    }
+
+    // Coloured light spilling under the tick.
+    layer spill {
+        blend additive;
+        let p = vec2(uv.x * aspect, uv.y);
+        let e = exp(-abs(check_d(p)) * 7.0) * 0.10;
+        color = hsv(hue, 0.70, 1.0) * e;
+        alpha = clamp(e, 0.0, 1.0);
+    }
+
+    // The glass body. Depth inside the shape (from the SDF) drives
+    // the fresnel rim: bright at the edge, deeper colour inside.
+    // The inner highlight is the band between two shifted copies of
+    // the shape, which hugs the top-left contour like a bevel.
+    layer glass {
+        let p = vec2(uv.x * aspect, uv.y);
+        let d = check_d(p);
+        let mask = fill(d, 0.004);
+        let depth = clamp(-d / thickness, 0.0, 1.0);
+        var col = mix(
+            hsv(hue, 0.52, 0.94),
+            hsv(hue + 0.04, 0.82, 0.52),
+            clamp(uv.y * 0.72 + uv.x * 0.28, 0.0, 1.0),
+        );
+        let rim = pow(1.0 - depth, 2.5);
+        col = mix(col, hsv(hue - 0.03, 0.30, 1.0), rim * 0.72);
+        let hl_outer = fill(check_d(p + vec2(0.026, 0.036)), 0.006);
+        let hl_inner = fill(check_d(p + vec2(0.054, 0.074)), 0.006);
+        let highlight = clamp(hl_outer - hl_inner, 0.0, 1.0) * mask;
+        col = mix(col, #FFFFFF, highlight * 0.55);
+        // Specular sparkle near the top of the long arm.
+        let spark_d = p - vec2(0.735, 0.335);
+        let spark = exp(-dot(spark_d, spark_d) * 1600.0);
+        col = col + #FFFFFF * spark * 0.65 * mask;
+        color = col;
+        alpha = mask * 0.95;
+    }
+
+    effects { vignette(0.10); }
+    export "glass-check.png";
+}

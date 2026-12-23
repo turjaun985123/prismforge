@@ -1,0 +1,93 @@
+// Caution Tape — diagonal hazard-stripe tape (object, 1024x1024).
+//
+// Original stylized approximation: one fluttering strip of yellow /
+// black diagonal-striped tape across a plain studio background, with
+// sheen, scuffs, grime and noise-torn ends. Not a photograph and not
+// a product shot; the tape is a rotated analytic band, so it has no
+// thickness, adhesive side or printed text.
+//
+// Render:  prismforge run examples/objects/caution-tape.pf
+// Params:  --param hue=0.13 (stripe hue, 0..1; default hazard yellow)
+//          --param bg=#E8E6E1 (studio background colour)
+//          --param seed_salt=53 (reshuffles scuffs and torn ends)
+// Deterministic: fixed scene seed, all randomness is noise.
+
+param hue: float = 0.13 range(0.0, 1.0);
+param bg: color = #E8E6E1;
+param seed_salt: float = 53.0 range(0.0, 999.0);
+
+fn frac1(x: float) -> float {
+    return x - floor(x);
+}
+
+// Tape-local coordinates: origin at frame centre, x along the tape,
+// y across it. The band centreline flutters with a gentle sine.
+fn tape_q(p: vec2) -> vec2 {
+    return rotate(p - vec2(0.5, 0.5), -0.40);
+}
+
+fn tape_dy(q: vec2) -> float {
+    return q.y - 0.018 * sin(q.x * 7.0 + 1.0);
+}
+
+// Band mask with torn ends: the end cutoff is pushed around by
+// stretched noise so the strip looks ripped, not cropped.
+fn tape_mask(q: vec2, soft: float) -> float {
+    let half = 0.155;
+    let band = smoothstep(half, half - soft, abs(tape_dy(q)));
+    let tear = (noise(q * vec2(6.0, 26.0), seed_salt) - 0.5) * 0.07;
+    let ends = smoothstep(0.80, 0.72, abs(q.x) + tear);
+    return band * ends;
+}
+
+scene "Caution Tape" {
+    resolution 1024 x 1024;
+    seed 1353;
+    background #E8E6E1;
+
+    // Studio backdrop: soft radial falloff.
+    layer backdrop {
+        let p = vec2(uv.x * aspect, uv.y);
+        let d = length(p - vec2(0.5, 0.5));
+        color = mix(bg * 1.05, bg * 0.90, smoothstep(0.1, 0.85, d));
+        alpha = 1.0;
+    }
+
+    // Drop shadow: the same band, offset down-right and softened.
+    layer shadow {
+        let p = vec2(uv.x * aspect, uv.y);
+        let q = tape_q(p - vec2(0.018, 0.038));
+        color = #2A2620;
+        alpha = tape_mask(q, 0.045) * 0.24;
+    }
+
+    // The tape. Stripes run at 45 degrees to the strip; the phase
+    // blends through mid-grey within a hair of each boundary so
+    // stripe edges anti-alias instead of shimmering.
+    layer tape {
+        let p = vec2(uv.x * aspect, uv.y);
+        let q = tape_q(p);
+        let dy = tape_dy(q);
+        let phase = frac1((q.x + q.y) * 1.9);
+        let boundary = min(abs(phase - 0.5), min(phase, 1.0 - phase));
+        let stripe = mix(0.5, step(0.5, phase),
+            smoothstep(0.0, 0.035, boundary));
+        var col = mix(#1A1A1A, hsv(hue, 0.92, 0.98), stripe);
+        // Cylindrical sheen along the upper third of the band.
+        let sheen_x = (dy + 0.05) * 7.0;
+        let sheen = exp(-sheen_x * sheen_x) * 0.30;
+        col = mix(col, #FFFFFF, sheen);
+        // Edges roll away from the light.
+        col = col * (0.80 + 0.20 * smoothstep(0.155, 0.085, abs(dy)));
+        // Scuffs and lengthwise grime.
+        col = col * (0.94 + 0.09 * noise(q * vec2(30.0, 90.0),
+            seed_salt + 2.0));
+        col = col * (0.96 + 0.06 * noise(vec2(q.x * 3.0, q.y * 40.0),
+            seed_salt + 3.0));
+        color = col;
+        alpha = tape_mask(q, 0.006);
+    }
+
+    effects { vignette(0.12); }
+    export "caution-tape.png";
+}

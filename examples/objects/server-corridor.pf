@@ -1,0 +1,171 @@
+// Server Corridor — one-point perspective rack aisle (background, 1280x720).
+//
+// Original stylized approximation: a data-centre aisle built from a
+// single perspective mapping (normalised offset from the vanishing
+// point decides wall/ceiling/floor/back-wall; 1/|offset| is depth).
+// Rack panels, vent slits and LED grids are hashed per cell. Not a
+// 3D render and not traced from a photograph; there is no geometry,
+// only the mapping, so panels cannot occlude each other.
+//
+// Render:  prismforge run examples/objects/server-corridor.pf
+// Params:  --param hue=0.58 (accent LED / strip hue, 0..1)
+//          --param bg=#05080F (fog colour at the far end)
+//          --param seed_salt=43 (reshuffles panels and LEDs)
+// Deterministic: fixed scene seed, all randomness is hashed.
+
+param hue: float = 0.58 range(0.0, 1.0);
+param bg: color = #05080F;
+param seed_salt: float = 43.0 range(0.0, 999.0);
+
+fn frac1(x: float) -> float {
+    return x - floor(x);
+}
+
+// Whole corridor as vec4(rgb, glow). The glow channel feeds a
+// second additive pass so LEDs and ceiling strips bloom over the
+// base shading without a second copy of the mapping.
+fn corridor(p: vec2) -> vec4 {
+    let vp = vec2(aspect * 0.5, 0.46);
+    let q = p - vp;
+    let nx = q.x / (aspect * 0.5);   // -1..1 across
+    let ny = q.y / 0.54;             // -0.85 top .. 1 bottom
+    let s = max(abs(nx), abs(ny));
+    var col = bg;
+    var glow_e = 0.0;
+
+    if s < 0.16 {
+        // Back wall: dark panel, glowing door, status columns.
+        col = #0D1626;
+        let door = fill(
+            sd_rounded_box(q, vec2(0.045, 0.068), 0.012), 0.004);
+        col = mix(col, #1A2E4A, door);
+        let slit = fill(sd_box(q - vec2(0.0, -0.030),
+            vec2(0.030, 0.004)), 0.002);
+        col = col + hsv(hue, 0.55, 1.0) * slit * 0.8;
+        glow_e += slit * 0.7;
+        // Two hashed status-light columns flanking the door.
+        let row = floor((q.y + 0.08) * 60.0);
+        let side = step(0.055, abs(q.x)) * step(abs(q.x), 0.085);
+        let dot_y = frac1((q.y + 0.08) * 60.0) - 0.5;
+        let dot_x = (abs(q.x) - 0.070) * 60.0;
+        let dot_d = dot_x * dot_x + dot_y * dot_y;
+        let on = step(0.35, hash2(vec2(row, step(0.0, q.x)),
+            seed_salt + 61.0));
+        let led = exp(-dot_d * 22.0) * side * on;
+        col = col + hsv(0.36, 0.85, 1.0) * led;
+        glow_e += led;
+        // Frame edge where the back wall meets the aisle.
+        let frame = stroke(sd_box(q, vec2(aspect * 0.08, 0.0864)), 0.0025);
+        col = col + hsv(hue, 0.60, 1.0) * frame * 0.35;
+        glow_e += frame * 0.3;
+    } else if abs(nx) >= abs(ny) {
+        // Side wall: rack faces. wall_v is height on the wall,
+        // depth runs 1 (near) to ~6 (far wall).
+        let wall_v = ny / abs(nx);
+        let depth = 1.0 / abs(nx);
+        let col_pos = depth * 2.2;
+        let col_id = floor(col_pos);
+        let cf = frac1(col_pos);
+        let row_pos = (wall_v * 0.5 + 0.5) * 6.0;
+        let row_id = floor(row_pos);
+        let rf = frac1(row_pos);
+        let side = step(0.0, nx);
+        let panel_h = hash2(vec2(col_id * 3.0 + side, row_id),
+            seed_salt + 62.0);
+        var panel = mix(#101826, #1E3049, panel_h);
+        // Vent slits on the left part of each unit.
+        let slits = step(0.5, frac1(rf * 6.0)) * step(cf, 0.45);
+        panel = panel * (1.0 - slits * 0.22);
+        // Frame gaps between units.
+        let inset = smoothstep(0.0, 0.07, cf) * smoothstep(1.0, 0.93, cf)
+            * smoothstep(0.0, 0.10, rf) * smoothstep(1.0, 0.90, rf);
+        col = mix(#070C14, panel, inset);
+        // LED grid on the right part of each unit: 3 x 2 hashed dots.
+        let lx = (cf - 0.55) * 7.0;
+        let ly = rf * 2.0;
+        let lx_id = floor(lx);
+        let ly_id = floor(ly);
+        let led_local = vec2(frac1(lx) - 0.5, (frac1(ly) - 0.5) * 1.4);
+        let led_d = dot(led_local, led_local);
+        let led_h = hash2(
+            vec2(col_id * 21.0 + row_id * 3.0 + lx_id,
+                ly_id + side * 7.0),
+            seed_salt + 63.0);
+        let led_on = step(0.38, led_h) * step(0.55, cf) * inset;
+        let led = exp(-led_d * 16.0) * led_on;
+        let led_col = mix(
+            mix(hsv(0.36, 0.85, 1.0), hsv(0.10, 0.88, 1.0),
+                step(0.72, led_h)),
+            hsv(hue, 0.80, 1.0),
+            step(0.90, led_h),
+        );
+        col = col + led_col * led * 0.9;
+        glow_e += led * 0.85;
+        // Rack edge highlight at each column boundary.
+        let edge = exp(-cf * cf * 260.0) * 0.20;
+        col = col + hsv(hue, 0.55, 1.0) * edge;
+        // Lighting: left wall darker, floor of the wall darker,
+        // and depth fog toward the far end.
+        col = col * (0.80 + 0.20 * side);
+        col = col * (1.0 - 0.30 * smoothstep(0.2, 1.0, wall_v));
+        col = mix(bg, col, exp(-(depth - 1.0) * 0.20));
+        glow_e *= exp(-(depth - 1.0) * 0.20);
+    } else if ny < 0.0 {
+        // Ceiling: dark slab, two segmented light strips.
+        let ceil_v = nx / abs(ny);
+        let depth = 1.0 / abs(ny);
+        col = mix(#0B1220, #060A12, clamp(depth * 0.22, 0.0, 1.0));
+        let strip = smoothstep(0.10, 0.035, abs(abs(ceil_v) - 0.38));
+        let seg_f = frac1(depth * 1.2);
+        let seg = smoothstep(0.0, 0.08, seg_f)
+            * (1.0 - smoothstep(0.80, 0.95, seg_f));
+        let lamp = strip * seg;
+        col = col + hsv(hue - 0.03, 0.30, 1.0) * lamp * 0.95;
+        glow_e += lamp * 0.8;
+        // Cross beams at segment boundaries.
+        let beam = exp(-seg_f * seg_f * 180.0) * 0.25;
+        col = col * (1.0 - beam);
+    } else {
+        // Floor: dark reflective aisle with a centre guide line.
+        let ceil_v = nx / abs(ny);
+        let depth = 1.0 / abs(ny);
+        let aisle = smoothstep(0.55, 0.30, abs(ceil_v));
+        col = mix(#070C14, #12203A, aisle * 0.8);
+        let refl = fbm(vec2(ceil_v * 6.0, depth * 0.8), 3.0,
+            seed_salt + 64.0);
+        col = col + hsv(hue, 0.70, 0.60)
+            * pow(refl, 3.0) * 0.35 * aisle;
+        let guide = exp(-ceil_v * ceil_v * 900.0) * 0.35;
+        col = col + hsv(hue, 0.75, 1.0) * guide;
+        glow_e += guide * 0.5;
+        col = mix(bg, col, exp(-(depth - 1.0) * 0.16));
+    }
+
+    return vec4(col.r, col.g, col.b, glow_e);
+}
+
+scene "Server Corridor" {
+    resolution 1280 x 720;
+    seed 5843;
+    background #05080F;
+
+    layer corridor_base {
+        let p = vec2(uv.x * aspect, uv.y);
+        let v = corridor(p);
+        color = rgb(v.x, v.y, v.z);
+        alpha = 1.0;
+    }
+
+    // Additive bloom pass over LEDs, strips and the door slit.
+    layer corridor_glow {
+        blend additive;
+        opacity 0.55;
+        let p = vec2(uv.x * aspect, uv.y);
+        let v = corridor(p);
+        color = rgb(v.x, v.y, v.z) * clamp(v.w, 0.0, 1.0);
+        alpha = clamp(v.w, 0.0, 1.0);
+    }
+
+    effects { vignette(0.20); }
+    export "server-corridor.png";
+}

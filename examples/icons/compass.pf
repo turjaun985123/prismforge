@@ -1,0 +1,209 @@
+// Icon: compass rose with cardinal letters and degree ticks.
+// Original design, drawn analytically from SDFs (no traced artwork).
+// PrismScript has no text builtin, so N/E/S/W are monoline letters
+// built from segment SDFs; the north point and N letter carry the
+// accent colour in style 2.
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer,
+//            export is RGB8), so bg 0 currently falls back to white
+//            until alpha export lands. Coverage is still tracked in
+//            `cov` and emitted as layer alpha, ready for that day.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.73.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+//
+// Try: prismforge run examples/icons/compass.pf --param style=0
+//      prismforge run examples/icons/compass.pf --param ink=#0B5394
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0022, 0.0022, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+// Monoline cardinal letter as a segment union. `which`: 0=N 1=E 2=S 3=W.
+// Letter box is 0.09 wide x 0.13 tall, centred on `center`.
+fn letter(p: vec2, center: vec2, which: int, hw: float) -> float {
+    let q = p - center;
+    var d = 10.0;
+    if which == 0 {
+        // N: two stems and a diagonal.
+        d = min(d, seg(q, vec2(-0.045, -0.065), vec2(-0.045, 0.065)));
+        d = min(d, seg(q, vec2(-0.045, 0.065), vec2(0.045, -0.065)));
+        d = min(d, seg(q, vec2(0.045, -0.065), vec2(0.045, 0.065)));
+    } else if which == 1 {
+        // E: stem plus three arms (middle arm shorter).
+        d = min(d, seg(q, vec2(-0.040, -0.065), vec2(-0.040, 0.065)));
+        d = min(d, seg(q, vec2(-0.040, 0.065), vec2(0.045, 0.065)));
+        d = min(d, seg(q, vec2(-0.040, 0.0), vec2(0.032, 0.0)));
+        d = min(d, seg(q, vec2(-0.040, -0.065), vec2(0.045, -0.065)));
+    } else if which == 2 {
+        // S: angular polyline, round joins from the segment union.
+        d = min(d, seg(q, vec2(0.040, 0.050), vec2(0.015, 0.065)));
+        d = min(d, seg(q, vec2(0.015, 0.065), vec2(-0.020, 0.065)));
+        d = min(d, seg(q, vec2(-0.020, 0.065), vec2(-0.040, 0.040)));
+        d = min(d, seg(q, vec2(-0.040, 0.040), vec2(-0.032, 0.012)));
+        d = min(d, seg(q, vec2(-0.032, 0.012), vec2(0.000, 0.000)));
+        d = min(d, seg(q, vec2(0.000, 0.000), vec2(0.032, -0.012)));
+        d = min(d, seg(q, vec2(0.032, -0.012), vec2(0.040, -0.040)));
+        d = min(d, seg(q, vec2(0.040, -0.040), vec2(0.020, -0.065)));
+        d = min(d, seg(q, vec2(0.020, -0.065), vec2(-0.020, -0.065)));
+        d = min(d, seg(q, vec2(-0.020, -0.065), vec2(-0.040, -0.050)));
+    } else {
+        // W: four-stroke zigzag.
+        d = min(d, seg(q, vec2(-0.055, 0.065), vec2(-0.030, -0.065)));
+        d = min(d, seg(q, vec2(-0.030, -0.065), vec2(0.000, 0.018)));
+        d = min(d, seg(q, vec2(0.000, 0.018), vec2(0.030, -0.065)));
+        d = min(d, seg(q, vec2(0.030, -0.065), vec2(0.055, 0.065)));
+    }
+    return mfill(d - hw);
+}
+
+scene "Icon Compass" {
+    resolution 512 x 512;
+    seed 102;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // --- Dial disc: white in line/colour, solid ink when filled ---
+        let dial = sd_circle(p, 0.52);
+        if style == 1 {
+            col = mix(col, ink, mfill(dial));
+        } else {
+            col = mix(col, #FFFFFF, mfill(dial));
+        }
+        cov = max(cov, mfill(dial));
+
+        // --- Eight-point rose: long cardinal points, short intercardinal.
+        // Each point is a kite split along its axis into two triangles
+        // (classic two-tone compass rose). Local frame: q.y along the
+        // point, q.x across it; angle 0 = north, clockwise. ---
+        for i in 0..8 {
+            let a = float(i) * 0.7853982; // pi / 4
+            let dir = vec2(sin(a), cos(a));
+            let perp = vec2(cos(a), -sin(a));
+            let q = vec2(dot(p, perp), dot(p, dir));
+            var len = 0.33;
+            var wid = 0.050;
+            if i % 2 == 0 {
+                len = 0.44;
+                wid = 0.080;
+            }
+            let left = mfill(sd_triangle(q, vec2(0.0, len), vec2(-wid, 0.0), vec2(0.0, 0.0)));
+            let right = mfill(sd_triangle(q, vec2(0.0, len), vec2(0.0, 0.0), vec2(wid, 0.0)));
+            var c_left = ink;
+            var c_right = #FFFFFF;
+            if style == 1 {
+                c_left = #FFFFFF;
+                c_right = mix(ink, #FFFFFF, 0.45);
+            }
+            if style == 2 {
+                c_left = ink;
+                c_right = #E4572E;
+                if i % 2 == 1 {
+                    // Intercardinal points sit back in tints.
+                    c_left = mix(ink, #FFFFFF, 0.35);
+                    c_right = mix(#E4572E, #FFFFFF, 0.35);
+                }
+                if i == 0 {
+                    // North point swaps halves so it reads as the needle.
+                    c_left = #E4572E;
+                    c_right = ink;
+                }
+            }
+            col = mix(col, c_left, left);
+            cov = max(cov, left);
+            col = mix(col, c_right, right);
+            cov = max(cov, right);
+            if style == 0 {
+                // Thin kite edges keep the white half readable on white.
+                let edge = max(
+                    mfill(seg(q, vec2(0.0, len), vec2(-wid, 0.0)) - hw * 0.38),
+                    mfill(seg(q, vec2(0.0, len), vec2(wid, 0.0)) - hw * 0.38)
+                );
+                col = mix(col, ink, edge);
+                cov = max(cov, edge);
+            }
+        }
+
+        // --- Degree ticks: 24 minor, longer every 90 degrees ---
+        for i in 0..24 {
+            let a = float(i) * 0.2617994; // pi / 12
+            let dir = vec2(sin(a), cos(a));
+            var r0 = 0.468;
+            if i % 6 == 0 {
+                r0 = 0.452;
+            }
+            let tick = mfill(seg(p, dir * r0, dir * 0.498) - hw * 0.5);
+            var tick_col = ink;
+            if style == 1 {
+                tick_col = #FFFFFF;
+            }
+            col = mix(col, tick_col, tick);
+            cov = max(cov, tick);
+        }
+
+        // --- Outer ring (invisible against the filled disc, by design) ---
+        let ring = mline(dial, hw);
+        col = mix(col, ink, ring);
+        cov = max(cov, ring);
+
+        // --- Centre hub with a white pivot dot ---
+        let hub = mfill(sd_circle(p, 0.060));
+        col = mix(col, ink, hub);
+        cov = max(cov, hub);
+        let pivot = mfill(sd_circle(p, 0.024));
+        col = mix(col, #FFFFFF, pivot);
+        cov = max(cov, pivot);
+
+        // --- Cardinal letters outside the ring, upright ---
+        let letter_hw = max(hw * 0.6, 0.011);
+        var n_col = ink;
+        if style == 2 {
+            n_col = #E4572E;
+        }
+        let m_n = letter(p, vec2(0.0, 0.665), 0, letter_hw);
+        col = mix(col, n_col, m_n);
+        cov = max(cov, m_n);
+        let m_e = letter(p, vec2(0.665, 0.0), 1, letter_hw);
+        col = mix(col, ink, m_e);
+        cov = max(cov, m_e);
+        let m_s = letter(p, vec2(0.0, -0.665), 2, letter_hw);
+        col = mix(col, ink, m_s);
+        cov = max(cov, m_s);
+        let m_w = letter(p, vec2(-0.665, 0.0), 3, letter_hw);
+        col = mix(col, ink, m_w);
+        cov = max(cov, m_w);
+
+        color = col;
+        alpha = cov;
+    }
+    export "compass.png";
+}

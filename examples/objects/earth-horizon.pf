@@ -1,0 +1,133 @@
+// Earth Horizon — planet limb with atmosphere glow (background, 1280x720).
+//
+// Original stylized approximation: a huge circle whose limb arcs
+// across the lower frame, fbm continents and cloud swirls, a
+// terminator with warm tint and city-light sparkle on the dark
+// side, and an exponential atmosphere rim over a hashed star field.
+// Not a photograph, not real geography and not to scale; the
+// surface is noise, so no continent will be recognisable.
+//
+// Render:  prismforge run examples/objects/earth-horizon.pf
+// Params:  --param hue=0.58 (ocean / atmosphere hue, 0..1)
+//          --param bg=#01030A (space colour)
+//          --param seed_salt=67 (reshuffles stars and surface)
+// Deterministic: fixed scene seed, all randomness is hashed/noise.
+
+param hue: float = 0.58 range(0.0, 1.0);
+param bg: color = #01030A;
+param seed_salt: float = 67.0 range(0.0, 999.0);
+
+const PLANET_R: float = 1.70;
+
+// Signed distance to the limb; centre is far below the frame so
+// only the top arc of the planet is visible.
+fn planet_d(p: vec2) -> float {
+    let centre = vec2(aspect * 0.5, 0.58 + PLANET_R);
+    return length(p - centre) - PLANET_R;
+}
+
+scene "Earth Horizon" {
+    resolution 1280 x 720;
+    seed 5867;
+    background #01030A;
+
+    // Space: near-black gradient, slightly lifted toward the limb.
+    layer space {
+        let grad = mix(bg, hsv(hue, 0.85, 0.10),
+            smoothstep(0.15, 0.85, uv.y) * 0.7);
+        color = grad;
+        alpha = 1.0;
+    }
+
+    // Stars: hashed gaussian points, faded out near the limb so
+    // the atmosphere owns that band of sky.
+    layer stars {
+        blend additive;
+        let p = vec2(uv.x * aspect, uv.y);
+        let cell = vec2(floor(p.x * 150.0), floor(p.y * 150.0));
+        let h = hash2(cell, seed_salt + 71.0);
+        let ctr = vec2(
+            hash2(cell, seed_salt + 72.0),
+            hash2(cell, seed_salt + 73.0),
+        );
+        let local = vec2(p.x * 150.0 - cell.x, p.y * 150.0 - cell.y) - ctr;
+        let star = step(0.90, h) * exp(-dot(local, local) * 90.0)
+            * (0.30 + 0.70 * h);
+        let clear = smoothstep(0.015, 0.14, planet_d(p));
+        color = mix(#FFFFFF, hsv(hue - 0.04, 0.45, 1.0), h)
+            * star * clear * 0.85;
+        alpha = clamp(star * clear, 0.0, 1.0);
+    }
+
+    // Sun glow from the top-left, behind the planet.
+    layer sun_glow {
+        blend additive;
+        let p = vec2(uv.x * aspect, uv.y);
+        let e = exp(-length(p - vec2(0.16, 0.08)) * 2.6) * 0.32;
+        color = hsv(0.11, 0.42, 1.0) * e;
+        alpha = clamp(e, 0.0, 1.0);
+    }
+
+    // The surface: warped fbm continents over ocean, stretched
+    // cloud swirls, top-left lighting with a warm terminator, and
+    // city-light sparkle where the surface is dark and land.
+    layer planet {
+        let p = vec2(uv.x * aspect, uv.y);
+        let d = planet_d(p);
+        let warp = fbm(vec2(p.x * 1.1, p.y * 2.6), 4.0, seed_salt + 74.0);
+        let continents = fbm(
+            vec2(p.x * 1.5 + warp * 0.9, p.y * 3.4), 5.0,
+            seed_salt + 75.0);
+        let land = smoothstep(0.52, 0.59, continents);
+        let ocean = mix(hsv(hue, 0.86, 0.17), hsv(hue - 0.02, 0.74, 0.44),
+            continents);
+        let land_col = mix(hsv(0.33, 0.46, 0.20), hsv(0.11, 0.52, 0.36),
+            noise(p * vec2(3.0, 7.0), seed_salt + 76.0));
+        var col = mix(ocean, land_col, land);
+        let clouds = fbm(
+            vec2(p.x * 2.3 + continents * 1.6, p.y * 7.5), 5.0,
+            seed_salt + 77.0);
+        let cloud_mask = smoothstep(0.52, 0.73, clouds) * 0.72;
+        col = mix(col, #EAF4FF, cloud_mask);
+        // Lighting from the disc geometry: bright at the top-left
+        // limb, falling to night at the lower right.
+        let centre = vec2(aspect * 0.5, 0.58 + PLANET_R);
+        let lx = (p.x - centre.x) / PLANET_R;
+        let ly = (p.y - centre.y) / PLANET_R;
+        let lit = clamp(0.34 - 0.55 * lx - 0.78 * ly, 0.05, 1.12);
+        col = col * lit;
+        let term_x = (lit - 0.38) * 4.0;
+        let terminator = exp(-term_x * term_x);
+        col = mix(col, hsv(0.07, 0.72, 0.52), terminator * 0.22);
+        // City lights: hashed sparkle on dark land only.
+        let cell = vec2(floor(p.x * 190.0), floor(p.y * 190.0));
+        let ch = hash2(cell, seed_salt + 78.0);
+        let ctr = vec2(
+            hash2(cell, seed_salt + 79.0),
+            hash2(cell, seed_salt + 80.0),
+        );
+        let local = vec2(p.x * 190.0 - cell.x, p.y * 190.0 - cell.y) - ctr;
+        let city = step(0.86, ch) * exp(-dot(local, local) * 120.0)
+            * land * smoothstep(0.32, 0.12, lit);
+        col = col + hsv(0.10, 0.80, 1.0) * city * 0.8;
+        color = col;
+        alpha = fill(d, 0.003);
+    }
+
+    // Atmosphere: tight bright rim on the limb plus a broad halo
+    // biased to the space side.
+    layer atmosphere {
+        blend additive;
+        let p = vec2(uv.x * aspect, uv.y);
+        let d = planet_d(p);
+        let rim = exp(-abs(d) * 48.0) * 1.05;
+        let halo = exp(-abs(d) * 9.0) * 0.30
+            * (0.45 + 0.55 * smoothstep(-0.02, 0.12, d));
+        color = hsv(hue - 0.02, 0.62, 1.0) * rim
+            + hsv(hue, 0.82, 0.85) * halo;
+        alpha = clamp(rim + halo, 0.0, 1.0);
+    }
+
+    effects { vignette(0.16); }
+    export "earth-horizon.png";
+}

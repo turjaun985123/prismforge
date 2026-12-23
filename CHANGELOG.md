@@ -1,8 +1,31 @@
 # Changelog
 
-## Unreleased — halftone animation + video export (blood-port branch)
+## Unreleased — halftone animation + video export + icon/object examples (blood-port branch)
 
 Not in a release yet; unverified until CI on this branch.
+
+- **Icon/object examples**: 22 icons in `examples/icons/`
+  (compass, location-pin, chevrons, target, route, map,
+  book-guide, signpost, info, footsteps, faq, hand-pointer,
+  people-guide, status-check, status-x, status-warning,
+  status-info, shield, gear-warning, plug-disconnect,
+  broken-link, glitch) and 14 objects in `examples/objects/`
+  (trophy, dumbbells, paint-can, poker-chips, coins, rings,
+  fiber-trails, water-ribbon, data-highway, server-corridor,
+  caution-tape, glass-check, pawns, earth-horizon). Each is an
+  individual standalone `.pf` code file — no library, pack or
+  shared import — and a creative original inspired by its
+  category, not a same-to-same copy/trace of existing icon sets
+  or artwork. Shared params where declared: `style`, `stroke_w`,
+  `ink`, `bg` (defaults/ranges per file; `prismforge params
+  <file>`); render with `prismforge run examples/icons/compass.pf
+  -o compass.png --overwrite`. Custom size by editing the scene
+  `resolution W x H;` (`run` has no `--resolution`) or via
+  IDE/playground/MCP export. Honest limits: transparent PNG is
+  not supported yet — transparent `bg` still composites over
+  white (alpha coverage is computed and emitted as layer alpha,
+  ready for alpha export); 3D objects are stylized procedural
+  approximations, not photoreal.
 
 - **`examples/halftone-sunrise.pf`**: seamless sunrise/sunset
   loop in pure PrismScript — per-ink halftone dot screens

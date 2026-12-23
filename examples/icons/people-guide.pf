@@ -1,0 +1,152 @@
+// Icon: tour guide figure holding a flag, with a second person beside.
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer),
+//            so bg 0 currently falls back to white until alpha export lands.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0045, 0.0045, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+// Simple standing figure: round head over a rounded-shoulder body.
+// cx = centre x, head_y = head centre y, s = overall scale.
+fn person_head(p: vec2, cx: float, head_y: float, s: float) -> float {
+    return sd_circle(p - vec2(cx, head_y), 0.155 * s);
+}
+
+fn person_body(p: vec2, cx: float, head_y: float, s: float) -> float {
+    return sd_rounded_box(p - vec2(cx, head_y - 0.50 * s),
+                          vec2(0.235 * s, 0.33 * s), 0.19 * s);
+}
+
+scene "Icon People Guide" {
+    resolution 512 x 512;
+    seed 108;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer backdrop {
+        color = #FFFFFF;
+        alpha = float(bg);
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // --- Second person, slightly smaller, behind on the right ---
+        let head_b = person_head(p, 0.38, 0.16, 0.88);
+        let body_b = person_body(p, 0.38, 0.16, 0.88);
+        var body_b_col = #FFFFFF;
+        var head_col = #FFFFFF;
+        if style == 2 {
+            body_b_col = #2E7CD6;
+            head_col = #F2C49B;
+        }
+        if style == 1 {
+            col = mix(col, ink, mfill(body_b));
+            cov = max(cov, mfill(body_b));
+            col = mix(col, ink, mfill(head_b));
+            cov = max(cov, mfill(head_b));
+        } else {
+            col = mix(col, body_b_col, mfill(body_b));
+            cov = max(cov, mfill(body_b));
+            col = mix(col, ink, mline(body_b, hw));
+            cov = max(cov, mline(body_b, hw));
+            col = mix(col, head_col, mfill(head_b));
+            cov = max(cov, mfill(head_b));
+            col = mix(col, ink, mline(head_b, hw));
+            cov = max(cov, mline(head_b, hw));
+        }
+
+        // --- Guide figure, front left, arm reaching to the flag pole ---
+        let head_a = person_head(p, -0.34, 0.30, 1.0);
+        let body_a = person_body(p, -0.34, 0.30, 1.0);
+        let arm = sd_segment(p, vec2(-0.16, -0.06), vec2(0.03, 0.08), 0.068);
+        let guide = min(body_a, arm);
+        var body_a_col = #FFFFFF;
+        if style == 2 {
+            body_a_col = #1FA8A0;
+        }
+        if style == 1 {
+            // Halo gap separates the guide from the person behind.
+            cov = cov * (1.0 - mfill(guide - 0.04));
+            cov = cov * (1.0 - mfill(head_a - 0.04));
+            col = mix(col, ink, mfill(guide));
+            cov = max(cov, mfill(guide));
+            col = mix(col, ink, mfill(head_a));
+            cov = max(cov, mfill(head_a));
+        } else {
+            col = mix(col, body_a_col, mfill(guide));
+            cov = max(cov, mfill(guide));
+            col = mix(col, ink, mline(guide, hw));
+            cov = max(cov, mline(guide, hw));
+            col = mix(col, head_col, mfill(head_a));
+            cov = max(cov, mfill(head_a));
+            col = mix(col, ink, mline(head_a, hw));
+            cov = max(cov, mline(head_a, hw));
+        }
+
+        // --- Flag pole held by the guide, pennant flying right ---
+        let pole = seg(p, vec2(0.05, -0.56), vec2(0.05, 0.66));
+        let pennant = sd_triangle(p, vec2(0.05, 0.68), vec2(0.05, 0.38), vec2(0.64, 0.53));
+        var pennant_col = #FFFFFF;
+        if style == 2 {
+            pennant_col = #EF6351;
+        }
+        if style == 1 {
+            cov = cov * (1.0 - mfill(pennant - 0.04));
+            col = mix(col, ink, mfill(pennant));
+            cov = max(cov, mfill(pennant));
+            col = mix(col, ink, mline(pole, hw * 0.8));
+            cov = max(cov, mline(pole, hw * 0.8));
+        } else {
+            col = mix(col, pennant_col, mfill(pennant));
+            cov = max(cov, mfill(pennant));
+            col = mix(col, ink, mline(pennant, hw));
+            cov = max(cov, mline(pennant, hw));
+            col = mix(col, ink, mline(pole, hw * 0.8));
+            cov = max(cov, mline(pole, hw * 0.8));
+        }
+
+        // --- Ground line both figures stand on ---
+        let ground = seg(p, vec2(-0.62, -0.64), vec2(0.62, -0.64));
+        if style == 2 {
+            col = mix(col, #3FA46A, mline(ground, hw));
+        } else {
+            col = mix(col, ink, mline(ground, hw));
+        }
+        cov = max(cov, mline(ground, hw));
+
+        color = col;
+        alpha = cov;
+    }
+    export "people-guide.png";
+}

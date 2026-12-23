@@ -1,0 +1,311 @@
+// Paint Can With Drip — original stylized portfolio render on white / transparent.
+// Honesty label: stylized procedural approximation, not photoreal.
+// Technique: ray-marched SDF scene in a 2D layer (the proven
+// generators/luxury/gold-torus.pf idiom: Hit struct, sphere/box/
+// torus/cylinder/capsule SDFs, soft shadows, AO, PBR-flavoured
+// lighting), because the native 3D scene path
+// (plane|sphere|box|cylinder|torus + materials) has no rotation,
+// no CSG and no param-driven placement. Open can is a CSG cylinder (body minus cavity) with a glossy paint disc, capsule drip, puddle and torus handle arc; label is albedo bands + a printed dot.
+// Params: bg 0 = white background, 1 = transparent attempt
+// (alpha = coverage; NOTE: no transparent-export path is
+// documented — alpha composites over the declared white
+// background today, so bg=1 still renders white until the
+// exporter preserves alpha). angle rotates the object about Y
+// (radians). metal_tint is the linear-RGB metal albedo.
+// Soft shadow: analytic ground-plane hit shaded with the same
+// soft-shadow march, composited as dark alpha (no floor mesh,
+// so the background stays clean white / transparent).
+// No anti-aliasing: single-sample march, silhouettes may alias.
+param bg: float = 0.0 range(0.0, 1.0);
+param angle: float = -0.3 range(-3.14159, 3.14159);
+param metal_tint: vec4 = vec4(0.55, 0.58, 0.62, 1.0);
+
+struct Hit {
+    d: float,
+    t: float,
+    roughness: float,
+    metalness: float,
+    alpha: float,
+}
+
+fn hit(d: float, t: float, roughness: float, metalness: float) -> Hit {
+    return Hit { d: d, t: t, roughness: roughness, metalness: metalness, alpha: 1.0 };
+}
+
+fn hit_alpha(d: float, t: float, roughness: float, metalness: float, alpha: float) -> Hit {
+    return Hit { d: d, t: t, roughness: roughness, metalness: metalness, alpha: alpha };
+}
+
+fn union_hit(a: Hit, b: Hit) -> Hit {
+    if a.d < b.d { return a; }
+    return b;
+}
+
+fn subtract_hit(a: Hit, b: Hit) -> Hit {
+    if -b.d > a.d {
+        var m = a;
+        m.d = -b.d;
+        return m;
+    }
+    return a;
+}
+
+fn vabs(p: vec3) -> vec3 {
+    return vec3(abs(p.x), abs(p.y), abs(p.z));
+}
+
+fn max_comp(p: vec3) -> float {
+    return max(max(p.x, p.y), p.z);
+}
+
+fn sphere3(p: vec3, r: float) -> float {
+    return length(p) - r;
+}
+
+fn box3(p: vec3, b: vec3) -> float {
+    let q = vabs(p) - b;
+    return length(vec3(max(q.x, 0.0), max(q.y, 0.0), max(q.z, 0.0))) + min(max_comp(q), 0.0);
+}
+
+fn round_box3(p: vec3, b: vec3, r: float) -> float {
+    return box3(p, b) - r;
+}
+
+fn torus3(p: vec3, major: float, minor: float) -> float {
+    let q = length(vec2(length(vec2(p.x, p.z)) - major, p.y));
+    return q - minor;
+}
+
+fn cylinder3(p: vec3, h: float, r: float) -> float {
+    return max(length(vec2(p.x, p.z)) - r, abs(p.y) - h);
+}
+
+fn capsule3(p: vec3, a: vec3, b: vec3, r: float) -> float {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 0.000001), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+
+fn octahedron3(p: vec3, s: float) -> float {
+    let q = vabs(p);
+    return (q.x + q.y + q.z - s) * 0.57735027;
+}
+
+fn rot_x(p: vec3, a: float) -> vec3 {
+    let s = sin(a);
+    let c = cos(a);
+    return vec3(p.x, c * p.y - s * p.z, s * p.y + c * p.z);
+}
+
+fn rot_y(p: vec3, a: float) -> vec3 {
+    let s = sin(a);
+    let c = cos(a);
+    return vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+}
+
+fn rot_z(p: vec3, a: float) -> vec3 {
+    let s = sin(a);
+    let c = cos(a);
+    return vec3(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+}
+
+fn metal_color() -> color {
+    return rgb(metal_tint.r, metal_tint.g, metal_tint.b);
+}
+
+fn map_scene(p: vec3) -> Hit {
+    let q = rot_y(p, angle);
+    // Stacked body bands: metal foot, label, metal shoulder.
+    let foot = hit(cylinder3(q - vec3(0.0, 0.16, 0.0), 0.16, 0.72), 0.0, 0.3, 1.0);
+    let label = hit(cylinder3(q - vec3(0.0, 0.72, 0.0), 0.42, 0.72), 1.0, 0.55, 0.0);
+    let shoulder = hit(cylinder3(q - vec3(0.0, 1.32, 0.0), 0.2, 0.72), 0.0, 0.3, 1.0);
+    let rim = hit(torus3(q - vec3(0.0, 1.52, 0.0), 0.66, 0.055), 0.0, 0.22, 1.0);
+    // Handle: vertical torus arc, lower half subtracted away.
+    let handle_arc = hit(torus3(rot_x(q - vec3(0.0, 1.48, 0.0), 1.5708), 0.74, 0.032), 0.0, 0.3, 1.0);
+    let below = hit(box3(q - vec3(0.0, 0.7, 0.0), vec3(2.0, 0.78, 2.0)), 0.0, 0.3, 1.0);
+    let handle = subtract_hit(handle_arc, below);
+    // Glossy paint surface inside, drip down the front, puddle.
+    let paint = hit(cylinder3(q - vec3(0.0, 1.24, 0.0), 0.035, 0.62), 2.0, 0.12, 0.0);
+    let drip = hit(capsule3(q, vec3(0.34, 1.5, 0.6), vec3(0.34, 0.98, 0.66), 0.068), 2.0, 0.15, 0.0);
+    let drip_blob = hit(sphere3(q - vec3(0.34, 0.94, 0.66), 0.09), 2.0, 0.15, 0.0);
+    let puddle = hit(cylinder3(q - vec3(0.58, 0.025, 0.92), 0.025, 0.52), 2.0, 0.12, 0.0);
+    var body = union_hit(foot, union_hit(label, shoulder));
+    body = union_hit(body, union_hit(rim, handle));
+    let cavity = hit(cylinder3(q - vec3(0.0, 1.42, 0.0), 0.34, 0.62), 0.0, 0.3, 1.0);
+    body = subtract_hit(body, cavity);
+    body = union_hit(body, union_hit(paint, drip));
+    return union_hit(body, union_hit(drip_blob, puddle));
+}
+
+fn albedo_of(mat: float, q: vec3) -> color {
+    if mat < 0.5 {
+        return metal_color();
+    }
+    if mat < 1.5 {
+        // Printed label: cream, teal bands, orange dot at front.
+        var col = #F4EDE0;
+        if q.y > 1.02 {
+            col = #0E7C86;
+        }
+        if q.y < 0.42 {
+            col = #0E7C86;
+        }
+        let ang = atan2(q.x, q.z);
+        let dot_d = length(vec2(ang * 0.72, q.y - 0.74));
+        if dot_d < 0.2 {
+            col = #E8641B;
+        }
+        return col;
+    }
+    return #0E7C86;
+}
+
+
+fn camera_eye() -> vec3 { return vec3(0.0, 1.95, 4.8); }
+fn camera_target() -> vec3 { return vec3(0.0, 0.72, 0.0); }
+fn camera_fov() -> float { return 39.0; }
+fn shadow_radius() -> float { return 1.7; }
+
+fn studio_env(t: float) -> color {
+    // White-studio reflection ramp: dark floor bounce to bright
+    // softbox, so metal keeps contrast against the white bg.
+    return mix(#2E3238, #FFFFFF, clamp(t, 0.0, 1.0) * clamp(t, 0.0, 1.0));
+}
+
+fn sdf_normal(p: vec3) -> vec3 {
+    let e = 0.0015;
+    let k1 = vec3(1.0, -1.0, -1.0);
+    let k2 = vec3(-1.0, -1.0, 1.0);
+    let k3 = vec3(-1.0, 1.0, -1.0);
+    let k4 = vec3(1.0, 1.0, 1.0);
+    return normalize(k1 * map_scene(p + k1 * e).d
+        + k2 * map_scene(p + k2 * e).d
+        + k3 * map_scene(p + k3 * e).d
+        + k4 * map_scene(p + k4 * e).d);
+}
+
+fn soft_shadow(origin: vec3, dir: vec3) -> float {
+    var result = 1.0;
+    var t = 0.03;
+    for i in 0..22 {
+        let d = map_scene(origin + dir * t).d;
+        if d < 0.001 {
+            return 0.0;
+        }
+        result = min(result, 14.0 * d / t);
+        t += clamp(d, 0.02, 0.35);
+        if t > 9.0 {
+            break;
+        }
+    }
+    return clamp(result, 0.0, 1.0);
+}
+
+fn ambient_occlusion(p: vec3, n: vec3) -> float {
+    var occlusion = 0.0;
+    var weight = 1.0;
+    for i in 1..6 {
+        let dist = 0.03 * float(i);
+        let d = map_scene(p + n * dist).d;
+        occlusion += max(dist - d, 0.0) * weight;
+        weight *= 0.72;
+    }
+    return clamp(1.0 - occlusion * 2.4, 0.0, 1.0);
+}
+
+fn shade(u: float, v: float) -> vec4 {
+    let eye = camera_eye();
+    let target = camera_target();
+    let forward = normalize(target - eye);
+    let right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    let up = cross(right, forward);
+    let focal = 1.0 / tan(camera_fov() * 0.008726646);
+    let ndc_x = (u - 0.5) * 2.0 * aspect;
+    let ndc_y = (0.5 - v) * 2.0;
+    let dir = normalize(forward * focal + right * ndc_x + up * ndc_y);
+
+    // Key light angle varies a little with the seed.
+    let light_angle = (hash2(vec2(7.0, 13.0)) - 0.5) * 0.7;
+    let key_dir = normalize(rot_y(vec3(0.55, 0.85, 0.45), light_angle));
+    let fill_dir = normalize(vec3(-0.7, 0.25, 0.35));
+
+    var t = 0.05;
+    var material = hit(0.0, 0.0, 0.5, 0.0);
+    var found = 0.0;
+    for i in 0..88 {
+        let p = eye + dir * t;
+        let h = map_scene(p);
+        if h.d < 0.0012 * max(t, 1.0) {
+            material = h;
+            found = 1.0;
+            break;
+        }
+        t += h.d * 0.92;
+        if t > 40.0 {
+            break;
+        }
+    }
+
+    if found < 0.5 {
+        // Miss: soft shadow on the invisible ground plane only.
+        var shadow_alpha = 0.0;
+        if dir.y < -0.001 {
+            let tg = -eye.y / dir.y;
+            let gp = eye + dir * tg;
+            let falloff = exp(-dot(gp.xz, gp.xz) / (shadow_radius() * shadow_radius()));
+            if falloff > 0.003 {
+                let shadow = soft_shadow(gp + vec3(0.0, 0.01, 0.0), key_dir);
+                shadow_alpha = (1.0 - shadow) * 0.38 * falloff;
+            }
+        }
+        if bg > 0.5 {
+            return vec4(#1A1C20, shadow_alpha);
+        }
+        return vec4(mix(#FFFFFF, #1A1C20, shadow_alpha), 1.0);
+    }
+
+    let p = eye + dir * t;
+    let n = sdf_normal(p);
+    let albedo = albedo_of(material.t, rot_y(p, angle));
+    let view = dir * -1.0;
+    let shadow = soft_shadow(p + n * 0.01, key_dir);
+    let ao = ambient_occlusion(p, n);
+
+    let diffuse_key = max(dot(n, key_dir), 0.0) * shadow;
+    let diffuse_fill = max(dot(n, fill_dir), 0.0) * 0.35;
+    let sky = 0.55 + 0.35 * (n.y * 0.5 + 0.5);
+
+    let half = normalize(key_dir + view);
+    let shininess = 8.0 + (1.0 - material.roughness) * 140.0;
+    let specular = pow(max(dot(n, half), 0.0), shininess)
+        * shadow
+        * (0.25 + material.metalness * 1.1)
+        * (1.0 - material.roughness * 0.7);
+
+    let fresnel = pow(1.0 - max(dot(n, view), 0.0), 3.0);
+    let env_t = clamp(0.35 + n.y * 0.55, 0.0, 1.0);
+    let reflection = studio_env(env_t) * fresnel * (0.15 + material.metalness * 0.85);
+
+    let light = sky * ao + diffuse_key * 1.0 + diffuse_fill;
+    var col = albedo * light * (1.0 - material.metalness * 0.45)
+        + studio_env(0.97) * specular
+        + reflection;
+
+    if bg > 0.5 {
+        return vec4(col, material.alpha);
+    }
+    return vec4(mix(#FFFFFF, col, material.alpha), 1.0);
+}
+
+scene "Paint Can With Drip" {
+    resolution 1024 x 1024;
+    seed 3303;
+    background #FFFFFF;
+    layer main {
+        let rgba = shade(uv.x, uv.y);
+        color = rgba.rgb;
+        alpha = rgba.a;
+    }
+    export "paint-can.png";
+}

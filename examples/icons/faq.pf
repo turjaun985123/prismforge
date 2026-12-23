@@ -1,0 +1,129 @@
+// Icon: FAQ chat bubbles, front bubble carrying a question mark.
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer),
+//            so bg 0 currently falls back to white until alpha export lands.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0045, 0.0045, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+scene "Icon FAQ" {
+    resolution 512 x 512;
+    seed 106;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer backdrop {
+        color = #FFFFFF;
+        alpha = float(bg);
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // --- Back bubble (upper left) with a tail ---
+        let back = min(
+            sd_rounded_box(p - vec2(-0.24, 0.30), vec2(0.42, 0.29), 0.15),
+            sd_triangle(p, vec2(-0.52, 0.06), vec2(-0.18, 0.04), vec2(-0.56, -0.24)));
+        var back_col = #FFFFFF;
+        if style == 2 {
+            back_col = #DCEBF8;
+        }
+        if style == 1 {
+            col = mix(col, ink, mfill(back));
+            cov = max(cov, mfill(back));
+        } else {
+            col = mix(col, back_col, mfill(back));
+            cov = max(cov, mfill(back));
+            col = mix(col, ink, mline(back, hw));
+            cov = max(cov, mline(back, hw));
+        }
+
+        // Typing dots inside the back bubble.
+        var typing = sd_circle(p - vec2(-0.44, 0.32), 0.045);
+        typing = min(typing, sd_circle(p - vec2(-0.26, 0.32), 0.045));
+        typing = min(typing, sd_circle(p - vec2(-0.08, 0.32), 0.045));
+        if style == 1 {
+            cov = cov * (1.0 - mfill(typing));
+        } else {
+            col = mix(col, ink, mfill(typing));
+            cov = max(cov, mfill(typing));
+        }
+
+        // --- Front bubble (lower right) with a tail ---
+        let front = min(
+            sd_rounded_box(p - vec2(0.22, -0.16), vec2(0.44, 0.32), 0.16),
+            sd_triangle(p, vec2(0.50, -0.44), vec2(0.16, -0.46), vec2(0.56, -0.70)));
+        var front_col = #FFFFFF;
+        if style == 2 {
+            front_col = #2E7CD6;
+        }
+        if style == 1 {
+            // Halo gap separates the two ink bubbles.
+            cov = cov * (1.0 - mfill(front - 0.045));
+            col = mix(col, ink, mfill(front));
+            cov = max(cov, mfill(front));
+        } else {
+            // White/colour fill occludes the back bubble behind it.
+            col = mix(col, front_col, mfill(front));
+            cov = max(cov, mfill(front));
+            col = mix(col, ink, mline(front, hw));
+            cov = max(cov, mline(front, hw));
+        }
+
+        // --- Question mark: arc + descending stem + dot ---
+        // Arc = ring around (0.22, 0.02) clipped to the upper half-plane.
+        let q = p - vec2(0.22, 0.02);
+        let arc = max(abs(length(q) - 0.155), -(q.y + 0.035));
+        let stem = seg(p, vec2(0.365, -0.015), vec2(0.22, -0.17));
+        let mark_line = min(arc, stem);
+        let mark_dot = sd_circle(p - vec2(0.22, -0.335), 0.052);
+        if style == 2 {
+            col = mix(col, #FFFFFF, mline(mark_line, 0.047));
+            cov = max(cov, mline(mark_line, 0.047));
+            col = mix(col, #FFFFFF, mfill(mark_dot));
+            cov = max(cov, mfill(mark_dot));
+        } else if style == 1 {
+            cov = cov * (1.0 - mline(mark_line, 0.047));
+            cov = cov * (1.0 - mfill(mark_dot));
+        } else {
+            col = mix(col, ink, mline(mark_line, 0.047));
+            cov = max(cov, mline(mark_line, 0.047));
+            col = mix(col, ink, mfill(mark_dot));
+            cov = max(cov, mfill(mark_dot));
+        }
+
+        color = col;
+        alpha = cov;
+    }
+    export "faq.png";
+}

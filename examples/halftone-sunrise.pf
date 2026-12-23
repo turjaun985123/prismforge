@@ -130,7 +130,7 @@ fn pine(p: vec2, base: vec2, h: float) -> float {
             p,
             vec2(base.x, apex_y),
             vec2(base.x - half_w, foot_y),
-            vec2(base.x + half_w, foot_y),
+            vec2(base.x + half_w, foot_y)
         ));
     }
     return d;
@@ -144,12 +144,12 @@ fn cloud_d(p: vec2, c: vec2, s: float) -> float {
     d = sdf_smooth_union(
         d,
         sd_circle(vec2(q.x + 0.075, (q.y + 0.035) * 1.9), 0.08),
-        0.035,
+        0.035
     );
     d = sdf_smooth_union(
         d,
         sd_circle(vec2(q.x - 0.085, (q.y + 0.025) * 2.1), 0.065),
-        0.035,
+        0.035
     );
     return d * s;
 }
@@ -378,7 +378,7 @@ scene "halftone-sunrise" {
         color = mix(
             mix(paper, ink_coral, 0.35),
             mix(paper, #FFFDF4, 0.75),
-            clamp(a_body / max(a, 0.001), 0.0, 1.0),
+            clamp(a_body / max(a, 0.001), 0.0, 1.0)
         );
         alpha = a;
     }

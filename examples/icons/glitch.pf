@@ -1,0 +1,123 @@
+// Glitch / No-Signal Texture — original design, 512x512 template.
+//
+// Full-bleed broadcast-failure texture: displaced RGB colour bars,
+// an RGB-split no-signal ring-and-slash glyph (additive channels),
+// scanlines, and deterministic static. Every random choice is a
+// hash2 of (cell, seed_val), so a given `seed_val` always renders
+// the identical frame on every backend; change it for a new break-up.
+//
+// Variants (param `style`): this texture does not take the five
+// status-icon styles; instead
+//   0 full        bars + RGB-split glyph + scanlines/static
+//   1 bars only   colour bars + scanlines/static, no glyph
+//   2 static only scanlines/static over `bg`, no bars or glyph
+// (values 3 and 4 behave as 0, keeping the shared 0..4 range)
+//
+// Alpha note: the engine scene background is an opaque RGB colour, so
+// true transparent-background export is NOT supported today. This is
+// a full-bleed texture and paints every pixel anyway; `bg_alpha`
+// only reveals the literal scene `background` colour. Flagged.
+//
+// Render: prismforge run examples/icons/glitch.pf -o glitch.png
+//         prismforge run examples/icons/glitch.pf \
+//             --param seed_val=42 --param intensity=1.0 -o glitch42.png
+// Coordinates: uv for bars/scanlines, centered_uv for the glyph.
+// `aa` ~1.3 px at 512; scale by 512 / height at other sizes.
+
+param style: int = 0 range(0, 4);
+param stroke_w: float = 0.045 range(0.02, 0.12); // glyph stroke half-width
+param aa: float = 0.005 range(0.001, 0.03);      // edge softness
+param ink: color = #FFFFFF;                      // glyph channel tint
+param bg: color = #05070D;
+param bg_alpha: float = 1.0 range(0.0, 1.0);
+param seed_val: float = 7.0 range(0.0, 999.0);   // deterministic seed
+param intensity: float = 0.7 range(0.0, 1.0);    // break-up strength
+param bars: float = 28.0 range(8.0, 80.0);       // horizontal bar rows
+param scan_density: float = 160.0 range(40.0, 400.0); // scanline cycles
+
+// No-signal glyph: ring plus diagonal slash.
+fn glyph_d(p: vec2) -> float {
+    let ring = abs(sd_circle(p, 0.52)) - stroke_w;
+    let slash = sd_segment(p, vec2(-0.37, -0.37), vec2(0.37, 0.37), stroke_w);
+    return min(ring, slash);
+}
+
+scene "glitch" {
+    resolution 512 x 512;
+    seed 4109;
+    background #05070D;
+
+    layer bg_layer {
+        // Faint vertical falloff so the texture is not dead flat.
+        color = mix(bg, mix(bg, #1B2A4A, 0.55), 1.0 - uv.y);
+        alpha = bg_alpha;
+    }
+
+    // Displaced RGB bars: each row hashes to a horizontal shift and
+    // an on/off gate; each block cell hashes to a broadcast colour.
+    layer bars_layer {
+        let row = floor(uv.y * bars);
+        let hr = hash2(vec2(row, seed_val), 7101.0);
+        let hr2 = hash2(vec2(row, seed_val + 31.0), 7202.0);
+        let shift = (hr - 0.5) * 0.4 * intensity * step(0.5, hr2);
+        let cell = floor((uv.x + shift) * 7.0);
+        let hc = hash2(vec2(cell, row), 7303.0 + seed_val);
+        var bar_col = #FF2A4D;
+        if hc < 0.16 {
+            bar_col = #22E06C;
+        } else if hc < 0.32 {
+            bar_col = #2A7CFF;
+        } else if hc < 0.48 {
+            bar_col = #FF2AD4;
+        } else if hc < 0.64 {
+            bar_col = #2AE6FF;
+        } else if hc < 0.80 {
+            bar_col = #FFE62A;
+        } else if hc < 0.92 {
+            bar_col = #C8CDD6;
+        }
+        var bar_a = step(0.58, hr)
+            * (0.35 + 0.65 * step(0.35, hc))
+            * clamp(intensity * 1.4, 0.0, 1.0);
+        if style == 2 {
+            bar_a = 0.0;
+        }
+        color = bar_col;
+        alpha = bar_a * 0.85;
+    }
+
+    // RGB-split glyph: the same SDF sampled at three x offsets,
+    // one per channel, composited additively over the bars.
+    layer glyph_layer {
+        blend additive;
+        let p = centered_uv;
+        let split = 0.035 * intensity;
+        var r = fill(glyph_d(p - vec2(split, 0.0)), aa);
+        var g = fill(glyph_d(p), aa);
+        var b = fill(glyph_d(p + vec2(split, 0.0)), aa);
+        if style == 1 || style == 2 {
+            r = 0.0;
+            g = 0.0;
+            b = 0.0;
+        }
+        color = rgb(r * ink.r, g * ink.g, b * ink.b);
+        alpha = max(max(r, g), b);
+    }
+
+    // Scanlines plus deterministic static specks.
+    layer scan_static {
+        let scan = pow(
+            0.5 + 0.5 * sin(uv.y * scan_density * 6.2831853),
+            3.0,
+        );
+        let cell = vec2(floor(uv.x * 256.0), floor(uv.y * 256.0));
+        let h = hash2(cell, 7404.0 + seed_val);
+        let white_speck = step(0.92, h) * 0.55 * intensity;
+        let black_speck = step(h, 0.06) * 0.55 * intensity;
+        let scan_a = scan * 0.28;
+        color = mix(#000000, #FFFFFF, clamp(white_speck * 2.0, 0.0, 1.0));
+        alpha = max(scan_a, max(white_speck, black_speck));
+    }
+
+    export "glitch.png";
+}

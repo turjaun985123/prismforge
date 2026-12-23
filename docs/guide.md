@@ -49,6 +49,58 @@ designs that use them. To make your own design, copy an example,
 edit the `shade` function, and keep the metadata block — it becomes
 listable, batchable and gallery-renderable with no Rust code.
 
+## Icon and object examples
+
+Status: `blood-port` branch, unverified until CI, not in a release
+yet. Each icon/object is an individual, standalone `.pf` code file
+— there is no icon/object library, pack format or shared import;
+copy one file and it renders on its own. Every design is a creative
+original inspired by its category (a compass, a trophy, a status
+badge), drawn analytically from SDFs — not a same-to-same copy or
+trace of any existing icon set, artwork or product.
+
+Icons (`examples/icons/`, 22, square 512x512):
+compass, location-pin, chevrons, target, route, map, book-guide,
+signpost, info, footsteps, faq, hand-pointer, people-guide,
+status-check, status-x, status-warning, status-info, shield,
+gear-warning, plug-disconnect, broken-link, glitch.
+
+Objects (`examples/objects/`, 14):
+trophy, dumbbells, paint-can, poker-chips, coins, rings,
+fiber-trails, water-ribbon, data-highway, server-corridor,
+caution-tape, glass-check, pawns, earth-horizon.
+
+Shared param vocabulary (where declared; defaults, ranges and
+style meanings vary per file/family — the header comment in each
+file is authoritative, `prismforge params <file>` lists them):
+`style` selects the rendering variant (common icon template:
+0 = line, 1 = filled silhouette, 2 = colour + outline; some
+families define more), `stroke_w` is the outline/stroke width,
+`ink` the main outline/silhouette colour, and `bg` the background
+choice. Objects add their own params (e.g. `angle`, `metal_tint`)
+in place of some of these.
+
+```sh
+prismforge run examples/icons/compass.pf -o compass.png --overwrite
+prismforge run examples/icons/compass.pf --param style=0 \
+    --param ink=#0B5394 --param stroke_w=0.08 -o compass-line.png
+prismforge run examples/objects/trophy.pf -o trophy.png --overwrite
+prismforge params examples/icons/compass.pf   # names/defaults/ranges
+```
+
+Custom size: `run` has no `--resolution` flag — edit the
+`resolution W x H;` line in your copy (keep icons square; edge
+softness is tuned at the declared size, so scale any `aa` param by
+roughly declared-height/new-height), or export at a chosen size
+from the IDE/playground or MCP `export_image` width/height.
+
+Honest limits: transparent PNG is not supported yet — the
+transparent `bg` option still composites over white, so output
+has a white background today; the alpha coverage is already
+computed and emitted as layer alpha, ready for alpha export when
+it lands. The 3D objects are stylized procedural approximations,
+not photoreal renders, and single-sample silhouettes may alias.
+
 ## How to code
 
 ### 1. Your first program

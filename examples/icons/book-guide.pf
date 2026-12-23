@@ -1,0 +1,135 @@
+// Icon: open guide book with text lines and a bookmark ribbon.
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer),
+//            so bg 0 currently falls back to white until alpha export lands.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0045, 0.0045, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+scene "Icon Book Guide" {
+    resolution 512 x 512;
+    seed 102;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer backdrop {
+        color = #FFFFFF;
+        alpha = float(bg);
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // --- Cover peeking out below/behind the pages ---
+        let cover = sd_rounded_box(p - vec2(0.0, -0.02), vec2(0.69, 0.46), 0.07);
+        var cover_col = #FFFFFF;
+        if style == 2 {
+            cover_col = #1FA8A0;
+        }
+        if style == 1 {
+            col = mix(col, ink, mfill(cover));
+            cov = max(cov, mfill(cover));
+        } else {
+            col = mix(col, cover_col, mfill(cover));
+            cov = max(cov, mfill(cover));
+        }
+
+        // --- Two pages, meeting at the centre spine ---
+        let page_l = sd_rounded_box(p - vec2(-0.325, 0.08), vec2(0.325, 0.42), 0.05);
+        let page_r = sd_rounded_box(p - vec2(0.325, 0.08), vec2(0.325, 0.42), 0.05);
+        let pages = min(page_l, page_r);
+        var page_col = #FFFFFF;
+        if style == 2 {
+            page_col = #FBF3DC;
+        }
+        if style == 1 {
+            // Halo gap so pages read against the ink cover.
+            cov = cov * (1.0 - mfill(pages - 0.04));
+            col = mix(col, ink, mfill(pages));
+            cov = max(cov, mfill(pages));
+        } else {
+            col = mix(col, page_col, mfill(pages));
+            cov = max(cov, mfill(pages));
+            col = mix(col, ink, mline(pages, hw));
+            cov = max(cov, mline(pages, hw));
+            col = mix(col, ink, mline(cover, hw));
+            cov = max(cov, mline(cover, hw));
+        }
+
+        // Spine crease.
+        let spine = seg(p, vec2(0.0, 0.46), vec2(0.0, -0.30));
+        if style == 1 {
+            cov = cov * (1.0 - mline(spine, hw * 0.7));
+        } else {
+            col = mix(col, ink, mline(spine, hw * 0.7));
+            cov = max(cov, mline(spine, hw * 0.7));
+        }
+
+        // --- Text lines, sloping gently down toward the spine ---
+        var text = seg(p, vec2(-0.53, 0.32), vec2(-0.14, 0.27));
+        text = min(text, seg(p, vec2(-0.53, 0.15), vec2(-0.14, 0.10)));
+        text = min(text, seg(p, vec2(-0.53, -0.02), vec2(-0.22, -0.06)));
+        text = min(text, seg(p, vec2(0.14, 0.27), vec2(0.53, 0.32)));
+        text = min(text, seg(p, vec2(0.14, 0.10), vec2(0.53, 0.15)));
+        text = min(text, seg(p, vec2(0.22, -0.06), vec2(0.53, -0.02)));
+        if style == 1 {
+            cov = cov * (1.0 - mline(text, hw * 0.65));
+        } else {
+            col = mix(col, ink, mline(text, hw * 0.65));
+            cov = max(cov, mline(text, hw * 0.65));
+        }
+
+        // --- Bookmark ribbon hanging from the right page ---
+        let ribbon_box = sd_box(p - vec2(0.42, -0.46), vec2(0.065, 0.20));
+        let ribbon_notch = sd_triangle(p, vec2(0.345, -0.68), vec2(0.495, -0.68), vec2(0.42, -0.56));
+        let ribbon = max(ribbon_box, -ribbon_notch);
+        var ribbon_col = #FFFFFF;
+        if style == 2 {
+            ribbon_col = #EF6351;
+        }
+        if style == 1 {
+            cov = cov * (1.0 - mfill(ribbon - 0.04));
+            col = mix(col, ink, mfill(ribbon));
+            cov = max(cov, mfill(ribbon));
+        } else {
+            col = mix(col, ribbon_col, mfill(ribbon));
+            cov = max(cov, mfill(ribbon));
+            col = mix(col, ink, mline(ribbon, hw));
+            cov = max(cov, mline(ribbon, hw));
+        }
+
+        color = col;
+        alpha = cov;
+    }
+    export "book-guide.png";
+}

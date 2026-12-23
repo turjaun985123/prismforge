@@ -1,0 +1,112 @@
+// Data Highway — perspective light-trail streaks (background, 1280x720).
+//
+// Original stylized approximation: long-exposure style streaks
+// radiating from a vanishing point, denser and brighter toward the
+// viewer, over a faint hashed skyline. Not a photograph and not a
+// traffic simulation; each angular "lane" is one hashed streak train
+// with a fixed radial segment pattern.
+//
+// Render:  prismforge run examples/objects/data-highway.pf
+// Params:  --param hue=0.55 (main streak hue, 0..1; default cyan)
+//          --param bg=#020610 (night field colour)
+//          --param seed_salt=37 (reshuffles lanes and skyline)
+// Deterministic: fixed scene seed, all randomness is hashed.
+
+param hue: float = 0.55 range(0.0, 1.0);
+param bg: color = #020610;
+param seed_salt: float = 37.0 range(0.0, 999.0);
+
+const PI: float = 3.1415927;
+const LANE_W: float = 0.045;   // angular lane width, radians
+
+// x - floor(x): fract is trunc-based in PrismScript, so it would
+// go negative for negative inputs; this never does.
+fn frac1(x: float) -> float {
+    return x - floor(x);
+}
+
+scene "Data Highway" {
+    resolution 1280 x 720;
+    seed 5537;
+    background #020610;
+
+    // Night field, horizon bloom at the vanishing point, and a
+    // hashed skyline silhouette with sparse lit windows.
+    layer field {
+        let p = vec2(uv.x * aspect, uv.y);
+        let vp = vec2(aspect * 0.5, 0.42);
+        var col = mix(hsv(hue + 0.04, 0.85, 0.13), bg,
+            smoothstep(0.0, 0.62, uv.y));
+        let rel = p - vp;
+        let bloom = exp(-length(vec2(rel.x, rel.y * 2.2)) * 3.0) * 0.22;
+        col = col + hsv(hue, 0.70, 1.0) * bloom;
+        // Skyline: one hashed tower height per column.
+        let col_id = floor(uv.x * 48.0);
+        let tower_h = hash2(vec2(col_id, 7.0), seed_salt + 51.0);
+        let top = 0.42 - tower_h * 0.11;
+        let tower = step(top, uv.y) * step(uv.y, 0.42);
+        col = mix(col, #0A1830, tower * 0.85);
+        let win_cell = vec2(floor(uv.x * 220.0), floor(uv.y * 130.0));
+        let win = step(0.965, hash2(win_cell, seed_salt + 52.0)) * tower;
+        col = col + hsv(0.10, 0.75, 1.0) * win * 0.55;
+        color = col;
+        alpha = 1.0;
+    }
+
+    // Streaks. Angle around the vanishing point selects a lane;
+    // radius drives a hashed segment train along it. Constant
+    // angular width means streaks widen toward the viewer, which
+    // is the perspective cue. Upward lanes are sparser and dimmer.
+    layer streaks {
+        blend additive;
+        let p = vec2(uv.x * aspect, uv.y);
+        let vp = vec2(aspect * 0.5, 0.42);
+        let rel = p - vp;
+        let r = length(rel);
+        let ang = atan2(rel.y, rel.x);
+        let lane_pos = (ang + PI) / LANE_W;
+        let lane = floor(lane_pos);
+        let h1 = hash2(vec2(lane, 1.0), seed_salt);
+        let h2 = hash2(vec2(lane, 2.0), seed_salt);
+        let h3 = hash2(vec2(lane, 3.0), seed_salt);
+        let up = max(-rel.y / max(r, 0.001), 0.0);
+        let present = step(0.42 + 0.38 * up, h1);
+        // Segment train along the lane.
+        let phase = frac1(r * (2.2 + 1.6 * h2) + h3 * 9.0);
+        let seg = smoothstep(0.02, 0.18, phase)
+            * (1.0 - smoothstep(0.42, 0.75, phase));
+        // Angular profile across the lane.
+        let across = frac1(lane_pos) - 0.5;
+        let profile = exp(-across * across * 11.0);
+        let bright = seg * profile * present
+            * smoothstep(0.03, 0.22, r)
+            * (0.30 + 0.90 * clamp(r, 0.0, 1.0))
+            * (1.0 - 0.55 * up);
+        // Mostly cyan-family lanes, a hashed minority amber.
+        let lane_col = mix(
+            hsv(hue + (h3 - 0.5) * 0.05, 0.80, 1.0),
+            hsv(0.09, 0.85, 1.0),
+            step(0.82, h2),
+        );
+        var col = lane_col * bright;
+        col = col + #FFFFFF * bright * bright * bright * 0.55;
+        // Road edges converging on the vanishing point, plus a
+        // dashed centre line whose dash rate follows 1/depth.
+        let edge_l = stroke(
+            sd_segment(p, vp, vec2(-0.12, 1.04), 0.0), 0.0035);
+        let edge_r = stroke(
+            sd_segment(p, vp, vec2(aspect + 0.12, 1.04), 0.0), 0.0035);
+        let centre_d = abs(sd_segment(p, vp, vec2(aspect * 0.5, 1.04), 0.0));
+        let dash = step(0.5, frac1(0.16 / max(p.y - vp.y, 0.02)))
+            * step(vp.y + 0.03, p.y);
+        let centre = exp(-centre_d * 260.0) * dash * 0.5;
+        col = col + hsv(hue, 0.65, 1.0)
+            * (max(edge_l, edge_r) * 0.35 + centre);
+        color = col;
+        alpha = clamp(bright + max(edge_l, edge_r) * 0.35 + centre,
+            0.0, 1.0);
+    }
+
+    effects { vignette(0.24); }
+    export "data-highway.png";
+}

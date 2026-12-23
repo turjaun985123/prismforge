@@ -1,0 +1,151 @@
+// Status Warning — original icon design, 512x512 template.
+//
+// Styles (param `style`): all five supported.
+//   0 line        ink triangle outline + ink exclamation on `bg`
+//   1 flat        filled ink triangle; exclamation in charcoal
+//                 `glyph_ink` (white on yellow would not read)
+//   2 glossy-3D   vertical ink gradient, specular highlight, inner
+//                 rim, glyph drop shadow, soft cast shadow
+//   3 brush       tapered, noise-wobbled strokes with dry-brush breakup
+//   4 neon-glow   glowing triangle + exclamation; dark background
+//                 unless `dark_bg = 0`
+//
+// Alpha note: the engine scene background is an opaque RGB colour, so
+// true transparent-background export is NOT supported today. The icon
+// layer itself is alpha-masked over the `bg` layer; `bg_alpha < 1`
+// only reveals the literal scene `background` colour below, it does
+// not produce a transparent PNG. Flagged for the integrator.
+//
+// Render: prismforge run examples/icons/status-warning.pf -o warn.png
+//         prismforge run examples/icons/status-warning.pf \
+//             --param style=4 -o warn-neon.png
+// Coordinates: centered_uv, +y up, [-1, 1] on both axes at 512x512.
+// `aa` is the in-shader edge width (~1.3 px at 512); scale it by
+// 512 / height if rendering at another size (no resolution builtin).
+
+param style: int = 1 range(0, 4);
+param stroke_w: float = 0.055 range(0.02, 0.14); // stroke half-width
+param aa: float = 0.005 range(0.001, 0.03);      // edge softness
+param ink: color = #F2B705;                      // semantic yellow
+param glyph_ink: color = #26221A;                // charcoal on yellow
+param bg: color = #FFFFFF;
+param bg_alpha: float = 1.0 range(0.0, 1.0);
+param dark_bg: int = 1 range(0, 1);              // style 4 only
+
+// Rounded-corner triangle: offsetting the sharp SDF by -0.07 rounds
+// the corners (and grows the shape, hence the modest vertices).
+fn container_d(p: vec2) -> float {
+    return sd_triangle(
+        p,
+        vec2(0.0, 0.66),
+        vec2(-0.66, -0.50),
+        vec2(0.66, -0.50),
+    ) - 0.07;
+}
+
+// Exclamation: bar capsule of half-width w plus a dot.
+fn glyph_d(p: vec2, w: float) -> float {
+    let bar = sd_segment(p, vec2(0.0, 0.24), vec2(0.0, -0.14), w);
+    let dot = sd_circle(p - vec2(0.0, -0.34), w * 1.15);
+    return min(bar, dot);
+}
+
+fn glyph_center_d(p: vec2) -> float {
+    let bar = sd_segment(p, vec2(0.0, 0.24), vec2(0.0, -0.14), 0.0);
+    let dot = sd_circle(p - vec2(0.0, -0.34), 0.06);
+    return min(bar, dot);
+}
+
+scene "status-warning" {
+    resolution 512 x 512;
+    seed 4103;
+    background #FFFFFF;
+
+    layer bg_layer {
+        var base = bg;
+        if style == 4 && dark_bg == 1 {
+            base = #100D05;
+        }
+        if style == 4 {
+            let vig = clamp(length(centered_uv) * 0.55, 0.0, 1.0);
+            base = mix(base, #000000, vig * 0.55);
+        }
+        color = base;
+        alpha = bg_alpha;
+    }
+
+    // Soft cast shadow, glossy style only.
+    layer shadow {
+        var a = 0.0;
+        if style == 2 {
+            a = fill(container_d(centered_uv - vec2(0.035, -0.055)), 0.085) * 0.30;
+        }
+        color = #101828;
+        alpha = a;
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let cd = container_d(p);
+        var col = ink;
+        var a = 0.0;
+        if style == 0 {
+            let ring = fill(abs(cd) - stroke_w, aa);
+            let glyph = fill(glyph_d(p, stroke_w), aa);
+            a = max(ring, glyph);
+            col = ink;
+        } else if style == 1 {
+            let glyph = fill(glyph_d(p, stroke_w * 1.85), aa);
+            a = fill(cd, aa);
+            col = mix(ink, glyph_ink, glyph);
+        } else if style == 2 {
+            let t = clamp((p.y + 0.60) / 1.35, 0.0, 1.0);
+            var body = mix(
+                mix(ink, #000000, 0.30),
+                mix(ink, #FFFFFF, 0.45),
+                pow(t, 1.25),
+            );
+            let hl = fill(
+                sd_circle(vec2((p.x + 0.10) * 1.6, (p.y - 0.42) * 2.4), 0.30),
+                0.20,
+            );
+            body = mix(body, #FFFFFF, hl * 0.50);
+            let rim = fill(abs(cd + 0.012) - 0.012, aa);
+            body = mix(body, mix(ink, #000000, 0.40), rim * 0.55);
+            let glyph_shadow = fill(
+                glyph_d(p - vec2(0.0, -0.018), stroke_w * 1.85),
+                aa,
+            );
+            body = mix(body, mix(ink, #000000, 0.45), glyph_shadow * 0.35);
+            let glyph = fill(glyph_d(p, stroke_w * 1.85), aa);
+            col = mix(body, glyph_ink, glyph);
+            a = fill(cd, aa);
+        } else if style == 3 {
+            let wob = 0.75 + 0.55 * noise(p * 5.0, 1301.0);
+            let ring = fill(
+                abs(cd + (noise(p * 4.0, 2402.0) - 0.5) * 0.03)
+                    - stroke_w * 1.25 * wob,
+                aa * 1.6,
+            );
+            let glyph = fill(
+                glyph_center_d(p)
+                    - stroke_w * 1.7 * (0.7 + 0.6 * noise(p * 6.0, 3503.0)),
+                aa * 1.6,
+            );
+            let dry = 0.45
+                + 0.55 * smoothstep(0.30, 0.62, noise(p * 30.0, 4604.0));
+            a = max(ring, glyph) * dry;
+            col = mix(ink, mix(ink, #000000, 0.25), noise(p * 9.0, 5705.0) * 0.6);
+        } else {
+            let d = min(abs(cd), glyph_center_d(p)) - stroke_w * 0.62;
+            let core = fill(d, aa);
+            let glow_a = exp(-max(d, 0.0) / 0.055);
+            a = max(core, glow_a * 0.72);
+            col = mix(mix(ink, #FFFFFF, 0.18), #FFFFFF, core * 0.72);
+        }
+        color = col;
+        alpha = a;
+    }
+
+    export "status-warning.png";
+}

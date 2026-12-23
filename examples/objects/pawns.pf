@@ -1,0 +1,114 @@
+// Pawns — row of colourful board-game pawns (object, 1024x1024).
+//
+// Original stylized approximation: five glossy pawns in a row, each
+// a smooth union of base, plinth, tapered body, collar and head,
+// shaded with a cylindrical highlight, specular dot and rim light
+// over a studio wall/floor backdrop with soft contact shadows. Not
+// a 3D render and not traced from a photograph; the pawns are flat
+// distance-field silhouettes, so they cannot be re-posed or relit
+// from another angle.
+//
+// Render:  prismforge run examples/objects/pawns.pf
+// Params:  --param hue=0.0 (first pawn hue, 0..1; the row steps
+//          +0.19 per pawn from there, wrapping through the wheel)
+//          --param bg=#F2EEE7 (studio background colour)
+// Deterministic: no randomness; heights are a fixed array.
+
+param hue: float = 0.0 range(0.0, 1.0);
+param bg: color = #F2EEE7;
+
+const GROUND_Y: float = 0.80;
+
+// Pawn silhouette in unit space: origin at the centre of the base,
+// y down (so the pawn extends to negative y), height ~0.87.
+fn pawn_d(q: vec2) -> float {
+    var d = sd_rounded_box(q - vec2(0.0, -0.045),
+        vec2(0.175, 0.045), 0.040);
+    d = sdf_smooth_union(d, sd_rounded_box(q - vec2(0.0, -0.115),
+        vec2(0.135, 0.035), 0.030), 0.025);
+    d = sdf_smooth_union(d, sd_segment(q,
+        vec2(0.0, -0.14), vec2(0.0, -0.34), 0.118), 0.025);
+    d = sdf_smooth_union(d, sd_segment(q,
+        vec2(0.0, -0.34), vec2(0.0, -0.55), 0.088), 0.025);
+    d = sdf_smooth_union(d, sd_rounded_box(q - vec2(0.0, -0.575),
+        vec2(0.130, 0.038), 0.035), 0.025);
+    d = sdf_smooth_union(d, sd_circle(q - vec2(0.0, -0.735),
+        0.122), 0.025);
+    return d;
+}
+
+scene "Pawns" {
+    resolution 1024 x 1024;
+    seed 1907;
+    background #F2EEE7;
+
+    // Studio backdrop: wall above the ground line, floor below,
+    // with a soft horizon blend.
+    layer backdrop {
+        let wall = mix(bg * 1.04, bg * 0.97,
+            smoothstep(0.0, GROUND_Y, uv.y));
+        let floor_col = mix(bg * 0.93, bg * 0.86,
+            smoothstep(GROUND_Y, 1.0, uv.y));
+        color = mix(wall, floor_col,
+            smoothstep(GROUND_Y - 0.012, GROUND_Y + 0.012, uv.y));
+        alpha = 1.0;
+    }
+
+    // Contact shadows: one soft ellipse per pawn. Positions and
+    // scales must match the pawn layer below.
+    layer shadows {
+        let p = vec2(uv.x * aspect, uv.y);
+        let xs = [0.130, 0.315, 0.500, 0.685, 0.870];
+        let scales = [0.54, 0.62, 0.68, 0.59, 0.52];
+        var shade = 0.0;
+        for i in 0..5 {
+            let e = vec2((p.x - xs[i]) / (0.135 * scales[i] / 0.6),
+                (p.y - GROUND_Y - 0.014) / 0.026);
+            shade = max(shade, exp(-dot(e, e) * 1.7));
+        }
+        color = #4A4238;
+        alpha = shade * 0.26;
+    }
+
+    // The pawns. Each pixel takes the nearest pawn's distance and
+    // shading, so the row reads as five separate pieces even where
+    // bases nearly touch. Centre pawn is tallest.
+    layer pawns {
+        let p = vec2(uv.x * aspect, uv.y);
+        let xs = [0.130, 0.315, 0.500, 0.685, 0.870];
+        let scales = [0.54, 0.62, 0.68, 0.59, 0.52];
+        var best_d = 10.0;
+        var best_col = bg;
+        for i in 0..5 {
+            let s = scales[i];
+            let q = (p - vec2(xs[i], GROUND_Y)) / s;
+            let d = pawn_d(q) * s;
+            if d < best_d {
+                best_d = d;
+                let pawn_hue = hue + float(i) * 0.19;
+                // Cylindrical shading: highlight left of centre,
+                // falling off to both silhouette edges.
+                let cyl_x = (q.x + 0.045) * 4.6;
+                let cyl = 0.52 + 0.68 * exp(-cyl_x * cyl_x);
+                let vert = 0.86 + 0.20
+                    * clamp(-q.y / 0.87, 0.0, 1.0);
+                var col = hsv(pawn_hue, 0.72, 0.92) * cyl * vert;
+                // Rim light on the right edge, from the SDF depth.
+                let depth = clamp(-pawn_d(q) / 0.06, 0.0, 1.0);
+                let rim = (1.0 - depth) * (1.0 - depth)
+                    * smoothstep(-0.02, 0.12, q.x);
+                col = col + hsv(pawn_hue, 0.38, 1.0) * rim * 0.32;
+                // Specular dot on the head.
+                let spec_d = q - vec2(-0.052, -0.775);
+                let spec = exp(-dot(spec_d, spec_d) * 300.0);
+                col = col + #FFFFFF * spec * 0.55;
+                best_col = col;
+            }
+        }
+        color = best_col;
+        alpha = fill(best_d, 0.004);
+    }
+
+    effects { vignette(0.10); }
+    export "pawns.png";
+}

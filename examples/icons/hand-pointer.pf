@@ -1,0 +1,126 @@
+// Icon: simplified geometric pointing hand with tap rays at the fingertip.
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer),
+//            so bg 0 currently falls back to white until alpha export lands.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0045, 0.0045, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+scene "Icon Hand Pointer" {
+    resolution 512 x 512;
+    seed 107;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer backdrop {
+        color = #FFFFFF;
+        alpha = float(bg);
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // --- Hand silhouette: palm + raised index finger +
+        //     two curled-finger bumps + diagonal thumb capsule ---
+        let palm = sd_rounded_box(p - vec2(-0.06, -0.24), vec2(0.34, 0.36), 0.15);
+        let index = sd_rounded_box(p - vec2(0.10, 0.34), vec2(0.095, 0.34), 0.09);
+        let curl_a = sd_circle(p - vec2(-0.30, 0.14), 0.115);
+        let curl_b = sd_circle(p - vec2(-0.115, 0.17), 0.115);
+        let thumb = sd_segment(p, vec2(-0.42, -0.20), vec2(-0.14, -0.03), 0.105);
+        var hand = min(palm, index);
+        hand = min(hand, curl_a);
+        hand = min(hand, curl_b);
+        hand = min(hand, thumb);
+
+        var hand_col = #FFFFFF;
+        if style == 2 {
+            hand_col = #F2C49B;
+        }
+        if style == 1 {
+            col = mix(col, ink, mfill(hand));
+            cov = max(cov, mfill(hand));
+        } else {
+            col = mix(col, hand_col, mfill(hand));
+            cov = max(cov, mfill(hand));
+            col = mix(col, ink, mline(hand, hw));
+            cov = max(cov, mline(hand, hw));
+        }
+
+        // --- Finger detail: curled-finger separations, thumb crease,
+        //     fingernail line near the index tip ---
+        var detail = seg(p, vec2(-0.205, 0.24), vec2(-0.205, 0.06));
+        detail = min(detail, seg(p, vec2(-0.015, 0.26), vec2(-0.015, 0.08)));
+        detail = min(detail, seg(p, vec2(-0.30, -0.16), vec2(-0.13, -0.30)));
+        detail = min(detail, seg(p, vec2(0.035, 0.50), vec2(0.165, 0.50)));
+        // Keep detail inside the hand so line caps never spill out.
+        let detail_in = max(detail, hand + 0.02);
+        if style == 1 {
+            cov = cov * (1.0 - mline(detail_in, hw * 0.65));
+        } else {
+            col = mix(col, ink, mline(detail_in, hw * 0.65));
+            cov = max(cov, mline(detail_in, hw * 0.65));
+        }
+
+        // --- Cuff below the palm ---
+        let cuff = sd_rounded_box(p - vec2(-0.06, -0.62), vec2(0.35, 0.10), 0.05);
+        var cuff_col = #FFFFFF;
+        if style == 2 {
+            cuff_col = #2E7CD6;
+        }
+        if style == 1 {
+            cov = cov * (1.0 - mfill(cuff - 0.04));
+            col = mix(col, ink, mfill(cuff));
+            cov = max(cov, mfill(cuff));
+        } else {
+            col = mix(col, cuff_col, mfill(cuff));
+            cov = max(cov, mfill(cuff));
+            col = mix(col, ink, mline(cuff, hw));
+            cov = max(cov, mline(cuff, hw));
+        }
+
+        // --- Tap rays radiating from the fingertip ---
+        var rays = seg(p, vec2(0.34, 0.52), vec2(0.46, 0.62));
+        rays = min(rays, seg(p, vec2(0.38, 0.30), vec2(0.54, 0.30)));
+        rays = min(rays, seg(p, vec2(-0.14, 0.56), vec2(-0.24, 0.66)));
+        if style == 2 {
+            col = mix(col, #F2A93B, mline(rays, hw));
+        } else {
+            col = mix(col, ink, mline(rays, hw));
+        }
+        cov = max(cov, mline(rays, hw));
+
+        color = col;
+        alpha = cov;
+    }
+    export "hand-pointer.png";
+}

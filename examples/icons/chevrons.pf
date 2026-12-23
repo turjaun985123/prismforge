@@ -1,0 +1,136 @@
+// Icon: chevron / arrow set in a 2x2 grid — double chevron right,
+// chevron up, arrow right, arrow north-east. One specimen sheet for
+// the four directional glyphs a guide UI reaches for.
+// Original design, drawn analytically from SDFs (no traced artwork).
+// Every glyph is built in a local frame pointing +x, then mapped into
+// its cell, so all four share one geometry definition.
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer,
+//            export is RGB8), so bg 0 currently falls back to white
+//            until alpha export lands. Coverage is still tracked in
+//            `cov` and emitted as layer alpha, ready for that day.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+//
+// Try: prismforge run examples/icons/chevrons.pf --param style=0
+//      prismforge run examples/icons/chevrons.pf --param stroke_w=0.09
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0022, 0.0022, d);
+}
+
+// Distance to a line segment (capsule spine, round caps).
+fn seg(p: vec2, a: vec2, b: vec2) -> float {
+    return sd_segment(p, a, b, 0.0);
+}
+
+// Chevron pointing +x: two strokes meeting at the tip (w, 0), open
+// ends at (-w, +/-h). Round caps and join come from the segment union.
+fn chevron_d(q: vec2, w: float, h: float) -> float {
+    let upper = seg(q, vec2(-w, h), vec2(w, 0.0));
+    let lower = seg(q, vec2(w, 0.0), vec2(-w, -h));
+    return min(upper, lower);
+}
+
+// Arrow pointing +x: shaft plus head. `solid_head` 1 swaps the open
+// chevron head for a filled triangle (filled / colour styles).
+fn arrow_d(q: vec2, solid_head: int) -> float {
+    var d = seg(q, vec2(-0.24, 0.0), vec2(0.12, 0.0));
+    if solid_head == 1 {
+        let head = sd_triangle(q, vec2(0.25, 0.0), vec2(-0.02, 0.17), vec2(-0.02, -0.17));
+        d = min(d, head);
+    } else {
+        d = min(d, seg(q, vec2(0.00, 0.15), vec2(0.24, 0.0)));
+        d = min(d, seg(q, vec2(0.24, 0.0), vec2(0.00, -0.15)));
+    }
+    return d;
+}
+
+scene "Icon Chevrons" {
+    resolution 512 x 512;
+    seed 104;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // Glyph stroke half-width per style: line glyphs are drawn at
+        // outline weight, filled/colour glyphs are bold silhouettes.
+        var ghw = hw * 1.2;
+        var solid_head = 0;
+        if style == 1 {
+            ghw = hw * 2.4;
+            solid_head = 1;
+        }
+        if style == 2 {
+            ghw = hw * 2.0;
+            solid_head = 1;
+        }
+
+        // Glyph colours: monochrome ink except colour style, which
+        // alternates ink / accent across the grid.
+        var c_tl = ink;
+        var c_tr = ink;
+        var c_bl = ink;
+        var c_br = ink;
+        if style == 2 {
+            c_tr = #E4572E;
+            c_bl = #E4572E;
+        }
+
+        // --- Top-left: double chevron right ---
+        let q_tl = p - vec2(-0.36, 0.36);
+        let d_tl = min(
+            chevron_d(q_tl - vec2(-0.10, 0.0), 0.105, 0.165),
+            chevron_d(q_tl - vec2(0.11, 0.0), 0.105, 0.165)
+        );
+        let m_tl = mfill(d_tl - ghw);
+        col = mix(col, c_tl, m_tl);
+        cov = max(cov, m_tl);
+
+        // --- Top-right: chevron up (local +x mapped to world +y) ---
+        let rel_tr = p - vec2(0.36, 0.36);
+        let q_tr = vec2(rel_tr.y, -rel_tr.x);
+        let m_tr = mfill(chevron_d(q_tr, 0.14, 0.20) - ghw);
+        col = mix(col, c_tr, m_tr);
+        cov = max(cov, m_tr);
+
+        // --- Bottom-left: arrow right ---
+        let q_bl = p - vec2(-0.36, -0.36);
+        let m_bl = mfill(arrow_d(q_bl, solid_head) - ghw * 0.85);
+        col = mix(col, c_bl, m_bl);
+        cov = max(cov, m_bl);
+
+        // --- Bottom-right: arrow north-east (local +x along the
+        // diagonal, via dot products with the diagonal frame) ---
+        let rel_br = p - vec2(0.36, -0.36);
+        let q_br = vec2(
+            dot(rel_br, vec2(0.7071, 0.7071)),
+            dot(rel_br, vec2(0.7071, -0.7071))
+        );
+        let m_br = mfill(arrow_d(q_br, solid_head) - ghw * 0.85);
+        col = mix(col, c_br, m_br);
+        cov = max(cov, m_br);
+
+        color = col;
+        alpha = cov;
+    }
+    export "chevrons.png";
+}

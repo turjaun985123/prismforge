@@ -1,0 +1,109 @@
+// Icon: a pair of footprints trailing diagonally across the canvas.
+// Original design, drawn analytically from SDFs (no traced artwork).
+//
+// Shared icon template (512x512, artwork spans ~70% of the canvas):
+//   style    0 = line (white fill + ink outline), 1 = filled ink
+//            silhouette with knocked-out details, 2 = colour + ink outline
+//   stroke_w outline width in centered_uv units (canvas height = 2.0)
+//   ink      outline / silhouette colour
+//   bg       0 = transparent, 1 = white. FLAG: the renderer composites
+//            layers over an opaque RGB background (no alpha framebuffer),
+//            so bg 0 currently falls back to white until alpha export lands.
+//
+// Coordinates: p = centered_uv, +y up, icon extent roughly +/-0.70.
+// Masks use a ~1px smoothstep at 512px (2/512 = 0.0039) for crisp AA;
+// the builtin stroke() softens by half its width, too fuzzy for icons.
+
+param style: int = 2 range(0, 2);
+param stroke_w: float = 0.06 range(0.02, 0.12);
+param ink: color = #22304A;
+param bg: int = 0 range(0, 1);
+
+// Filled-shape mask from a signed distance (negative inside).
+fn mfill(d: float) -> float {
+    return 1.0 - smoothstep(-0.0045, 0.0045, d);
+}
+
+// Outline mask: band of half-width hw centred on the shape boundary.
+fn mline(d: float, hw: float) -> float {
+    return mfill(abs(d) - hw);
+}
+
+// Approximate ellipse SDF (no ellipse builtin): scaled circle distance.
+// Gradient is not exactly unit length, so outline width varies slightly.
+fn ellipse(p: vec2, c: vec2, r: vec2) -> float {
+    let q = vec2((p.x - c.x) / r.x, (p.y - c.y) / r.y);
+    return (length(q) - 1.0) * min(r.x, r.y);
+}
+
+// One footprint in local space: sole ellipse, heel ellipse, three toes.
+// Local extent roughly x +/-0.16, y -0.44..+0.50 before scaling.
+fn foot(p: vec2, c: vec2, angle: float, s: float) -> float {
+    let q = rotate(p - c, angle) * (1.0 / s);
+    var d = ellipse(q, vec2(0.0, 0.08), vec2(0.155, 0.27));
+    d = min(d, ellipse(q, vec2(0.0, -0.32), vec2(0.115, 0.125)));
+    d = min(d, sd_circle(q - vec2(-0.115, 0.415), 0.048));
+    d = min(d, sd_circle(q - vec2(0.0, 0.455), 0.054));
+    d = min(d, sd_circle(q - vec2(0.115, 0.415), 0.048));
+    return d * s;
+}
+
+scene "Icon Footsteps" {
+    resolution 512 x 512;
+    seed 105;
+    background #FFFFFF; // see bg flag in the header comment
+
+    layer backdrop {
+        color = #FFFFFF;
+        alpha = float(bg);
+    }
+
+    layer icon {
+        let p = centered_uv;
+        let hw = stroke_w * 0.5;
+        var col = #FFFFFF;
+        var cov = 0.0;
+
+        // Trail: left foot lower-left, right foot stepped up-right,
+        // both tilted along the walking direction.
+        let foot_l = foot(p, vec2(-0.31, -0.20), 0.16, 0.92);
+        let foot_r = foot(p, vec2(0.30, 0.24), 0.16, 0.92);
+
+        var col_l = #FFFFFF;
+        var col_r = #FFFFFF;
+        if style == 2 {
+            col_l = #1FA8A0;
+            col_r = #2E7CD6;
+        }
+        if style == 1 {
+            col = mix(col, ink, mfill(foot_l));
+            cov = max(cov, mfill(foot_l));
+            col = mix(col, ink, mfill(foot_r));
+            cov = max(cov, mfill(foot_r));
+        } else {
+            col = mix(col, col_l, mfill(foot_l));
+            cov = max(cov, mfill(foot_l));
+            col = mix(col, col_r, mfill(foot_r));
+            cov = max(cov, mfill(foot_r));
+            col = mix(col, ink, mline(foot_l, hw));
+            cov = max(cov, mline(foot_l, hw));
+            col = mix(col, ink, mline(foot_r, hw));
+            cov = max(cov, mline(foot_r, hw));
+        }
+
+        // Small trail dots between the prints suggest the path taken.
+        var dots = sd_circle(p - vec2(-0.05, -0.34), 0.028);
+        dots = min(dots, sd_circle(p - vec2(0.06, -0.18), 0.028));
+        if style == 2 {
+            col = mix(col, #F2A93B, mfill(dots));
+            cov = max(cov, mfill(dots));
+        } else {
+            col = mix(col, ink, mfill(dots));
+            cov = max(cov, mfill(dots));
+        }
+
+        color = col;
+        alpha = cov;
+    }
+    export "footsteps.png";
+}

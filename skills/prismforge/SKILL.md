@@ -162,6 +162,37 @@ prismforge serve --port 7878                # gallery / + Studio /studio
 65 working examples in `examples/*.pf` — read them before writing new
 programs; they cover every feature and all render in CI.
 
+#### Icon/object examples (blood-port, unverified until CI)
+Each icon/object is an individual standalone `.pf` file — no
+library/pack/shared import; copy one file, it renders alone.
+Creative originals inspired by the category, drawn from SDFs —
+never same-to-same copies/traces of existing icon sets or artwork.
+- Icons `examples/icons/` (22, 512x512): compass, location-pin,
+  chevrons, target, route, map, book-guide, signpost, info,
+  footsteps, faq, hand-pointer, people-guide, status-check,
+  status-x, status-warning, status-info, shield, gear-warning,
+  plug-disconnect, broken-link, glitch.
+- Objects `examples/objects/` (14): trophy, dumbbells, paint-can,
+  poker-chips, coins, rings, fiber-trails, water-ribbon,
+  data-highway, server-corridor, caution-tape, glass-check,
+  pawns, earth-horizon.
+- Params (where declared; defaults/ranges/style meanings vary per
+  file — header comment wins, `prismforge params <file>` lists):
+  `style` variant (common icon template 0 line / 1 filled /
+  2 colour+outline), `stroke_w` outline width, `ink` main colour,
+  `bg` background; objects add e.g. `angle`, `metal_tint`.
+- Render: `prismforge run examples/icons/compass.pf -o compass.png
+  --overwrite`, tune with `--param style=0 --param ink=#0B5394`.
+  Custom size: `run` has no `--resolution` — edit `resolution
+  W x H;` in your copy (icons stay square; scale `aa` by
+  declared-height/new-height) or IDE/playground/MCP
+  `export_image` width/height.
+- Honest limits: transparent PNG NOT supported yet — transparent
+  `bg` composites over white (white background out); alpha
+  coverage is computed/emitted as layer alpha, ready for alpha
+  export. 3D objects are stylized approximations, not photoreal.
+  Branch-only, not in a release yet.
+
 #### Language essentials
 - Structure: `import "lib.pf";` `param name: float = 4.0 range(1.0,10.0);`
   `const TAU: float = 6.2831853;` typed `fn name(p: vec2) -> float {…}`
