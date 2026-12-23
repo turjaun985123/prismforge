@@ -793,7 +793,7 @@ fn sidebar(state: &IdeState, win_w: f32) -> El {
                     theme::faint(),
                 ));
             }
-            let mut display_files: Vec<&std::path::PathBuf> = state.project_files.iter().collect();
+            let mut display_files: Vec<std::path::PathBuf> = state.project_files.clone();
             if let Some(tab) = state.active_tab() {
                 display_files.sort_by_key(|path| {
                     let name = path
@@ -810,7 +810,7 @@ fn sidebar(state: &IdeState, win_w: f32) -> El {
                     .unwrap_or_default();
                 let active = state
                     .active_tab()
-                    .is_some_and(|t| t.path.as_ref() == Some(*path) || t.title == label);
+                    .is_some_and(|t| t.path.as_ref() == Some(path) || t.title == label);
                 let path = path.clone();
                 body = body.child(
                     sidebar_row(&theme::FILE, label, String::new(), active, accent).on_press(
