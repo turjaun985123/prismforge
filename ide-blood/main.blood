@@ -1897,7 +1897,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                         tab: r.tab
                         seq: r.seq
                         rev: r.rev
-                        error: .Some(message)
+                        error: .Some(message.clone())
                     }))
                     return
                 }
@@ -1984,7 +1984,7 @@ priv fn finish_job(mut eng: Engine, mut s: RootState, mut runner: ui.app.Runner<
                 if error is .Some(message) {
                     send_event(mut runner, mut s, .DetailDone(ide_blood.state.DetailDone {
                         entry_id: id
-                        error: .Some(message)
+                        error: .Some(message.clone())
                     }))
                     return
                 }
