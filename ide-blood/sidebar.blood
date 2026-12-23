@@ -223,23 +223,23 @@ priv fn sidebar_chip<Msg>(mut v: ui.View<Msg>, st: SidebarStyles, letters: str, 
     }
 }
 
-/// One clickable row: invisible `button_box` hit layer (hover,
-/// pressed, keyboard focus, a11y label) under a decorative visual
-/// row — the motion-lab disclosure pattern, written out in each
-/// row fn below (as `library_cell` already was) instead of a
-/// shared `row_shell(..., body: |mut ui.View<Msg>| -> ())`
-/// helper. That helper was the `view_escapes` root: a capturing
-/// body literal passed through a plain user fn makes the checker
-/// summarise the row fns as "`v` borrows the closure captures"
-/// (first refused inside explorer/examples/outline with loop
-/// locals captured, then, after extracting row fns taking the
-/// entry as a parameter, at the `explorer_body` call in
-/// `sidebar_list`, where the entry is a view of `s`). Direct
-/// `ui.View` container closures capturing the same parameters
-/// are the proven-clean shape (panels `tab_button`, gallery
-/// `gallery_card`, `library_cell` below; upstream, capturing
-/// bodies only go through `@inline` kit helpers such as
-/// `ui.kit.card`, whose trailing closure is spliced).
+// One clickable row: invisible `button_box` hit layer (hover,
+// pressed, keyboard focus, a11y label) under a decorative visual
+// row — the motion-lab disclosure pattern, written out in each
+// row fn below (as `library_cell` already was) instead of a
+// shared `row_shell(..., body: |mut ui.View<Msg>| -> ())`
+// helper. That helper was the `view_escapes` root: a capturing
+// body literal passed through a plain user fn makes the checker
+// summarise the row fns as "`v` borrows the closure captures"
+// (first refused inside explorer/examples/outline with loop
+// locals captured, then, after extracting row fns taking the
+// entry as a parameter, at the `explorer_body` call in
+// `sidebar_list`, where the entry is a view of `s`). Direct
+// `ui.View` container closures capturing the same parameters
+// are the proven-clean shape (panels `tab_button`, gallery
+// `gallery_card`, `library_cell` below; upstream, capturing
+// bodies only go through `@inline` kit helpers such as
+// `ui.kit.card`, whose trailing closure is spliced).
 
 priv fn sel_flags(selected: bool) -> u8 {
     if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
