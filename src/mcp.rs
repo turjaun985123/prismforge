@@ -112,9 +112,7 @@ impl Backend {
             "gpu" => Ok(Self::Gpu),
             "jit" => Ok(Self::Jit),
             "auto" => Ok(Self::Auto),
-            other => Err(format!(
-                "unknown backend '{other}' (cpu|gpu|jit|auto)"
-            )),
+            other => Err(format!("unknown backend '{other}' (cpu|gpu|jit|auto)")),
         }
     }
 
@@ -783,9 +781,7 @@ struct Rendered {
 /// the scene seed (particle stream re-derived), palette replaces
 /// the `main` palette stops (or the first declared palette when
 /// there is no `main`).
-fn compile_snapshot(
-    snap: &Snapshot,
-) -> std::result::Result<(Program, Option<bool>), String> {
+fn compile_snapshot(snap: &Snapshot) -> std::result::Result<(Program, Option<bool>), String> {
     let overrides: HashMap<String, String> = snap.overrides.clone().into_iter().collect();
     let mut program = script::compile_with(&snap.source, &overrides)
         .map_err(|e| format!("compile error: {e:#}"))?;
@@ -798,8 +794,7 @@ fn compile_snapshot(
     }
     let mut palette_applied = None;
     if let Some(spec) = &snap.palette {
-        let (_id, stops) =
-            resolve_palette(spec).map_err(|e| format!("palette '{spec}': {e:#}"))?;
+        let (_id, stops) = resolve_palette(spec).map_err(|e| format!("palette '{spec}': {e:#}"))?;
         let target = if program.palettes.iter().any(|(name, _)| name == "main") {
             Some("main".to_string())
         } else {
@@ -807,9 +802,7 @@ fn compile_snapshot(
         };
         match target {
             Some(name) => {
-                if let Some((_, slot)) =
-                    program.palettes.iter_mut().find(|(n, _)| *n == name)
-                {
+                if let Some((_, slot)) = program.palettes.iter_mut().find(|(n, _)| *n == name) {
                     *slot = stops.iter().map(|c| [c.r, c.g, c.b]).collect();
                 }
                 palette_applied = Some(true);
@@ -920,8 +913,7 @@ fn render_snapshot(
     let render_started = Instant::now();
     let (mut fb, backend_used) = render_program(&program, snap.backend, width, height, frame)?;
     if let Some(spec) = &snap.profile {
-        let profile = Profile::from_str(spec)
-            .map_err(|e| format!("profile '{spec}': {e:#}"))?;
+        let profile = Profile::from_str(spec).map_err(|e| format!("profile '{spec}': {e:#}"))?;
         let params = profile.params();
         let settings = RenderSettings {
             width: fb.width,
@@ -956,7 +948,12 @@ fn luminance_stddev(fb: &Framebuffer) -> f32 {
         return 0.0;
     }
     let n = fb.pixels.len() as f64;
-    let mean = fb.pixels.iter().map(|p| f64::from(p.luminance())).sum::<f64>() / n;
+    let mean = fb
+        .pixels
+        .iter()
+        .map(|p| f64::from(p.luminance()))
+        .sum::<f64>()
+        / n;
     let variance = fb
         .pixels
         .iter()
@@ -1090,13 +1087,6 @@ fn structured(value: Value) -> Value {
     })
 }
 
-fn text_result(text: String) -> Value {
-    json!({
-        "content": [{ "type": "text", "text": text }],
-        "isError": false,
-    })
-}
-
 fn tool_error(message: String) -> Value {
     json!({
         "content": [{ "type": "text", "text": message }],
@@ -1130,97 +1120,275 @@ fn tool(name: &str, description: &str, input_schema: Value) -> Value {
 pub fn tool_definitions() -> Vec<Value> {
     let no_args = || schema(json!({}), &[]);
     vec![
-        tool("ide_status", "Full live status: document, settings, program summary, diagnostics counts, last preview, transport and limits.", no_args()),
-        tool("list_examples", "List openable examples: embedded PrismScript examples, examples/*.pf on disk, with kind and name for open_example.", no_args()),
-        tool("list_generators", "List the 100 generator examples with categories and counts. Optional category filter.", schema(json!({
-            "category": {"type": "string", "description": "Only this category"}
-        }), &[])),
-        tool("list_palettes", "List the 50 built-in palettes (id, name, hex stops) for set_palette.", no_args()),
-        tool("list_profiles", "List creative profiles for set_profile.", no_args()),
-        tool("open_example", "Open an embedded example by name (warp, nebula, animation, ...), a generator example by id (obsidian-gold, ...), or examples/<name>.pf on disk. Replaces the current document, clears param overrides.", schema(json!({
-            "name": {"type": "string"}
-        }), &["name"])),
-        tool("open_file", "Open a .pf file inside the allowed roots as the current document.", schema(json!({
-            "path": {"type": "string"}
-        }), &["path"])),
-        tool("new_scene", "Start a fresh untitled scene from the starter template.", no_args()),
-        tool("get_source", "Return the current document source plus title/path/origin/dirty/revision.", no_args()),
-        tool("set_source", "Replace the whole document source. Returns fresh diagnostics counts; broken source is kept (last-good preview retained) so get_diagnostics can explain it.", schema(json!({
-            "source": {"type": "string"}
-        }), &["source"])),
-        tool("apply_patch", "Exact find/replace in the source. Errors when find is absent or matches more than once (pass occurrence to pick one, 0-based).", schema(json!({
-            "find": {"type": "string"},
-            "replace": {"type": "string"},
-            "occurrence": {"type": "integer", "minimum": 0}
-        }), &["find", "replace"])),
-        tool("insert_text", "Insert text at a byte offset, or at 1-based line + 0-based column. Must land on a char boundary.", schema(json!({
-            "text": {"type": "string"},
-            "offset": {"type": "integer", "minimum": 0},
-            "line": {"type": "integer", "minimum": 1},
-            "column": {"type": "integer", "minimum": 0}
-        }), &["text"])),
-        tool("save_file", "Save the document. With path: save-as inside the allowed roots (adopts the path). Without: save to the document's current path.", schema(json!({
-            "path": {"type": "string"}
-        }), &[])),
-        tool("list_params", "Reflected scene parameters (name, type, default, range) merged with current overrides.", no_args()),
-        tool("set_param", "Set one parameter override (number, bool or string; clamped to the declared range like the IDE sliders). value null clears the override.", schema(json!({
-            "name": {"type": "string"},
-            "value": {"description": "number | boolean | string | null (clear)"}
-        }), &["name"])),
-        tool("set_seed", "Override the scene seed for renders/exports. seed null clears back to the scene's declared seed.", schema(json!({
-            "seed": {"type": ["integer", "null"], "minimum": 0}
-        }), &[])),
-        tool("set_palette", "Override the palette: a built-in palette id or custom \"#111111,#222222,...\" stops. Replaces the scene's main palette (else first declared). palette null clears.", schema(json!({
-            "palette": {"type": ["string", "null"]}
-        }), &[])),
-        tool("set_profile", "Apply a creative profile grade (bloom + exposure/contrast/saturation/vignette) after rendering. profile null clears.", schema(json!({
-            "profile": {"type": ["string", "null"]}
-        }), &[])),
-        tool("set_resolution", "Set the default preview/export resolution. width+height, or clear:true to return to scene/preview defaults.", schema(json!({
-            "width": {"type": "integer", "minimum": 1},
-            "height": {"type": "integer", "minimum": 1},
-            "clear": {"type": "boolean"}
-        }), &[])),
-        tool("set_backend", "Select render backend: cpu, gpu, jit or auto. Reports honest availability for this build.", schema(json!({
-            "backend": {"type": "string", "enum": ["cpu", "gpu", "jit", "auto"]}
-        }), &["backend"])),
-        tool("render_preview", "Compile and render the current document, returning a PNG image content block plus timings, frame hash, luminance stddev and diagnostics. Defaults: set_resolution size or 640x360, current animation frame.", schema(json!({
-            "width": {"type": "integer", "minimum": 1},
-            "height": {"type": "integer", "minimum": 1},
-            "frame": {"type": "integer", "minimum": 0}
-        }), &[])),
-        tool("get_diagnostics", "Compiler diagnostics (code, message, 0-based line/column, span, quick fix), lint notes and compile error for the current source.", no_args()),
-        tool("format_source", "Format the document with the PrismScript formatter. Source unchanged on format error.", no_args()),
-        tool("export_image", "Render and write an image file inside the allowed roots at a custom size. format: png|jpg|webp|tiff|bmp (default from extension, else png). Defaults: set_resolution size or the scene's declared resolution.", schema(json!({
-            "path": {"type": "string"},
-            "format": {"type": "string"},
-            "width": {"type": "integer", "minimum": 1},
-            "height": {"type": "integer", "minimum": 1},
-            "quality": {"type": "integer", "minimum": 1, "maximum": 100},
-            "overwrite": {"type": "boolean", "default": true}
-        }), &["path"])),
-        tool("export_sequence", "Render an animation frame sequence. pattern like frames/frame-{frame:04}.png (or dir + prefix), frames/fps/width/height optional; defaults from the scene's animation declaration.", schema(json!({
-            "pattern": {"type": "string"},
-            "dir": {"type": "string"},
-            "prefix": {"type": "string"},
-            "frames": {"type": "integer", "minimum": 1},
-            "fps": {"type": "number", "exclusiveMinimum": 0},
-            "width": {"type": "integer", "minimum": 1},
-            "height": {"type": "integer", "minimum": 1},
-            "format": {"type": "string"},
-            "overwrite": {"type": "boolean", "default": true}
-        }), &[])),
-        tool("animation_seek", "Seek the animation playhead by frame number or fraction (0..1 of declared frames). Pauses playback.", schema(json!({
-            "frame": {"type": "integer", "minimum": 0},
-            "fraction": {"type": "number", "minimum": 0, "maximum": 1}
-        }), &[])),
-        tool("animation_play", "Set playing state. In the live IDE window playback advances frames; headless it records state and render_preview uses the current frame.", no_args()),
-        tool("animation_pause", "Pause playback at the current frame.", no_args()),
-        tool("list_commands", "List IDE commands runnable via run_command, marking ones that need the IDE window.", no_args()),
-        tool("run_command", "Run an IDE command by id (render, format, export-png, play, example-warp, ...). Dialog/UI-only commands return an honest error headless.", schema(json!({
-            "id": {"type": "string"}
-        }), &["id"])),
-        tool("screenshot_ide", "Screenshot the IDE window. Not available through MCP: the window is rendered by Rune tooling (prismforge-ide --snap out.png --scene script). Returns that guidance as an error; use render_preview for the scene image.", no_args()),
+        tool(
+            "ide_status",
+            "Full live status: document, settings, program summary, diagnostics counts, last preview, transport and limits.",
+            no_args(),
+        ),
+        tool(
+            "list_examples",
+            "List openable examples: embedded PrismScript examples, examples/*.pf on disk, with kind and name for open_example.",
+            no_args(),
+        ),
+        tool(
+            "list_generators",
+            "List the 100 generator examples with categories and counts. Optional category filter.",
+            schema(
+                json!({
+                    "category": {"type": "string", "description": "Only this category"}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "list_palettes",
+            "List the 50 built-in palettes (id, name, hex stops) for set_palette.",
+            no_args(),
+        ),
+        tool(
+            "list_profiles",
+            "List creative profiles for set_profile.",
+            no_args(),
+        ),
+        tool(
+            "open_example",
+            "Open an embedded example by name (warp, nebula, animation, ...), a generator example by id (obsidian-gold, ...), or examples/<name>.pf on disk. Replaces the current document, clears param overrides.",
+            schema(
+                json!({
+                    "name": {"type": "string"}
+                }),
+                &["name"],
+            ),
+        ),
+        tool(
+            "open_file",
+            "Open a .pf file inside the allowed roots as the current document.",
+            schema(
+                json!({
+                    "path": {"type": "string"}
+                }),
+                &["path"],
+            ),
+        ),
+        tool(
+            "new_scene",
+            "Start a fresh untitled scene from the starter template.",
+            no_args(),
+        ),
+        tool(
+            "get_source",
+            "Return the current document source plus title/path/origin/dirty/revision.",
+            no_args(),
+        ),
+        tool(
+            "set_source",
+            "Replace the whole document source. Returns fresh diagnostics counts; broken source is kept (last-good preview retained) so get_diagnostics can explain it.",
+            schema(
+                json!({
+                    "source": {"type": "string"}
+                }),
+                &["source"],
+            ),
+        ),
+        tool(
+            "apply_patch",
+            "Exact find/replace in the source. Errors when find is absent or matches more than once (pass occurrence to pick one, 0-based).",
+            schema(
+                json!({
+                    "find": {"type": "string"},
+                    "replace": {"type": "string"},
+                    "occurrence": {"type": "integer", "minimum": 0}
+                }),
+                &["find", "replace"],
+            ),
+        ),
+        tool(
+            "insert_text",
+            "Insert text at a byte offset, or at 1-based line + 0-based column. Must land on a char boundary.",
+            schema(
+                json!({
+                    "text": {"type": "string"},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "line": {"type": "integer", "minimum": 1},
+                    "column": {"type": "integer", "minimum": 0}
+                }),
+                &["text"],
+            ),
+        ),
+        tool(
+            "save_file",
+            "Save the document. With path: save-as inside the allowed roots (adopts the path). Without: save to the document's current path.",
+            schema(
+                json!({
+                    "path": {"type": "string"}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "list_params",
+            "Reflected scene parameters (name, type, default, range) merged with current overrides.",
+            no_args(),
+        ),
+        tool(
+            "set_param",
+            "Set one parameter override (number, bool or string; clamped to the declared range like the IDE sliders). value null clears the override.",
+            schema(
+                json!({
+                    "name": {"type": "string"},
+                    "value": {"description": "number | boolean | string | null (clear)"}
+                }),
+                &["name"],
+            ),
+        ),
+        tool(
+            "set_seed",
+            "Override the scene seed for renders/exports. seed null clears back to the scene's declared seed.",
+            schema(
+                json!({
+                    "seed": {"type": ["integer", "null"], "minimum": 0}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "set_palette",
+            "Override the palette: a built-in palette id or custom \"#111111,#222222,...\" stops. Replaces the scene's main palette (else first declared). palette null clears.",
+            schema(
+                json!({
+                    "palette": {"type": ["string", "null"]}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "set_profile",
+            "Apply a creative profile grade (bloom + exposure/contrast/saturation/vignette) after rendering. profile null clears.",
+            schema(
+                json!({
+                    "profile": {"type": ["string", "null"]}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "set_resolution",
+            "Set the default preview/export resolution. width+height, or clear:true to return to scene/preview defaults.",
+            schema(
+                json!({
+                    "width": {"type": "integer", "minimum": 1},
+                    "height": {"type": "integer", "minimum": 1},
+                    "clear": {"type": "boolean"}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "set_backend",
+            "Select render backend: cpu, gpu, jit or auto. Reports honest availability for this build.",
+            schema(
+                json!({
+                    "backend": {"type": "string", "enum": ["cpu", "gpu", "jit", "auto"]}
+                }),
+                &["backend"],
+            ),
+        ),
+        tool(
+            "render_preview",
+            "Compile and render the current document, returning a PNG image content block plus timings, frame hash, luminance stddev and diagnostics. Defaults: set_resolution size or 640x360, current animation frame.",
+            schema(
+                json!({
+                    "width": {"type": "integer", "minimum": 1},
+                    "height": {"type": "integer", "minimum": 1},
+                    "frame": {"type": "integer", "minimum": 0}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "get_diagnostics",
+            "Compiler diagnostics (code, message, 0-based line/column, span, quick fix), lint notes and compile error for the current source.",
+            no_args(),
+        ),
+        tool(
+            "format_source",
+            "Format the document with the PrismScript formatter. Source unchanged on format error.",
+            no_args(),
+        ),
+        tool(
+            "export_image",
+            "Render and write an image file inside the allowed roots at a custom size. format: png|jpg|webp|tiff|bmp (default from extension, else png). Defaults: set_resolution size or the scene's declared resolution.",
+            schema(
+                json!({
+                    "path": {"type": "string"},
+                    "format": {"type": "string"},
+                    "width": {"type": "integer", "minimum": 1},
+                    "height": {"type": "integer", "minimum": 1},
+                    "quality": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "overwrite": {"type": "boolean", "default": true}
+                }),
+                &["path"],
+            ),
+        ),
+        tool(
+            "export_sequence",
+            "Render an animation frame sequence. pattern like frames/frame-{frame:04}.png (or dir + prefix), frames/fps/width/height optional; defaults from the scene's animation declaration.",
+            schema(
+                json!({
+                    "pattern": {"type": "string"},
+                    "dir": {"type": "string"},
+                    "prefix": {"type": "string"},
+                    "frames": {"type": "integer", "minimum": 1},
+                    "fps": {"type": "number", "exclusiveMinimum": 0},
+                    "width": {"type": "integer", "minimum": 1},
+                    "height": {"type": "integer", "minimum": 1},
+                    "format": {"type": "string"},
+                    "overwrite": {"type": "boolean", "default": true}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "animation_seek",
+            "Seek the animation playhead by frame number or fraction (0..1 of declared frames). Pauses playback.",
+            schema(
+                json!({
+                    "frame": {"type": "integer", "minimum": 0},
+                    "fraction": {"type": "number", "minimum": 0, "maximum": 1}
+                }),
+                &[],
+            ),
+        ),
+        tool(
+            "animation_play",
+            "Set playing state. In the live IDE window playback advances frames; headless it records state and render_preview uses the current frame.",
+            no_args(),
+        ),
+        tool(
+            "animation_pause",
+            "Pause playback at the current frame.",
+            no_args(),
+        ),
+        tool(
+            "list_commands",
+            "List IDE commands runnable via run_command, marking ones that need the IDE window.",
+            no_args(),
+        ),
+        tool(
+            "run_command",
+            "Run an IDE command by id (render, format, export-png, play, example-warp, ...). Dialog/UI-only commands return an honest error headless.",
+            schema(
+                json!({
+                    "id": {"type": "string"}
+                }),
+                &["id"],
+            ),
+        ),
+        tool(
+            "screenshot_ide",
+            "Screenshot the IDE window. Not available through MCP: the window is rendered by Rune tooling (prismforge-ide --snap out.png --scene script). Returns that guidance as an error; use render_preview for the scene image.",
+            no_args(),
+        ),
     ]
 }
 
@@ -1237,7 +1405,11 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("render", "Compile & Render Preview", false),
     ("new", "New Scene", false),
     ("open", "Open File… (IDE dialog; use open_file tool)", true),
-    ("save", "Save (to current path; use save_file tool for save-as)", false),
+    (
+        "save",
+        "Save (to current path; use save_file tool for save-as)",
+        false,
+    ),
     ("save-as", "Save As… (IDE dialog; use save_file tool)", true),
     ("format", "Format Document", false),
     ("find", "Find & Replace (IDE overlay)", true),
@@ -1247,8 +1419,16 @@ const COMMANDS: &[(&str, &str, bool)] = &[
     ("ir", "Show IR & Bytecode Panel", false),
     ("profile", "Show Profile Panel", false),
     ("export-panel", "Show Export Panel", false),
-    ("export-png", "Export Image Now (scene export path or output/prismforge.png)", false),
-    ("export-sequence", "Export Animation Sequence (scene pattern or frames/frame-{frame:04}.png)", false),
+    (
+        "export-png",
+        "Export Image Now (scene export path or output/prismforge.png)",
+        false,
+    ),
+    (
+        "export-sequence",
+        "Export Animation Sequence (scene pattern or frames/frame-{frame:04}.png)",
+        false,
+    ),
     ("play", "Play / Pause Animation", false),
     ("settings", "Settings… (IDE overlay)", true),
     ("example-warp", "Open Example: Warped Marble", false),
@@ -1259,9 +1439,23 @@ const COMMANDS: &[(&str, &str, bool)] = &[
 ];
 
 const PROFILES: &[&str] = &[
-    "luxury", "cinematic", "minimalist", "corporate", "futuristic", "nature",
-    "editorial", "elegant", "pastel", "vibrant", "dark-premium", "high-key",
-    "low-key", "scientific", "abstract-math", "product-display", "organic",
+    "luxury",
+    "cinematic",
+    "minimalist",
+    "corporate",
+    "futuristic",
+    "nature",
+    "editorial",
+    "elegant",
+    "pastel",
+    "vibrant",
+    "dark-premium",
+    "high-key",
+    "low-key",
+    "scientific",
+    "abstract-math",
+    "product-display",
+    "organic",
     "experimental",
 ];
 
@@ -1408,9 +1602,7 @@ impl ControlHandle {
             return Err(format!("export path {} is a directory", path.display()));
         }
         let format = match &format_spec {
-            Some(spec) => {
-                ImageFormat::parse(spec).map_err(|e| format!("{e:#}"))?
-            }
+            Some(spec) => ImageFormat::parse(spec).map_err(|e| format!("{e:#}"))?,
             None => path
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -1479,15 +1671,14 @@ impl ControlHandle {
                     dir.trim_end_matches('/'),
                     prefix.unwrap_or_else(|| "frame".to_string())
                 ),
-                (None, _) => declared_pattern
-                    .unwrap_or_else(|| "frames/frame-{frame:04}.png".to_string()),
+                (None, _) => {
+                    declared_pattern.unwrap_or_else(|| "frames/frame-{frame:04}.png".to_string())
+                }
             },
         };
         script::validate_sequence_pattern(&pattern)
             .map_err(|e| format!("invalid sequence pattern: {e:#}"))?;
-        let frames = opt_u32(args, "frames")?
-            .or(declared_frames)
-            .unwrap_or(1);
+        let frames = opt_u32(args, "frames")?.or(declared_frames).unwrap_or(1);
         if frames == 0 || frames > MAX_SEQUENCE_FRAMES {
             return Err(format!(
                 "frames must be between 1 and {MAX_SEQUENCE_FRAMES} (got {frames})"
@@ -1528,8 +1719,8 @@ impl ControlHandle {
             let (mut fb, _backend) =
                 render_program(&program, snap.backend, width, height, frame as u32)?;
             if let Some(spec) = &snap.profile {
-                let profile = Profile::from_str(spec)
-                    .map_err(|e| format!("profile '{spec}': {e:#}"))?;
+                let profile =
+                    Profile::from_str(spec).map_err(|e| format!("profile '{spec}': {e:#}"))?;
                 let params = profile.params();
                 let settings = RenderSettings {
                     width: fb.width,
@@ -1557,10 +1748,7 @@ impl ControlHandle {
             }));
         }
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
-        self.mutate(
-            &format!("exported {frames} frame(s) to {pattern}"),
-            |_| {},
-        );
+        self.mutate(&format!("exported {frames} frame(s) to {pattern}"), |_| {});
         Ok(structured(json!({
             "pattern": pattern,
             "frames_written": written.len(),
@@ -1576,8 +1764,7 @@ impl ControlHandle {
     }
 
     fn run_command_impl(&self, id: &str) -> ToolResult {
-        let Some((_, title, requires_ide)) = COMMANDS.iter().find(|(c, _, _)| *c == id)
-        else {
+        let Some((_, title, requires_ide)) = COMMANDS.iter().find(|(c, _, _)| *c == id) else {
             let known: Vec<&str> = COMMANDS.iter().map(|(c, _, _)| *c).collect();
             return Err(format!(
                 "unknown command '{id}'. Known: {}",
@@ -1666,9 +1853,7 @@ impl ControlHandle {
                         let mut names: Vec<String> = read
                             .flatten()
                             .map(|entry| entry.path())
-                            .filter(|path| {
-                                path.extension().is_some_and(|ext| ext == "pf")
-                            })
+                            .filter(|path| path.extension().is_some_and(|ext| ext == "pf"))
                             .filter_map(|path| {
                                 path.file_stem()
                                     .map(|stem| stem.to_string_lossy().into_owned())
@@ -1704,9 +1889,7 @@ impl ControlHandle {
                 }
                 let designs: Vec<Value> = infos
                     .iter()
-                    .filter(|info| {
-                        category.as_deref().is_none_or(|c| info.category == c)
-                    })
+                    .filter(|info| category.as_deref().is_none_or(|c| info.category == c))
                     .map(|info| {
                         json!({
                             "id": info.id,
@@ -1755,13 +1938,7 @@ impl ControlHandle {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "untitled.pf".to_string());
                 let origin = format!("file:{}", path.display());
-                self.open_document(
-                    title,
-                    Some(path),
-                    origin,
-                    source,
-                    &format!("opened {raw}"),
-                );
+                self.open_document(title, Some(path), origin, source, &format!("opened {raw}"));
                 Ok(self.opened_json())
             }
             "new_scene" => {
@@ -1827,10 +2004,7 @@ impl ControlHandle {
                     (_, Some(index)) => {
                         let index = index as usize;
                         *matches.get(index).ok_or_else(|| {
-                            format!(
-                                "occurrence {index} out of range: {} matches",
-                                matches.len()
-                            )
+                            format!("occurrence {index} out of range: {} matches", matches.len())
                         })?
                     }
                     (count, None) => {
@@ -1893,10 +2067,7 @@ impl ControlHandle {
                     }
                     offset
                 } else {
-                    return Err(
-                        "insert_text needs offset, or line (+ optional column)"
-                            .to_string(),
-                    );
+                    return Err("insert_text needs offset, or line (+ optional column)".to_string());
                 };
                 if offset > snap.source.len() {
                     return Err(format!(
@@ -1905,9 +2076,7 @@ impl ControlHandle {
                     ));
                 }
                 if !snap.source.is_char_boundary(offset) {
-                    return Err(format!(
-                        "offset {offset} is not a UTF-8 char boundary"
-                    ));
+                    return Err(format!("offset {offset} is not a UTF-8 char boundary"));
                 }
                 let mut source = snap.source.clone();
                 source.insert_str(offset, &text);
@@ -1934,9 +2103,8 @@ impl ControlHandle {
                 }
                 if let Some(parent) = path.parent() {
                     if !parent.as_os_str().is_empty() {
-                        std::fs::create_dir_all(parent).map_err(|e| {
-                            format!("creating {}: {e}", parent.display())
-                        })?;
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("creating {}: {e}", parent.display()))?;
                     }
                 }
                 std::fs::write(&path, &snap.source)
@@ -1966,8 +2134,7 @@ impl ControlHandle {
                 };
                 let info = reflected.iter().find(|p| p.name == name);
                 if known && info.is_none() {
-                    let names: Vec<&str> =
-                        reflected.iter().map(|p| p.name.as_str()).collect();
+                    let names: Vec<&str> = reflected.iter().map(|p| p.name.as_str()).collect();
                     return Err(format!(
                         "unknown param '{name}'. Reflected params: [{}]",
                         names.join(", ")
@@ -2003,8 +2170,7 @@ impl ControlHandle {
             "set_palette" => {
                 let palette = opt_str(args, "palette")?;
                 if let Some(spec) = &palette {
-                    resolve_palette(spec)
-                        .map_err(|e| format!("palette '{spec}': {e:#}"))?;
+                    resolve_palette(spec).map_err(|e| format!("palette '{spec}': {e:#}"))?;
                 }
                 self.mutate("palette updated via MCP", |core| {
                     core.palette = palette.clone();
@@ -2061,16 +2227,14 @@ impl ControlHandle {
                 let width = opt_u32(args, "width")?.unwrap_or(default_w);
                 let height = opt_u32(args, "height")?.unwrap_or(default_h);
                 let frame = opt_u32(args, "frame")?.unwrap_or(snap.frame);
-                let rendered = render_snapshot(&snap, width, height, frame)
-                    .map_err(|error| {
-                        // Surface diagnostics alongside the failure.
-                        let diagnostics = self.diagnostics_json();
-                        format!(
-                            "{error}\ndiagnostics: {}",
-                            serde_json::to_string_pretty(&diagnostics)
-                                .unwrap_or_default()
-                        )
-                    })?;
+                let rendered = render_snapshot(&snap, width, height, frame).map_err(|error| {
+                    // Surface diagnostics alongside the failure.
+                    let diagnostics = self.diagnostics_json();
+                    format!(
+                        "{error}\ndiagnostics: {}",
+                        serde_json::to_string_pretty(&diagnostics).unwrap_or_default()
+                    )
+                })?;
                 let png = encode_bytes(&rendered.fb, ImageFormat::Png, 90)
                     .map_err(|e| format!("encoding preview PNG: {e:#}"))?;
                 self.record_render(&snap, &rendered, frame);
@@ -2131,8 +2295,8 @@ impl ControlHandle {
                     frame
                 } else if let Some(fraction) = opt_f64(args, "fraction")? {
                     let frames = declared.map(|(_, f)| f).unwrap_or(1);
-                    ((fraction.clamp(0.0, 1.0) * f64::from(frames.saturating_sub(1)))
-                        .round() as u32)
+                    ((fraction.clamp(0.0, 1.0) * f64::from(frames.saturating_sub(1))).round()
+                        as u32)
                         .min(frames.saturating_sub(1))
                 } else {
                     return Err("animation_seek needs frame or fraction".to_string());
@@ -2156,7 +2320,11 @@ impl ControlHandle {
             "animation_play" | "animation_pause" => {
                 let playing = name == "animation_play";
                 self.mutate(
-                    if playing { "playing animation" } else { "paused animation" },
+                    if playing {
+                        "playing animation"
+                    } else {
+                        "paused animation"
+                    },
                     |core| core.playing = playing,
                 );
                 let snap = self.snapshot();
@@ -2226,9 +2394,7 @@ fn format_param_value(
             } else if let Some(text) = raw.as_str() {
                 text.parse::<f64>()
                     .map(|_| (text.to_string(), false))
-                    .map_err(|_| {
-                        format!("param '{name}' expects a number, got '{text}'")
-                    })
+                    .map_err(|_| format!("param '{name}' expects a number, got '{text}'"))
             } else {
                 Err(format!("param '{name}' expects a number"))
             }
@@ -2297,8 +2463,7 @@ impl ControlHandle {
             "prismforge://source" => ("text/plain", self.snapshot().source),
             "prismforge://diagnostics" => (
                 "application/json",
-                serde_json::to_string_pretty(&self.diagnostics_json())
-                    .unwrap_or_default(),
+                serde_json::to_string_pretty(&self.diagnostics_json()).unwrap_or_default(),
             ),
             "prismforge://preview" => {
                 let core = self.lock();
@@ -2356,16 +2521,11 @@ impl ControlHandle {
         };
         let id = object.get("id").cloned();
         let Some(method) = object.get("method").and_then(Value::as_str) else {
-            return id.map(|id| {
-                error_response(&id, -32600, "invalid request: missing method")
-            });
+            return id.map(|id| error_response(&id, -32600, "invalid request: missing method"));
         };
         let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
         // Notifications never get a response.
-        let id = match id {
-            Some(id) => id,
-            None => return None,
-        };
+        let id = id?;
         let response = match method {
             "initialize" => {
                 let requested = params
@@ -2439,9 +2599,7 @@ impl ControlHandle {
                     })).collect::<Vec<_>>(),
                 }),
             ),
-            "resources/templates/list" => {
-                result_response(&id, json!({ "resourceTemplates": [] }))
-            }
+            "resources/templates/list" => result_response(&id, json!({ "resourceTemplates": [] })),
             "resources/read" => {
                 let Some(uri) = params.get("uri").and_then(Value::as_str) else {
                     return Some(error_response(
@@ -2456,11 +2614,7 @@ impl ControlHandle {
                 }
             }
             "prompts/list" => result_response(&id, json!({ "prompts": [] })),
-            "prompts/get" => error_response(
-                &id,
-                -32602,
-                "this server provides no prompts",
-            ),
+            "prompts/get" => error_response(&id, -32602, "this server provides no prompts"),
             "logging/setLevel" => result_response(&id, json!({})),
             other => error_response(&id, -32601, &format!("method not found: {other}")),
         };
@@ -2730,10 +2884,7 @@ fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
-fn handle_http_connection(
-    mut stream: TcpStream,
-    handle: &ControlHandle,
-) -> std::io::Result<()> {
+fn handle_http_connection(mut stream: TcpStream, handle: &ControlHandle) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     // Request line + headers, capped.
@@ -2753,17 +2904,19 @@ fn handle_http_connection(
         }
         header_bytes += line.len();
         if header_bytes > 16 * 1024 {
-            return http_json_error(&mut stream, 431, "Request Header Fields Too Large", "headers too large");
+            return http_json_error(
+                &mut stream,
+                431,
+                "Request Header Fields Too Large",
+                "headers too large",
+            );
         }
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
             break;
         }
         if let Some((name, value)) = trimmed.split_once(':') {
-            headers.insert(
-                name.trim().to_ascii_lowercase(),
-                value.trim().to_string(),
-            );
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
     // DNS-rebinding defence: Host and Origin, when present, must
@@ -2802,7 +2955,12 @@ fn handle_http_connection(
         );
     }
     let Some(expected_token) = handle.http_token() else {
-        return http_json_error(&mut stream, 503, "Service Unavailable", "MCP HTTP server is stopping");
+        return http_json_error(
+            &mut stream,
+            503,
+            "Service Unavailable",
+            "MCP HTTP server is stopping",
+        );
     };
     let presented = headers
         .get("authorization")
@@ -2834,12 +2992,8 @@ fn handle_http_connection(
     let message: Value = match serde_json::from_slice(&body) {
         Ok(message) => message,
         Err(error) => {
-            let response = error_response(
-                &Value::Null,
-                -32700,
-                &format!("parse error: {error}"),
-            )
-            .to_string();
+            let response =
+                error_response(&Value::Null, -32700, &format!("parse error: {error}")).to_string();
             return http_response(
                 &mut stream,
                 200,
@@ -2916,12 +3070,32 @@ mod tests {
             .filter_map(|t| t["name"].as_str())
             .collect();
         for expected in [
-            "ide_status", "list_examples", "list_generators", "open_example",
-            "open_file", "get_source", "set_source", "apply_patch", "insert_text",
-            "set_param", "set_seed", "set_palette", "set_profile", "set_resolution",
-            "set_backend", "render_preview", "get_diagnostics", "format_source",
-            "list_params", "export_image", "export_sequence", "animation_seek",
-            "animation_play", "animation_pause", "list_commands", "run_command",
+            "ide_status",
+            "list_examples",
+            "list_generators",
+            "open_example",
+            "open_file",
+            "get_source",
+            "set_source",
+            "apply_patch",
+            "insert_text",
+            "set_param",
+            "set_seed",
+            "set_palette",
+            "set_profile",
+            "set_resolution",
+            "set_backend",
+            "render_preview",
+            "get_diagnostics",
+            "format_source",
+            "list_params",
+            "export_image",
+            "export_sequence",
+            "animation_seek",
+            "animation_play",
+            "animation_pause",
+            "list_commands",
+            "run_command",
             "screenshot_ide",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
@@ -2941,7 +3115,10 @@ mod tests {
         );
         assert_eq!(unknown["error"]["code"], -32602);
         let prompts = rpc(&handle, "prompts/list", json!({}));
-        assert_eq!(prompts["result"]["prompts"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            prompts["result"]["prompts"].as_array().map(Vec::len),
+            Some(0)
+        );
     }
 
     #[test]
@@ -2999,7 +3176,10 @@ mod tests {
             "apply_patch",
             json!({ "find": "scene", "replace": "scene" }),
         );
-        assert_eq!(ambiguous["isError"], false, "single match patches: {ambiguous}");
+        assert_eq!(
+            ambiguous["isError"], false,
+            "single match patches: {ambiguous}"
+        );
         let absent = call(
             &handle,
             "apply_patch",
@@ -3033,7 +3213,11 @@ mod tests {
             42
         );
         assert_eq!(
-            call(&handle, "set_palette", json!({ "palette": "obsidian-gold" }))["isError"],
+            call(
+                &handle,
+                "set_palette",
+                json!({ "palette": "obsidian-gold" })
+            )["isError"],
             false
         );
         assert_eq!(
@@ -3045,7 +3229,11 @@ mod tests {
             false
         );
         assert_eq!(
-            call(&handle, "set_resolution", json!({ "width": 320, "height": 180 }))["isError"],
+            call(
+                &handle,
+                "set_resolution",
+                json!({ "width": 320, "height": 180 })
+            )["isError"],
             false
         );
         let backend = call(&handle, "set_backend", json!({ "backend": "cpu" }));
@@ -3065,7 +3253,10 @@ mod tests {
     fn path_guard_confines_to_roots() {
         let dir = tempfile::tempdir().expect("tempdir");
         let roots = vec![canonical_or(dir.path())];
-        assert!(guard_path(&roots, "out.png").is_err(), "cwd-relative outside root");
+        assert!(
+            guard_path(&roots, "out.png").is_err(),
+            "cwd-relative outside root"
+        );
         let inside = dir.path().join("sub/out.png");
         assert!(guard_path(&roots, inside.to_str().expect("utf8")).is_ok());
         let escape = dir.path().join("../escape.png");

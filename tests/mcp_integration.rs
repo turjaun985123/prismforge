@@ -165,9 +165,18 @@ fn stdio_protocol_end_to_end() {
         .collect();
     assert!(names.len() >= 28, "tool count: {names:?}");
     for expected in [
-        "ide_status", "open_example", "get_source", "set_source", "apply_patch",
-        "render_preview", "get_diagnostics", "export_image", "export_sequence",
-        "set_param", "list_params", "screenshot_ide",
+        "ide_status",
+        "open_example",
+        "get_source",
+        "set_source",
+        "apply_patch",
+        "render_preview",
+        "get_diagnostics",
+        "export_image",
+        "export_sequence",
+        "set_param",
+        "list_params",
+        "screenshot_ide",
     ] {
         assert!(names.contains(&expected), "missing {expected}");
     }
@@ -191,7 +200,10 @@ fn stdio_protocol_end_to_end() {
     // Replace with our scene, break it, read diagnostics, fix it.
     let set = mcp.call("set_source", json!({ "source": SCENE }));
     assert_eq!(set["isError"], false, "{set}");
-    assert_eq!(set["structuredContent"]["diagnostics"]["errors"], 0, "{set}");
+    assert_eq!(
+        set["structuredContent"]["diagnostics"]["errors"], 0,
+        "{set}"
+    );
     let broken = mcp.call(
         "apply_patch",
         json!({ "find": "gradient(p,", "replace": "gradient(missing_palette," }),
@@ -199,14 +211,20 @@ fn stdio_protocol_end_to_end() {
     assert_eq!(broken["isError"], false, "{broken}");
     let diagnostics = mcp.call("get_diagnostics", json!({}));
     assert!(
-        diagnostics["structuredContent"]["errors"].as_u64().unwrap_or(0) >= 1,
+        diagnostics["structuredContent"]["errors"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
         "{diagnostics}"
     );
     let fixed = mcp.call(
         "apply_patch",
         json!({ "find": "gradient(missing_palette,", "replace": "gradient(p," }),
     );
-    assert_eq!(fixed["structuredContent"]["diagnostics"]["errors"], 0, "{fixed}");
+    assert_eq!(
+        fixed["structuredContent"]["diagnostics"]["errors"], 0,
+        "{fixed}"
+    );
 
     let params = mcp.call("list_params", json!({}));
     assert!(
@@ -219,10 +237,7 @@ fn stdio_protocol_end_to_end() {
     assert_eq!(set_param["isError"], false, "{set_param}");
 
     // Preview: real PNG image content, exact size, non-uniform.
-    let preview = mcp.call(
-        "render_preview",
-        json!({ "width": 320, "height": 180 }),
-    );
+    let preview = mcp.call("render_preview", json!({ "width": 320, "height": 180 }));
     assert_eq!(preview["isError"], false, "{preview}");
     assert_eq!(preview["content"][0]["type"], "image");
     assert_eq!(preview["content"][0]["mimeType"], "image/png");
@@ -246,8 +261,7 @@ fn stdio_protocol_end_to_end() {
         json!({ "path": "out/custom.png", "width": 200, "height": 100 }),
     );
     assert_eq!(exported["isError"], false, "{exported}");
-    let dims = image::image_dimensions(dir.path().join("out/custom.png"))
-        .expect("exported image");
+    let dims = image::image_dimensions(dir.path().join("out/custom.png")).expect("exported image");
     assert_eq!(dims, (200, 100));
 
     // Sequence export writes every frame.
@@ -277,14 +291,14 @@ fn stdio_protocol_end_to_end() {
         ("save_file", json!({ "path": "../../evil.pf" })),
     ] {
         let result = mcp.call(tool, args);
-        assert_eq!(result["isError"], true, "{tool} must reject escape: {result}");
+        assert_eq!(
+            result["isError"], true,
+            "{tool} must reject escape: {result}"
+        );
     }
 
     // Resources + honest screenshot limit.
-    let status = mcp.request(
-        "resources/read",
-        json!({ "uri": "prismforge://status" }),
-    );
+    let status = mcp.request("resources/read", json!({ "uri": "prismforge://status" }));
     assert!(
         status["result"]["contents"][0]["text"]
             .as_str()

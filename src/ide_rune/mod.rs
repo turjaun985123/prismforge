@@ -1280,9 +1280,9 @@ impl IdeState {
     }
 
     fn apply_mcp_snapshot(&mut self, snap: &crate::mcp::Snapshot, clock: f64) {
-        let tab_differs = self.active_tab().is_none_or(|tab| {
-            tab.title != snap.title || tab.path != snap.path
-        });
+        let tab_differs = self
+            .active_tab()
+            .is_none_or(|tab| tab.title != snap.title || tab.path != snap.path);
         if tab_differs {
             self.open_source(snap.title.clone(), snap.path.clone(), snap.source.clone());
         }
@@ -1379,12 +1379,10 @@ impl IdeState {
     /// details in the status line.
     pub fn mcp_status_click(&mut self) {
         self.status = match self.mcp.http_info() {
-            Some((port, token)) => format!(
-                "MCP http://127.0.0.1:{port}/mcp · Authorization: Bearer {token}"
-            ),
-            None => {
-                "MCP off — command palette (Ctrl+P): Start MCP Server".to_string()
+            Some((port, token)) => {
+                format!("MCP http://127.0.0.1:{port}/mcp · Authorization: Bearer {token}")
             }
+            None => "MCP off — command palette (Ctrl+P): Start MCP Server".to_string(),
         };
     }
 
@@ -2552,6 +2550,7 @@ pub fn smoke() -> Result<String> {
         .and_then(|t| t.info.as_ref())
         .expect("program info");
     anyhow::ensure!(!info.frame_hash.is_empty(), "frame hash");
+    let frame_hash = info.frame_hash.clone();
     // Live MCP binding: an MCP tool edit must land in the editor
     // state on the next sync tick, and a UI edit must be visible
     // to MCP get_source. This is the same core the HTTP server in
@@ -2594,7 +2593,7 @@ pub fn smoke() -> Result<String> {
         state.generators.catalog.entries.len(),
         PALETTES.len(),
         thumbs_rendered,
-        &info.frame_hash[..info.frame_hash.len().min(12)]
+        &frame_hash[..frame_hash.len().min(12)]
     ))
 }
 
